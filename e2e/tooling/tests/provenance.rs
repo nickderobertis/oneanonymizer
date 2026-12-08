@@ -138,6 +138,10 @@ fn artifact_install_failure_replays_the_real_tool_diagnostic() {
 
 #[test]
 fn unit_test_targets_dispatch_to_cargo_test_on_uninstrumented_platforms() {
+    // The uninstrumented branch runs on the native macOS and Windows CI runners.
+    if cfg!(target_os = "linux") {
+        return;
+    }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     for project in [
         "crates/oneanonymizer",
@@ -149,26 +153,21 @@ fn unit_test_targets_dispatch_to_cargo_test_on_uninstrumented_platforms() {
         )
         .unwrap();
         let command = config["targets"]["test"]["command"].as_str().unwrap();
-        for platform in ["Darwin", "MINGW64_NT-10.0"] {
-            let out = std::process::Command::new("bash")
-                .args([
-                    "-c",
-                    &format!("uname() {{ echo {platform}; }}; export -f uname; {command} --test missing_dispatch_probe"),
-                ])
-                .current_dir(&root)
-                .output()
-                .unwrap();
-            assert!(
-                !out.status.success(),
-                "{project}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            assert!(
-                String::from_utf8_lossy(&out.stderr)
-                    .contains("no test target named `missing_dispatch_probe`"),
-                "{project}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
+        let out = std::process::Command::new("bash")
+            .args(["-c", &format!("{command} --test missing_dispatch_probe")])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "{project}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr)
+                .contains("no test target named `missing_dispatch_probe`"),
+            "{project}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

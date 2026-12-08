@@ -143,7 +143,6 @@ fn plugin_command(plugin: &DiscoveredPlugin, env: &Path, argv: &[String]) -> Res
     cmd.env_remove("PYTHONPATH")
         .env_remove("PYTHONHOME")
         .env("PYTHONNOUSERSITE", "1")
-        .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8");
     Ok(cmd)
 }
