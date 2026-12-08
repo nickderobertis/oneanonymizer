@@ -16,7 +16,6 @@ permissions:
 env:
   NX_BASE: ${{ github.event.pull_request.base.sha }}
   NX_HEAD: ${{ github.event.pull_request.head.sha }}
-  ONEANONYMIZER_CHECK_TIER: ${{ startsWith(github.head_ref, 'release-plz-') && 'all' || 'affected' }}
 
 jobs:
   lint:

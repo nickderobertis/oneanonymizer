@@ -1179,6 +1179,8 @@ fn operational_verbs_validate_list_check_and_recover_from_invalid_files() {
     let status: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(status["name"], "fixture");
     assert_eq!(status["installed"], true);
+    let invalid = sdk::plugins_install(h.root(), &h.settings(), &["../escape".into()]).unwrap_err();
+    assert!(invalid.to_string().contains("invalid plugin name"));
     let invalid_name = h.cli(&["plugins", "install", "../escape"], "");
     assert_exit(&invalid_name, 2);
     assert!(String::from_utf8_lossy(&invalid_name.stderr).contains("invalid plugin name"));

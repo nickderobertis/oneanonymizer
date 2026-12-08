@@ -14,6 +14,32 @@ oneanonymizer config show
 oneanonymizer schema
 ```
 
+Rust consumers can add the SDK with `cargo add oneanonymizer`. Resolve settings
+from the scanned repository root, then pass inputs and scan options to the public API:
+
+```rust
+use oneanonymizer::{Input, ScanOptions, config_show, scan};
+use std::{collections::BTreeMap, path::Path};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let root = Path::new(".");
+    let settings = config_show(root, &BTreeMap::new())?;
+    let options = ScanOptions {
+        workflow: Some("workflow.yaml".into()),
+        ..Default::default()
+    };
+    let result = scan(root, &settings, &[Input {
+        source: "<stdin>".into(),
+        text: "synthetic example".into(),
+        line: None,
+    }], &options)?;
+    for finding in &result.findings {
+        println!("{}: {}", finding.label, finding.value);
+    }
+    std::process::exit(result.exit_code());
+}
+```
+
 Declare independent steps to run in parallel, or `needs` to mask prior findings.
 Built-ins `patterns`, `known-values` and `privateterms` require no installation.
 Plugin manifests are discovered under the directories in `plugins.paths`.

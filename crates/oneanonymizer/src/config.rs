@@ -115,6 +115,7 @@ fn from_file(path: &Path) -> Result<Value> {
 }
 
 /// Resolve all settings from flag, environment, project, user, then default.
+// llmlint: ignore[invalid_states_unrepresentable] This public parsing boundary preserves string-keyed caller input; every key is validated and converted into SettingKey before storage in Settings.
 pub fn config_show(root: &Path, flags: &BTreeMap<String, Value>) -> Result<Settings> {
     for key in flags.keys() {
         anyhow::ensure!(

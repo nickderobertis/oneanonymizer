@@ -35,33 +35,36 @@ struct SettingFlags {
     privateterms_levels: Option<Vec<PathBuf>>,
 }
 impl SettingFlags {
-    fn values(&self) -> BTreeMap<String, Value> {
+    fn values(&self) -> BTreeMap<sdk::SettingKey, Value> {
         let mut result = BTreeMap::new();
         for (key, value) in [
-            ("ignores.path", self.ignores_path.as_ref().map(|v| json!(v))),
             (
-                "plugins.paths",
+                sdk::SettingKey::IgnoresPath,
+                self.ignores_path.as_ref().map(|v| json!(v)),
+            ),
+            (
+                sdk::SettingKey::PluginsPaths,
                 self.plugins_paths.as_ref().map(|v| json!(v)),
             ),
             (
-                "plugins.timeout_secs",
+                sdk::SettingKey::PluginsTimeout,
                 self.plugins_timeout_secs.map(|v| json!(v)),
             ),
             (
-                "plugins.data_dir",
+                sdk::SettingKey::PluginsData,
                 self.plugins_data_dir.as_ref().map(|v| json!(v)),
             ),
             (
-                "privateterms.fallback_dir",
+                sdk::SettingKey::PrivateFallback,
                 self.privateterms_fallback_dir.as_ref().map(|v| json!(v)),
             ),
             (
-                "privateterms.levels",
+                sdk::SettingKey::PrivateLevels,
                 self.privateterms_levels.as_ref().map(|v| json!(v)),
             ),
         ] {
             if let Some(value) = value {
-                result.insert(key.into(), value);
+                result.insert(key, value);
             }
         }
         result
@@ -142,7 +145,10 @@ struct Scan {
 fn run(cli: Cli) -> Result<i32> {
     let cwd = std::env::current_dir()?;
     let root = sdk::repository_root(&cwd)?;
-    let settings = sdk::config_show(&root, &cli.settings.values())?;
+    let settings = sdk::config_show(
+        &root,
+        &serde_json::from_value(serde_json::to_value(cli.settings.values())?)?,
+    )?;
     match cli.command {
         Command::Schema => println!("{}", serde_json::to_string_pretty(&sdk::schema())?),
         Command::Config {

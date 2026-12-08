@@ -202,8 +202,9 @@ pub fn plugins_install(
 ) -> Result<Vec<PluginStatus>> {
     let available = discover(root, settings)?;
     for name in names {
+        let name: crate::PluginName = name.parse()?;
         let plugin = available
-            .get(name)
+            .get(name.as_ref())
             .with_context(|| format!("unknown plugin {name}"))?;
         let env = environment(root, settings, &plugin.manifest);
         if env.join("installed.json").is_file() {
