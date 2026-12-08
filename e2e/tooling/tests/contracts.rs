@@ -632,3 +632,63 @@ fn every_workflow_just_invocation_resolves_against_the_justfile() {
         );
     }
 }
+
+#[test]
+fn the_host_budget_check_saves_its_result_where_the_budget_report_reads_it() {
+    // The budget report's job holds no recording of the scan, so the reading it shows is
+    // the one the Linux test job saved and uploaded under the pattern the report downloads.
+    // The workflow suite runs the check and reads the file it saves; this holds its place.
+    let root = root();
+    let script =
+        std::fs::read_to_string(root.join("e2e/workflows/budgets/check-host.mjs")).unwrap();
+    let saved = script
+        .split_once("const saved = \"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    let relative = Path::new("e2e/workflows").join(saved);
+    let saved: PathBuf = relative
+        .components()
+        .fold(PathBuf::new(), |mut path, part| {
+            match part {
+                std::path::Component::ParentDir => {
+                    path.pop();
+                }
+                part => path.push(part),
+            }
+            path
+        });
+    assert_eq!(saved.extension().unwrap(), "json");
+
+    let ci = yaml(&root.join(".github/workflows/ci.yml"));
+    let steps = |job: &str| ci["jobs"][job]["steps"].as_array().unwrap().clone();
+    let pattern = steps("budgets")
+        .iter()
+        .find_map(|step| {
+            step["with"]["saved-results-artifacts"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap();
+    let upload = steps("test-linux")
+        .into_iter()
+        .find(|step| {
+            step["with"]["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with(pattern.trim_end_matches('*')))
+        })
+        .unwrap();
+    assert!(pattern.ends_with('*'));
+    assert_eq!(upload["if"], "always()");
+    assert_eq!(
+        saved.parent().unwrap(),
+        Path::new(
+            upload["with"]["path"]
+                .as_str()
+                .unwrap()
+                .trim_end_matches('/')
+        )
+    );
+}

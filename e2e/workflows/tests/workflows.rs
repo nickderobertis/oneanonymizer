@@ -539,3 +539,65 @@ fn budget_runner_reports_the_recorded_scan_and_fails_without_a_recording() {
     assert_eq!(unset.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&unset.stderr).contains("ONEBUDGETSPEC_BUDGET_ID is not set"));
 }
+
+#[test]
+fn host_budget_check_saves_the_verdict_the_budget_report_reads_and_only_warns_when_over() {
+    // The check reads `budgets.yaml` beside its directory and saves two directories above
+    // it, so a copy under the checkout's `target/` resolves the checkout's onebudgetspec
+    // and writes only inside its own tree.
+    let scratch = support::checkout().join("target/tmp");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let temp = tempfile::tempdir_in(scratch).unwrap();
+    let suite = temp.path().join("e2e/workflows");
+    std::fs::create_dir_all(suite.join("budgets")).unwrap();
+    for file in [
+        "budgets.yaml",
+        "budgets/measure.py",
+        "budgets/check-host.mjs",
+    ] {
+        std::fs::copy(
+            support::checkout().join("e2e/workflows").join(file),
+            suite.join(file),
+        )
+        .unwrap();
+    }
+    let saved = temp
+        .path()
+        .join("target/budget-results/e2e-workflows-host.json");
+    let check = || {
+        std::process::Command::new("node")
+            .args(["budgets/check-host.mjs"])
+            .current_dir(&suite)
+            .output()
+            .unwrap()
+    };
+
+    // No recording is a failed measurement, never a pass.
+    let missing = check();
+    assert_eq!(missing.status.code(), Some(3), "{missing:?}");
+
+    let telemetry = temp.path().join("dist/telemetry");
+    std::fs::create_dir_all(&telemetry).unwrap();
+    for (seconds, verdict, warned) in [(12.5, "within", false), (45.0, "over", true)] {
+        std::fs::write(
+            telemetry.join("clinical-scan.json"),
+            json!({"budget": "phi-export-scan-seconds", "value": seconds, "detail": "presidio 0.90 s"})
+                .to_string(),
+        )
+        .unwrap();
+        let ran = check();
+        assert_success(&ran);
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stderr)
+                .contains("warning: a host-variable budget is over"),
+            warned,
+            "{ran:?}"
+        );
+        let result = &support::read_json(&saved)["results"][0];
+        assert_eq!(result["id"], "phi-export-scan-seconds");
+        assert_eq!(result["verdict"], verdict);
+        assert_eq!(result["actual"], seconds);
+        assert_eq!(result["threshold"], 30.0);
+        assert_eq!(result["detail"], "presidio 0.90 s");
+    }
+}
