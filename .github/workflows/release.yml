@@ -1,15 +1,23 @@
 
 name: Release
 
+# A published release starts this; a dispatch naming an existing release's tag publishes
+# that release again, building from the tag's commit.
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the existing release to build and publish again
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.event.release.tag_name }}
   cancel-in-progress: false
 
 jobs:
@@ -19,13 +27,24 @@ jobs:
     permissions:
       contents: write # upload this platform's archive to the GitHub Release
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
       GH_TOKEN: ${{ github.token }}
     defaults:
       run:
         shell: bash
     steps:
+      # llmlint: ignore[changed_behavior_has_e2e] The guard is one read of GitHub's release through gh, which no committed test can reach without a stand-in for gh; parsed workflow tests hold its command and refusal.
+      - name: Require the published release the tag names
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          [ "$(gh release view "$TAG" --repo "$REPOSITORY" --json isDraft --jq .isDraft)" = false ] || {
+            echo "no published release $TAG in $REPOSITORY: name an existing release's tag" >&2
+            exit 1
+          }
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.event.release.tag_name }}
       - uses: astral-sh/setup-uv@v6
       - name: Read the pinned tool versions
         id: pins
@@ -51,6 +70,7 @@ jobs:
       # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.event.release.tag_name }}
           files: dist/*.whl
       # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
       - name: Download the native wheel assets
@@ -64,13 +84,24 @@ jobs:
     permissions:
       contents: write # upload this platform's archive to the GitHub Release
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
       GH_TOKEN: ${{ github.token }}
     defaults:
       run:
         shell: bash
     steps:
+      # llmlint: ignore[changed_behavior_has_e2e] The guard is one read of GitHub's release through gh, which no committed test can reach without a stand-in for gh; parsed workflow tests hold its command and refusal.
+      - name: Require the published release the tag names
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          [ "$(gh release view "$TAG" --repo "$REPOSITORY" --json isDraft --jq .isDraft)" = false ] || {
+            echo "no published release $TAG in $REPOSITORY: name an existing release's tag" >&2
+            exit 1
+          }
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.event.release.tag_name }}
       - uses: astral-sh/setup-uv@v6
       - name: Read the pinned tool versions
         id: pins
@@ -96,6 +127,7 @@ jobs:
       # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.event.release.tag_name }}
           files: dist/*.whl
       # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
       - name: Download the native wheel assets
@@ -109,13 +141,24 @@ jobs:
     permissions:
       contents: write # upload this platform's archive to the GitHub Release
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
       GH_TOKEN: ${{ github.token }}
     defaults:
       run:
         shell: bash
     steps:
+      # llmlint: ignore[changed_behavior_has_e2e] The guard is one read of GitHub's release through gh, which no committed test can reach without a stand-in for gh; parsed workflow tests hold its command and refusal.
+      - name: Require the published release the tag names
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          [ "$(gh release view "$TAG" --repo "$REPOSITORY" --json isDraft --jq .isDraft)" = false ] || {
+            echo "no published release $TAG in $REPOSITORY: name an existing release's tag" >&2
+            exit 1
+          }
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.event.release.tag_name }}
       - uses: astral-sh/setup-uv@v6
       - name: Read the pinned tool versions
         id: pins
@@ -141,6 +184,7 @@ jobs:
       # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.event.release.tag_name }}
           files: dist/*.whl
       # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
       - name: Download the native wheel assets
@@ -154,16 +198,25 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write # upload this platform's wheel
-      actions: read
-      pull-requests: read
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
       GH_TOKEN: ${{ github.token }}
     defaults:
       run:
         shell: bash
     steps:
+      # llmlint: ignore[changed_behavior_has_e2e] The guard is one read of GitHub's release through gh, which no committed test can reach without a stand-in for gh; parsed workflow tests hold its command and refusal.
+      - name: Require the published release the tag names
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          [ "$(gh release view "$TAG" --repo "$REPOSITORY" --json isDraft --jq .isDraft)" = false ] || {
+            echo "no published release $TAG in $REPOSITORY: name an existing release's tag" >&2
+            exit 1
+          }
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.event.release.tag_name }}
       - uses: astral-sh/setup-uv@v6
       - name: Read the pinned tool versions
         id: pins
@@ -189,6 +242,7 @@ jobs:
       # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.event.release.tag_name }}
           files: dist/*.whl
       # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
       - name: Download the native wheel assets
@@ -198,21 +252,6 @@ jobs:
 
       - name: Verify the publishable crate packages
         run: just release publish build
-      - name: Install onevcs and onebudgetspec for the release tail
-        shell: bash
-        env:
-          ONEVCS_CLI_VERSION: ${{ steps.pins.outputs.onevcs-cli }}
-          ONEBUDGETSPEC_VERSION: ${{ steps.pins.outputs.onebudgetspec-cli }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/release-tail"
-          bun add --no-save --cwd "$RUNNER_TEMP/release-tail" "onevcs-cli@$ONEVCS_CLI_VERSION" "@onebudgetspec/cli@$ONEBUDGETSPEC_VERSION"
-          echo "$RUNNER_TEMP/release-tail/node_modules/.bin" >> "$GITHUB_PATH"
-      - name: Report the release-tail budgets
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: onebudgetspec check budgets.yaml --label release-tail
-
 
   publish-pypi:
     needs: [build-linux, build-linux-arm64, build-macos, build-windows]
@@ -225,7 +264,7 @@ jobs:
       - name: Download release wheels
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
           REPOSITORY: ${{ github.repository }}
         run: gh release download "$TAG" --repo "$REPOSITORY" --pattern '*.whl' --dir dist
       # llmlint: ignore[changed_behavior_has_e2e] Live publication belongs to the upstream action and cannot be replayed safely; parsed workflow tests hold the token form and permissions (command envelope 52, c53).
@@ -233,3 +272,47 @@ jobs:
         with:
           password: ${{ secrets.PYPI_TOKEN }}
           skip-existing: true
+
+  # Reports after publication and on Linux: the figures run through bash, which on a
+  # Windows runner is the WSL launcher. Nothing needs this job, and a dispatch publishing
+  # a release again is not a release cycle to measure.
+  release-tail:
+    needs: [publish-pypi]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.event.release.tag_name }}
+          fetch-depth: 0 # the release cycle figure reads each merged pull request's commit
+      - name: Read the pinned tool versions
+        id: pins
+        run: |
+          tr -d '\r' < .github/ci-tool-versions | awk '
+            /^#/ || !NF { next }
+            /^[a-z0-9-]+=[A-Za-z0-9._+-]+$/ { print; next }
+            { print "malformed pin: " $0 > "/dev/stderr"; exit 1 }
+          ' >> "$GITHUB_OUTPUT"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ steps.pins.outputs.bun }}
+      - name: Install onevcs and onebudgetspec for the release tail
+        env:
+          ONEVCS_CLI_VERSION: ${{ steps.pins.outputs.onevcs-cli }}
+          ONEBUDGETSPEC_VERSION: ${{ steps.pins.outputs.onebudgetspec-cli }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-tail"
+          bun add --no-save --cwd "$RUNNER_TEMP/release-tail" "onevcs-cli@$ONEVCS_CLI_VERSION" "@onebudgetspec/cli@$ONEBUDGETSPEC_VERSION"
+          echo "$RUNNER_TEMP/release-tail/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Report the release-tail budgets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: onebudgetspec check budgets.yaml --label release-tail

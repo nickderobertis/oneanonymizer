@@ -799,3 +799,210 @@ fn release_workflow_steps_run_bun_only_after_the_job_installs_the_pinned_bun() {
         "the release-pr job no longer runs bun; this test holds nothing for it: {checked:?}"
     );
 }
+
+fn release_workflow() -> Value {
+    yaml(&root().join(".github/workflows/release.yml"))
+}
+
+fn steps_of(job: &Value) -> &[Value] {
+    job["steps"].as_array().unwrap()
+}
+
+fn names(list: &Value) -> BTreeSet<&str> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn release_tail_budgets_report_on_linux_after_publication_and_block_nothing() {
+    let release = release_workflow();
+    let jobs = release["jobs"].as_object().unwrap();
+    for (id, job) in jobs {
+        if job["runs-on"].as_str().unwrap().contains("windows") {
+            assert!(
+                !job.to_string().contains("onebudgetspec"),
+                "{id} runs on Windows, where onebudgetspec's bash is the WSL launcher"
+            );
+        }
+        assert!(
+            job.get("needs")
+                .is_none_or(|needs| !names(needs).contains("release-tail")),
+            "{id} waits on the release-tail report"
+        );
+    }
+    let tail = &jobs["release-tail"];
+    assert_eq!(tail["runs-on"], "ubuntu-latest");
+    assert_eq!(names(&tail["needs"]), BTreeSet::from(["publish-pypi"]));
+    assert_eq!(tail["if"], "github.event_name == 'release'");
+    let steps = steps_of(tail);
+    let position = |holds: &dyn Fn(&Value) -> bool| steps.iter().position(holds).unwrap();
+    let checkout = position(&|step| {
+        step["uses"]
+            .as_str()
+            .is_some_and(|action| action.starts_with("actions/checkout@"))
+    });
+    assert_eq!(
+        steps[checkout]["with"]["ref"],
+        "refs/tags/${{ inputs.tag || github.event.release.tag_name }}"
+    );
+    assert_eq!(steps[checkout]["with"]["fetch-depth"], 0);
+    let pins = position(&|step| step["id"] == "pins");
+    let install = position(&|step| {
+        step["run"]
+            .as_str()
+            .is_some_and(|run| run.contains("bun add "))
+    });
+    let add = steps[install]["run"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .find(|line| line.trim_start().starts_with("bun add "))
+        .unwrap();
+    assert!(add.contains(" \"onevcs-cli@$ONEVCS_CLI_VERSION\""));
+    assert!(add.contains(" \"@onebudgetspec/cli@$ONEBUDGETSPEC_VERSION\""));
+    assert_eq!(
+        steps[install]["env"],
+        serde_json::json!({
+            "ONEVCS_CLI_VERSION": "${{ steps.pins.outputs.onevcs-cli }}",
+            "ONEBUDGETSPEC_VERSION": "${{ steps.pins.outputs.onebudgetspec-cli }}",
+        })
+    );
+    let report = position(&|step| {
+        step["run"]
+            .as_str()
+            .is_some_and(|run| run.starts_with("onebudgetspec "))
+    });
+    assert_eq!(
+        steps[report]["run"],
+        "onebudgetspec check budgets.yaml --label release-tail"
+    );
+    assert_eq!(steps[report]["env"]["GH_TOKEN"], "${{ github.token }}");
+    assert!(checkout < pins && pins < install && install < report);
+    let upload = steps_of(&jobs["publish-pypi"])
+        .iter()
+        .find(|step| step.get("uses").is_some())
+        .unwrap();
+    assert_eq!(upload["with"]["password"], "${{ secrets.PYPI_TOKEN }}");
+    assert_eq!(upload["with"]["skip-existing"], true);
+}
+
+/// What a workflow string holds once GitHub evaluates its `${{ a || b }}` expressions
+/// against the named contexts: the first operand that is set, as `||` answers.
+fn evaluated(text: &str, context: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("${{") {
+        let (expression, tail) = after.split_once("}}").unwrap();
+        let value = expression
+            .split("||")
+            .find_map(|operand| {
+                context
+                    .iter()
+                    .find(|(name, _)| *name == operand.trim())
+                    .map(|(_, value)| *value)
+            })
+            .unwrap_or("");
+        out.push_str(before);
+        out.push_str(value);
+        rest = tail;
+    }
+    out + rest
+}
+
+fn strings<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) => found.push(text),
+        Value::Array(items) => items.iter().for_each(|item| strings(item, found)),
+        Value::Object(fields) => fields.values().for_each(|field| strings(field, found)),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_dispatch_publishes_the_release_its_tag_input_names() {
+    let release = release_workflow();
+    assert_eq!(
+        release["on"]["release"]["types"],
+        serde_json::json!(["published"])
+    );
+    let input = &release["on"]["workflow_dispatch"]["inputs"]["tag"];
+    assert_eq!(input["required"], true);
+    assert_eq!(input["type"], "string");
+    // A dispatch runs on a branch and carries no release; a release event has no inputs.
+    let dispatch = [("inputs.tag", "v1.2.3"), ("github.ref", "refs/heads/main")];
+    let published = [
+        ("github.event.release.tag_name", "v1.2.3"),
+        ("github.ref", "refs/tags/v1.2.3"),
+    ];
+    let resolves = |text: &str, expected: &str, site: &str| {
+        for (event, context) in [("dispatch", &dispatch[..]), ("release", &published[..])] {
+            assert_eq!(evaluated(text, context), expected, "{site} under a {event}");
+        }
+    };
+    resolves(
+        release["concurrency"]["group"].as_str().unwrap(),
+        "release-v1.2.3",
+        "the concurrency group",
+    );
+    for (id, job) in release["jobs"].as_object().unwrap() {
+        let steps = steps_of(job);
+        let mut checkouts = 0;
+        for step in steps {
+            let action = step["uses"].as_str().unwrap_or_default();
+            if action.starts_with("actions/checkout@") {
+                checkouts += 1;
+                let reference = step["with"]["ref"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{id} checks out the event's ref, not the tag"));
+                resolves(reference, "refs/tags/v1.2.3", &format!("{id}'s checkout"));
+            }
+            if action.starts_with("softprops/action-gh-release@") {
+                let tag = step["with"]["tag_name"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{id} uploads to the event's ref, not the tag"));
+                resolves(tag, "v1.2.3", &format!("{id}'s upload"));
+            }
+        }
+        // A build refuses a tag naming no published release before it checks anything out.
+        if id.starts_with("build-") {
+            let guard = steps[0]["run"].as_str().unwrap();
+            assert!(
+                guard.starts_with(
+                    "[ \"$(gh release view \"$TAG\" --repo \"$REPOSITORY\" --json isDraft --jq .isDraft)\" = false ] || {"
+                ) && guard.trim_end().ends_with("exit 1\n}"),
+                "{id} builds before requiring the published release: {guard}"
+            );
+            assert_eq!(steps[0]["env"]["REPOSITORY"], "${{ github.repository }}");
+        }
+        assert_eq!(
+            checkouts,
+            usize::from(id != "publish-pypi"),
+            "{id} checks the released source out once, and publishing needs none"
+        );
+        // Every `$TAG` a script reads is the tag, from the job's or the step's environment.
+        for step in steps {
+            if step["run"].as_str().is_some_and(|run| run.contains("$TAG")) {
+                let tag = step["env"]
+                    .get("TAG")
+                    .or_else(|| job["env"].get("TAG"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| panic!("{id} reads a TAG nothing sets"));
+                resolves(tag, "v1.2.3", &format!("{id}'s TAG"));
+            }
+        }
+        // No other string reads the event's own ref or tag, which a dispatch lacks.
+        let mut found = Vec::new();
+        strings(job, &mut found);
+        for text in found {
+            if text.contains("tag_name }}") || text.contains("github.ref") {
+                assert!(
+                    evaluated(text, &dispatch).contains("v1.2.3"),
+                    "{id} reads a ref a dispatch does not carry: {text}"
+                );
+            }
+        }
+    }
+}
