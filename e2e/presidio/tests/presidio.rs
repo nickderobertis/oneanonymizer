@@ -164,11 +164,42 @@ fn presidio_flags_seeded_identifiers_in_every_format_offline_and_nothing_in_clea
         "{policy: {PHONE: {min: 1.5}}}",
         "{policy: {PHONE: {min: 0.7, score: 1}}}",
         "{policy: {PHONE: {min: 0.7, recognizers: X12TelephoneRecognizer}}}",
+        "{policy: {PHONE: {min: 0.7, recognizers: [X12TelephonRecognizer]}}}",
         "{policy: {EMAIL: {min: 0.5, allow_list: sometimes}}}",
     ] {
         let scan = cli.scan(&x12, &["claim.x12", "--workflow", &with_policy(refused)]);
         assert_eq!(scan.code, Some(2), "{refused}: {:?}", scan.findings);
     }
+
+    // A date is flagged beside a birth word, a record number behind its prefix or beside a
+    // context word, and neither without one.
+    std::fs::write(
+        x12.join("record.txt"),
+        "dob: 1957-03-14\nborn March 14, 1957\nMRN-12345678\npatient chart 23456789\n",
+    )
+    .unwrap();
+    let scan = cli.scan(&x12, &["record.txt", "--workflow", workflow]);
+    let found: Vec<_> = scan
+        .findings
+        .iter()
+        .map(|f| (f.label.as_str(), f.value.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("DATE", "1957-03-14"),
+            ("DATE", "March 14, 1957"),
+            ("MRN", "MRN-12345678"),
+            ("MRN", "23456789")
+        ]
+    );
+    std::fs::write(
+        x12.join("release.txt"),
+        "updated 2024-03-14\nreleased March 14, 2024\nbuild 34567890\n",
+    )
+    .unwrap();
+    let scan = cli.scan(&x12, &["release.txt", "--workflow", workflow]);
+    assert_eq!(scan.code, Some(0), "{:?}", scan.findings);
 
     // Reserved-name and automated-sender addresses are allow-listed; a person's is not.
     std::fs::write(

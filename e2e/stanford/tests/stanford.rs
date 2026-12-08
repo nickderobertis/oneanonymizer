@@ -110,6 +110,28 @@ fn stanford_flags_seeded_clinical_identifiers_in_every_format_from_the_pinned_re
         support::recall_table("stanford recall, flagged/seeded", &KINDS, &rows)
     );
 
+    // Every label the manifest declares is one the model reports here, dates of birth as
+    // DATE and phones as PHONE among them.
+    for label in [
+        "PATIENT", "HCW", "HOSPITAL", "VENDOR", "DATE", "ID", "PHONE",
+    ] {
+        assert!(
+            scan.findings.iter().any(|f| f.label == label),
+            "no {label} finding"
+        );
+    }
+    for (kind, label) in [("DOB", "DATE"), ("PHONE", "PHONE")] {
+        let seeds = seeds(&exports.join("yaml_fixture/300"));
+        assert!(
+            seeds.iter().filter(|s| s.kind == kind).any(|s| {
+                flagged(s, &scan.findings, "yaml_fixture/300/seeded/", "stanford")
+                    .iter()
+                    .any(|f| f.label == label)
+            }),
+            "no seeded {kind} labelled {label}"
+        );
+    }
+
     // The model was read from the environment: no socket opened, no name looked up.
     let log = std::fs::read_to_string(&connections).unwrap();
     assert_eq!(log.trim(), "started with HTTPS_PROXY=http://127.0.0.1:9");

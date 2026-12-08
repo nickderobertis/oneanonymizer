@@ -43,7 +43,7 @@ def detect(pipe, text):
     findings = []
     for entity in entities:
         start, end, label = int(entity["start"]), int(entity["end"]), entity["entity_group"]
-        if start < end and label in LABELS:
+        if 0 <= start < end <= len(text) and label in LABELS:
             score = min(1.0, max(0.0, float(entity["score"])))
             findings.append({"start": start, "end": end, "label": label, "score": score})
     return findings
@@ -57,10 +57,12 @@ def read_request(line):
         raise ValueError("a request line is not JSON") from None
     if not isinstance(request, dict) or request.get("op") not in ("hello", "detect", "shutdown"):
         raise ValueError("a request names no operation of protocol 1 (hello, detect, shutdown)")
-    if request["op"] == "hello" and (not isinstance(request.get("protocols"), list) or 1 not in request["protocols"]):
+    offered = request.get("protocols")
+    if request["op"] == "hello" and not (isinstance(offered, list) and any(type(p) is int and p == 1 for p in offered)):
         raise ValueError("the core offers no protocol this plugin speaks; it speaks protocol 1")
+    protocol = request.get("protocol")
     if request["op"] == "detect" and not (
-            request.get("protocol") == 1 and isinstance(request.get("id"), str)
+            type(protocol) is int and protocol == 1 and isinstance(request.get("id"), str)
             and isinstance(request.get("text"), str) and isinstance(request.get("settings"), dict)):
         raise ValueError("a detect request needs protocol 1, a string id, a string text and a settings object")
     return request

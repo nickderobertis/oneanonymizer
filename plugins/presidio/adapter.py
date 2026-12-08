@@ -111,7 +111,7 @@ def build_engine():
     return engine
 
 
-def resolve_policy(settings):
+def resolve_policy(settings, known_recognizers):
     """The default policy with each label rule a step supplied replacing its default."""
     unknown = set(settings) - {"policy"}
     if unknown:
@@ -129,8 +129,8 @@ def resolve_policy(settings):
         if isinstance(minimum, bool) or not isinstance(minimum, (int, float)) or not 0 <= minimum <= 1:
             raise ValueError(f"presidio policy for {label} needs min, a score from 0 to 1")
         recognizers = rule.get("recognizers", [])
-        if not isinstance(recognizers, list) or not all(isinstance(name, str) and name for name in recognizers):
-            raise ValueError(f"presidio policy for {label} takes recognizers as a list of recognizer names")
+        if not isinstance(recognizers, list) or not all(name in known_recognizers for name in recognizers):
+            raise ValueError(f"presidio policy for {label} takes recognizers as a list of names among {sorted(known_recognizers)}")
         if not isinstance(rule.get("allow_list", False), bool):
             raise ValueError(f"presidio policy for {label} takes allow_list as true or false")
         policy[label] = rule
@@ -152,7 +152,7 @@ def detect(engine, text, policy):
     findings = []
     for result in engine.analyze(text=text, language="en", entities=ENTITIES):
         label = LABELS.get(result.entity_type)
-        if label is None or result.start >= result.end:
+        if label is None or not 0 <= result.start < result.end <= len(text):
             continue
         recognizer = (result.recognition_metadata or {}).get("recognizer_name", "")
         score = min(1.0, max(0.0, float(result.score)))
@@ -169,10 +169,12 @@ def read_request(line):
         raise ValueError("a request line is not JSON") from None
     if not isinstance(request, dict) or request.get("op") not in ("hello", "detect", "shutdown"):
         raise ValueError("a request names no operation of protocol 1 (hello, detect, shutdown)")
-    if request["op"] == "hello" and (not isinstance(request.get("protocols"), list) or 1 not in request["protocols"]):
+    offered = request.get("protocols")
+    if request["op"] == "hello" and not (isinstance(offered, list) and any(type(p) is int and p == 1 for p in offered)):
         raise ValueError("the core offers no protocol this plugin speaks; it speaks protocol 1")
+    protocol = request.get("protocol")
     if request["op"] == "detect" and not (
-            request.get("protocol") == 1 and isinstance(request.get("id"), str)
+            type(protocol) is int and protocol == 1 and isinstance(request.get("id"), str)
             and isinstance(request.get("text"), str) and isinstance(request.get("settings"), dict)):
         raise ValueError("a detect request needs protocol 1, a string id, a string text and a settings object")
     return request
@@ -187,8 +189,8 @@ def main():
         elif request["op"] == "shutdown":
             break
         else:
-            policy = resolve_policy(request["settings"])
             engine = engine or build_engine()
+            policy = resolve_policy(request["settings"], {r.name for r in engine.registry.recognizers})
             response = {"id": request["id"], "findings": detect(engine, request["text"], policy)}
         print(json.dumps(response), flush=True)
 

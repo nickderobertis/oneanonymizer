@@ -206,6 +206,48 @@ fn clinical_workflow_combines_both_plugins_known_values_and_reviewed_ignores() {
         "PATIENT"
     );
 
+    // The model reads the text with presidio's findings masked: an SSN it flags on the
+    // raw text is presidio's alone in the workflow.
+    let masked = seeds
+        .iter()
+        .find(|s| {
+            s.kind == "SSN"
+                && s.known.is_none()
+                && !flagged(s, &alone.findings, "", "stanford").is_empty()
+                && !flagged(s, &combined.findings, "", "presidio").is_empty()
+        })
+        .expect("an SSN both detectors flag on the raw text");
+    assert!(flagged(masked, &combined.findings, "", "stanford").is_empty());
+
+    // The workflow's private-terms step reports a declared term beside the detectors.
+    let terms = temp.path().join("terms");
+    std::fs::create_dir(&terms).unwrap();
+    std::fs::write(
+        terms.join("note.txt"),
+        "Seen at Quillmoss for a routine visit.\n",
+    )
+    .unwrap();
+    let declaration = temp.path().join("private-terms.yaml");
+    std::fs::write(&declaration, "schema_version: 3\nterms: [Quillmoss]\n").unwrap();
+    let scan = cli.scan(
+        &terms,
+        &[
+            "note.txt",
+            "--workflow",
+            workflow,
+            "--privateterms-levels",
+            declaration.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(scan.code, Some(1), "{}", scan.stderr);
+    assert!(
+        scan.findings
+            .iter()
+            .any(|f| f.plugin == "privateterms" && f.value == "Quillmoss"),
+        "{:?}",
+        scan.findings
+    );
+
     // Every known value is flagged where it was written in another form than recorded.
     let reformatted: Vec<_> = seeds.iter().filter(|s| s.known.is_some()).collect();
     assert_eq!(reformatted.len(), 40);

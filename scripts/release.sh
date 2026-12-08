@@ -21,13 +21,13 @@ quiet() {
 # installed under <prefix>/share/oneanonymizer; pyproject.toml names the staged directory.
 stage_wheel_data() {
 	local share=target/wheel-data/data/share/oneanonymizer plugin
-	rm -rf target/wheel-data
-	mkdir -p "$share/workflows"
-	cp workflows/*.yaml "$share/workflows/"
+	rm -rf target/wheel-data || return
+	mkdir -p "$share/workflows" || return
+	cp workflows/*.yaml "$share/workflows/" || return
 	for plugin in plugins/*/; do
 		plugin=${plugin%/}
-		mkdir -p "$share/$plugin"
-		cp "$plugin/oneanonymizer-plugin.toml" "$plugin"/*.py "$share/$plugin/"
+		mkdir -p "$share/$plugin" || return
+		cp "$plugin/oneanonymizer-plugin.toml" "$plugin"/*.py "$share/$plugin/" || return
 	done
 }
 case "$job:$phase" in

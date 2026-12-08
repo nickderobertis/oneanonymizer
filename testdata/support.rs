@@ -59,7 +59,7 @@ pub fn read_json(path: &Path) -> Value {
 }
 
 /// One identifier the generator wrote at known offsets of one file.
-// llmlint: ignore[invalid_states_unrepresentable] The identifier types and formats are the Python generator's vocabulary, read from its JSON; an enum here would restate that list with nothing holding the two together.
+// llmlint: ignore-block[invalid_states_unrepresentable] The identifier types and formats are the Python generator's vocabulary, read from its JSON; an enum here would restate that list with nothing holding the two together.
 #[derive(Debug, Clone)]
 pub struct Seed {
     pub kind: String,
@@ -70,6 +70,7 @@ pub struct Seed {
     /// The canonical known value this seed is a reformatting of.
     pub known: Option<String>,
 }
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 pub fn seeds(export: &Path) -> Vec<Seed> {
     read_json(&export.join("export.json"))["seeds"]
@@ -97,7 +98,7 @@ pub fn seeds(export: &Path) -> Vec<Seed> {
         .collect()
 }
 
-// llmlint: ignore[invalid_states_unrepresentable] A finding is read as the CLI printed it; these suites depend on the executable alone, never on the SDK crate whose Label and PluginName types validate it.
+// llmlint: ignore-block[invalid_states_unrepresentable] A finding is read as the CLI printed it; these suites depend on the executable alone, never on the SDK crate whose Label and PluginName types validate it.
 #[derive(Debug, Clone)]
 pub struct Finding {
     pub source: String,
@@ -107,6 +108,7 @@ pub struct Finding {
     pub plugin: String,
     pub value: String,
 }
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 pub struct Scan {
     pub code: Option<i32>,
