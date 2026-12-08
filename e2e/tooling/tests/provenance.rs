@@ -182,3 +182,56 @@ fn unit_test_targets_dispatch_to_cargo_test_on_uninstrumented_platforms() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn bootstrap_names_each_missing_shell_tool_and_recovers() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = bash::command()
+        .unwrap()
+        .args(["-c", "command -v just"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let just = String::from_utf8(out.stdout).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let bin = temp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    symlink("/bin/bash", bin.join("bash")).unwrap();
+    for name in ["bun", "cargo"] {
+        let path = bin.join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for tool in ["shellcheck", "shfmt"] {
+        let out = std::process::Command::new(just.trim())
+            .args(["bootstrap"])
+            .current_dir(&root)
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains(&format!(
+                "Missing required executable: {tool}. Next: install {tool}"
+            )),
+            "{error}"
+        );
+        let path = bin.join(tool);
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let out = std::process::Command::new(just.trim())
+        .args(["bootstrap"])
+        .current_dir(root)
+        .env("PATH", bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

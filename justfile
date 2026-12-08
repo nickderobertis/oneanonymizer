@@ -8,7 +8,7 @@ default:
 bootstrap:
     bun install --frozen-lockfile
     cargo fetch --locked
-    @command -v shellcheck >/dev/null && command -v shfmt >/dev/null || { echo "Install shellcheck and shfmt for the release helper lint gate" >&2; exit 1; }
+    @for tool in shellcheck shfmt; do command -v "$tool" >/dev/null || { echo "Missing required executable: $tool. Next: install $tool for the release helper lint gate" >&2; exit 1; }; done
 check tier="affected": && (test-e2e tier) (budgets tier)
     {{ if tier == "all" { "bunx nx run-many" } else { "bunx nx affected --base=" + base } }} -t format lint typecheck test build coverage
 ci-test tier=env_var_or_default("ONEANONYMIZER_CHECK_TIER", "affected"):
