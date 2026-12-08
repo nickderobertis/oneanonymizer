@@ -323,19 +323,12 @@ fn run_step(
                 .get(name)
                 .context("plugin disappeared after validation")?;
             let mut session = Session::start(root, settings, plugin)?;
-            let labels = plugin
-                .manifest
-                .labels
-                .iter()
-                .cloned()
-                .map(Label::try_from)
-                .collect::<Result<Vec<_>>>()?;
             for (index, input) in inputs.iter().enumerate() {
                 findings.extend(session.detect(
                     input,
                     &RequestId::for_input(index),
                     &step.settings,
-                    &labels,
+                    &plugin.labels,
                 )?);
             }
             session.shutdown()?;

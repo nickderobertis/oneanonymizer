@@ -20,6 +20,7 @@ use std::{
 pub(crate) struct DiscoveredPlugin {
     pub manifest: ValidatedManifest,
     pub directory: PathBuf,
+    pub labels: Vec<Label>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +75,12 @@ pub(crate) fn discover(
             let manifest: PluginManifest = toml::from_str(&std::fs::read_to_string(&file)?)?;
             let name: PluginName = manifest.name.parse()?;
             semver::Version::parse(&manifest.version)?;
+            let labels = manifest
+                .labels
+                .iter()
+                .cloned()
+                .map(Label::try_from)
+                .collect::<Result<Vec<_>>>()?;
             ensure!(
                 !manifest.command.is_empty() && manifest.command.iter().all(|v| !v.is_empty()),
                 "plugin {} has empty command",
@@ -111,7 +118,8 @@ pub(crate) fn discover(
                         name.clone(),
                         DiscoveredPlugin {
                             manifest: ValidatedManifest(manifest),
-                            directory
+                            directory,
+                            labels
                         }
                     )
                     .is_none(),

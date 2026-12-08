@@ -1381,6 +1381,10 @@ fn manifests_and_config_reject_invalid_boundary_inputs_before_execution() {
     let path = h.root().join("plugins/fixture/oneanonymizer-plugin.toml");
     let original = std::fs::read_to_string(&path).unwrap();
     for invalid in [
+        original.replace(
+            "labels = [\"MARKER\", \"LOW\", \"DROP\"]",
+            "labels = [\"\"]",
+        ),
         original.replace("command = [\"python\"", "command = [\"../python\""),
         original.replace("command = [\"python\"", "command = [\"/python\""),
         original.replace("post_install = []", "post_install = [[\"../python\"]]"),
@@ -1427,6 +1431,12 @@ fn manifests_and_config_reject_invalid_boundary_inputs_before_execution() {
     assert_exit(
         &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
         1,
+    );
+    h.workflow(json!({"a":{"uses":"fixture","with":{"label":""}}}));
+    assert!(h.sdk("CANARY").is_err());
+    assert_exit(
+        &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+        2,
     );
     for invalid in ["unknown: {}\n", "plugins: {}\n"] {
         h.write("oneanonymizer.yaml", invalid);
