@@ -16,7 +16,7 @@
       "command": "cargo check -p oneanonymizer-core-e2e --all-targets --locked"
     },
     "test": {
-      "command": "bash scripts/coverage-unit.sh core-e2e -- -p oneanonymizer-core-e2e",
+      "command": "bash scripts/coverage-unit.sh core-e2e -- test -p oneanonymizer-core-e2e",
       "outputs": [
         "{workspaceRoot}/target/coverage-units/core-e2e.lcov"
       ],

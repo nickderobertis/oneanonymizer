@@ -136,26 +136,34 @@ fn artifact_install_failure_replays_the_real_tool_diagnostic() {
     assert!(error.contains("Next: repair"), "{error}");
 }
 
-#[cfg(not(target_os = "linux"))]
 #[test]
 fn unit_test_targets_dispatch_to_cargo_test_on_uninstrumented_platforms() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for project in ["oneanonymizer", "oneanonymizer-cli"] {
+    for project in [
+        "crates/oneanonymizer",
+        "crates/oneanonymizer-cli",
+        "e2e/core",
+    ] {
         let config: Value = serde_json::from_slice(
-            &std::fs::read(root.join(format!("crates/{project}/project.json"))).unwrap(),
+            &std::fs::read(root.join(format!("{project}/project.json"))).unwrap(),
         )
         .unwrap();
         let command = config["targets"]["test"]["command"].as_str().unwrap();
-        let out = std::process::Command::new("bash")
-            .args(["-c", &format!("{command} --help")])
-            .current_dir(&root)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{project}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(String::from_utf8_lossy(&out.stdout).contains("Usage: cargo test"));
+        for platform in ["Darwin", "MINGW64_NT-10.0"] {
+            let out = std::process::Command::new("bash")
+                .args([
+                    "-c",
+                    &format!("uname() {{ echo {platform}; }}; export -f uname; {command} --help"),
+                ])
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{project}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(String::from_utf8_lossy(&out.stdout).contains("Usage: cargo test"));
+        }
     }
 }
