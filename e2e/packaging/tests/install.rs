@@ -176,7 +176,7 @@ with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(target, 'w') as dst:
     let cli_manifest = root.join("crates/oneanonymizer-cli/Cargo.toml");
     let manifest = std::fs::read_to_string(&cli_manifest).unwrap();
     let original_lock = std::fs::read(root.join("Cargo.lock")).unwrap();
-    let changed = manifest.replacen("\nversion.workspace = true", "\nversion = \"99.0.0\"", 1);
+    let changed = manifest.replacen("\nversion.workspace = true", "\nversion = \"0.1.99\"", 1);
     assert_ne!(changed, manifest);
     std::fs::write(&cli_manifest, changed).unwrap();
     run("cargo", &["metadata", "--no-deps", "--format-version", "1"]);

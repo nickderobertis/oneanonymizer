@@ -1036,6 +1036,72 @@ fn known_value_date_and_street_variants_follow_spike_evidence() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 4);
 }
 
+#[test]
+fn full_known_address_matches_only_its_street_despite_policy_and_ignore() {
+    let h = Harness::new();
+    h.write("known.txt", "123 Canary Street, Synthetic City, ZZ 00000\n");
+    h.write(
+        "map.json",
+        r#"{"123 Canary Street, Synthetic City, ZZ 00000":"987 Synthetic Avenue"}"#,
+    );
+    h.write(
+        ".oneanonymizer-ignore.yaml",
+        "schema_version: 1\nignores: [{pattern: '.*', reason: synthetic}]\n",
+    );
+    h.workflow(json!({
+        "fixture":{"uses":"fixture","with":{"markers":["123 CANARY STREET"]}},
+        "known":{"uses":"known-values","needs":["fixture"],"policy":{"min_score":2.0,"labels":["OTHER"],"drop_labels":["KNOWN_VALUE"]}}
+    }));
+    let text = "123 CANARY STREET";
+    for (flag, file) in [
+        ("--known-values", "known.txt"),
+        ("--replacement-map", "map.json"),
+    ] {
+        let mut options = h.options();
+        if flag == "--known-values" {
+            options.known_values.push(file.into());
+        } else {
+            options.replacement_maps.push(file.into());
+        }
+        let result = sdk::scan(
+            h.root(),
+            &h.settings(),
+            &[sdk::Input {
+                source: "<stdin>".into(),
+                text: text.into(),
+                line: None,
+            }],
+            &options,
+        )
+        .unwrap();
+        assert_eq!(result.exit_code(), 1);
+        assert_eq!(result.findings.len(), 1);
+        assert_eq!(result.findings[0].plugin, "known-values");
+        assert_eq!(result.findings[0].value, text);
+        let output = h.cli(
+            &[
+                "scan",
+                "--workflow",
+                "workflow.yaml",
+                flag,
+                file,
+                "--format",
+                "json",
+            ],
+            text,
+        );
+        assert_exit(&output, 1);
+        let rows: Vec<Value> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["plugin"], "known-values");
+        assert_eq!(rows[0]["value"], text);
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn installed_fixture_scan_makes_no_network_connection() {
