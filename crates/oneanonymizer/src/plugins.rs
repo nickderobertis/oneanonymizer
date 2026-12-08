@@ -469,14 +469,14 @@ impl Session {
     }
     pub(crate) fn shutdown(mut self) -> Result<()> {
         self.send(&PluginRequest::Shutdown)?;
-        let deadline = std::time::Instant::now() + self.timeout;
+        let started = std::time::Instant::now();
         loop {
             if let Some(status) = self.child.try_wait()? {
                 ensure!(status.success(), "plugin {} crashed on shutdown", self.name);
                 return Ok(());
             }
             ensure!(
-                std::time::Instant::now() < deadline,
+                started.elapsed() < self.timeout,
                 "plugin {} timed out during shutdown",
                 self.name
             );

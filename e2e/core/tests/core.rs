@@ -2680,4 +2680,39 @@ fn plugin_check_rejects_manifest_protocol_mismatch_and_scoped_sync_adds_global_i
     }
 }
 
+#[test]
+fn maximum_timeout_scans_and_plugin_failures_do_not_overflow() {
+    let h = Harness::new();
+    h.write("oneanonymizer.yaml", &json!({"plugins":{"paths":[h.root().join("plugins")],"data_dir":h.root().join("data"),"timeout_secs":u64::MAX}}).to_string());
+    let settings = sdk::config_show(h.root(), &BTreeMap::new()).unwrap();
+    assert!(sdk::plugins_check(h.root(), &settings).is_ok());
+    assert_exit(&raw_cli(h.root(), &["plugins", "check"], "", &[]), 0);
+    for mode in [json!({}), json!({"mode":"crash"})] {
+        h.workflow(json!({"a":{"uses":"fixture","with":mode}}));
+        let result = sdk::scan(
+            h.root(),
+            &settings,
+            &[sdk::Input {
+                source: "<stdin>".into(),
+                text: "CANARY".into(),
+                line: None,
+            }],
+            &h.options(),
+        );
+        let output = raw_cli(
+            h.root(),
+            &["scan", "--workflow", "workflow.yaml"],
+            "CANARY",
+            &[],
+        );
+        if mode.get("mode").is_none() {
+            assert_eq!(result.unwrap().exit_code(), 1);
+            assert_exit(&output, 1);
+        } else {
+            assert!(result.is_err());
+            assert_exit(&output, 2);
+        }
+    }
+}
+
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
