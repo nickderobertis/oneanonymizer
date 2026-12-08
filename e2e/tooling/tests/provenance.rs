@@ -153,17 +153,22 @@ fn unit_test_targets_dispatch_to_cargo_test_on_uninstrumented_platforms() {
             let out = std::process::Command::new("bash")
                 .args([
                     "-c",
-                    &format!("uname() {{ echo {platform}; }}; export -f uname; {command} --help"),
+                    &format!("uname() {{ echo {platform}; }}; export -f uname; {command} --test missing_dispatch_probe"),
                 ])
                 .current_dir(&root)
                 .output()
                 .unwrap();
             assert!(
-                out.status.success(),
+                !out.status.success(),
                 "{project}: {}",
                 String::from_utf8_lossy(&out.stderr)
             );
-            assert!(String::from_utf8_lossy(&out.stdout).contains("Usage: cargo test"));
+            assert!(
+                String::from_utf8_lossy(&out.stderr)
+                    .contains("no test target named `missing_dispatch_probe`"),
+                "{project}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
         }
     }
 }
