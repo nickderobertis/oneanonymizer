@@ -123,115 +123,162 @@ fn regex_hits(input: &Input, regex: &Regex, label: &Label, plugin: &PluginName) 
         .collect()
 }
 
+/// A text normalized once, with each normalized byte's place in the original.
+pub(crate) struct NormalizedText {
+    text: String,
+    positions: Vec<std::ops::Range<usize>>,
+}
+impl NormalizedText {
+    pub(crate) fn of(text: &str) -> Self {
+        let (text, positions) = mapped(text);
+        Self { text, positions }
+    }
+}
+
+/// One blocked value compiled once: its normalized form and every written variant.
+pub(crate) struct ValueMatcher {
+    key: String,
+    variants: Vec<Regex>,
+    parts: Vec<ValueMatcher>,
+}
+impl ValueMatcher {
+    pub(crate) fn new(value: &str) -> Result<Self> {
+        let key = normalized(value);
+        ensure!(!key.is_empty(), "blocked values must not be empty");
+        let mut variants = Vec::new();
+        let mut parts = Vec::new();
+        let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+        if digits.len() >= 7
+            && value
+                .chars()
+                .all(|c| c.is_ascii_digit() || !c.is_alphanumeric())
+        {
+            let pattern = digits
+                .chars()
+                .map(|c| regex::escape(&c.to_string()))
+                .collect::<Vec<_>>()
+                .join(r"[^\p{L}\p{N}]*");
+            variants.push(Regex::new(&pattern)?);
+        }
+        let words = value.split_whitespace().collect::<Vec<_>>();
+        if words.len() == 2 && words.iter().all(|w| w.chars().all(char::is_alphabetic)) {
+            variants.push(Regex::new(&format!(
+                r"(?i){}\s*,?\s+{}",
+                regex::escape(words[1]),
+                regex::escape(words[0])
+            ))?);
+        }
+        let formats = [
+            "%Y-%m-%d",
+            "%m/%d/%Y",
+            "%m-%d-%Y",
+            "%B %d, %Y",
+            "%b %d, %Y",
+            "%d %B %Y",
+            "%B %d %Y",
+        ];
+        if let Some(date) = formats.iter().find_map(|f| Date::strptime(f, value).ok()) {
+            let month = date.strftime("%B").to_string();
+            let short = date.strftime("%b").to_string();
+            let pattern = format!(
+                r"(?i)(?:0?{}[/-]0?{}[/-]{}|{}-{:02}-{:02}|(?:{}|{}\.?)\s+0?{}(?:st|nd|rd|th)?,?\s+{}|0?{}\s+(?:{}|{}\.?)\s+{})",
+                date.month(),
+                date.day(),
+                date.year(),
+                date.year(),
+                date.month(),
+                date.day(),
+                month,
+                short,
+                date.day(),
+                date.year(),
+                date.day(),
+                month,
+                short,
+                date.year()
+            );
+            variants.push(Regex::new(&pattern)?);
+            for variant in [
+                format!("{:02}/{:02}/{}", date.day(), date.month(), date.year()),
+                date.strftime("%Y%m%d").to_string(),
+            ] {
+                variants.push(Regex::new(&regex::escape(&variant))?);
+            }
+        }
+        if value.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && let Some((street, _)) = value.split_once(',')
+        {
+            parts.push(Self::new(street)?);
+        }
+        if value.lines().count() > 1 {
+            parts.push(Self::new(value.lines().next().unwrap_or(value))?);
+        }
+        Ok(Self {
+            key,
+            variants,
+            parts,
+        })
+    }
+
+    fn collect(
+        &self,
+        input: &Input,
+        text: &NormalizedText,
+        label: &Label,
+        plugin: &PluginName,
+        findings: &mut Vec<Finding>,
+    ) -> Result<()> {
+        for (start, _) in text.text.match_indices(&self.key) {
+            let spans = &text.positions[start..start + self.key.len()];
+            findings.push(finding(
+                input,
+                spans
+                    .iter()
+                    .map(|span| span.start)
+                    .min()
+                    .context("normalized match has no source")?,
+                spans
+                    .iter()
+                    .map(|span| span.end)
+                    .max()
+                    .context("normalized match has no source")?,
+                label,
+                plugin,
+                1.0,
+            ));
+        }
+        for variant in &self.variants {
+            findings.extend(regex_hits(input, variant, label, plugin));
+        }
+        for part in &self.parts {
+            part.collect(input, text, label, plugin, findings)?;
+        }
+        Ok(())
+    }
+
+    /// Every place `input` holds this value, `text` being `input`'s normalization.
+    pub(crate) fn hits(
+        &self,
+        input: &Input,
+        text: &NormalizedText,
+        label: &Label,
+        plugin: &PluginName,
+    ) -> Result<Vec<Finding>> {
+        let mut findings = Vec::new();
+        self.collect(input, text, label, plugin, &mut findings)?;
+        findings.sort_by_key(|f| (f.start, f.end));
+        findings.dedup_by_key(|f| (f.start, f.end));
+        Ok(findings)
+    }
+}
+
 pub(crate) fn normalized_value_hits(
     input: &Input,
     value: &str,
     label: &Label,
     plugin: &PluginName,
 ) -> Result<Vec<Finding>> {
-    let key = normalized(value);
-    ensure!(!key.is_empty(), "blocked values must not be empty");
-    let (text, positions) = mapped(&input.text);
-    let mut findings = Vec::new();
-    for (start, _) in text.match_indices(&key) {
-        let end = start + key.len();
-        findings.push(finding(
-            input,
-            positions[start..end]
-                .iter()
-                .map(|span| span.start)
-                .min()
-                .context("normalized match has no source")?,
-            positions[start..end]
-                .iter()
-                .map(|span| span.end)
-                .max()
-                .context("normalized match has no source")?,
-            label,
-            plugin,
-            1.0,
-        ));
-    }
-    let digits: String = value.chars().filter(char::is_ascii_digit).collect();
-    if digits.len() >= 7
-        && value
-            .chars()
-            .all(|c| c.is_ascii_digit() || !c.is_alphanumeric())
-    {
-        let pattern = digits
-            .chars()
-            .map(|c| regex::escape(&c.to_string()))
-            .collect::<Vec<_>>()
-            .join(r"[^\p{L}\p{N}]*");
-        findings.extend(regex_hits(input, &Regex::new(&pattern)?, label, plugin));
-    }
-    let words = value.split_whitespace().collect::<Vec<_>>();
-    if words.len() == 2 && words.iter().all(|w| w.chars().all(char::is_alphabetic)) {
-        let regex = Regex::new(&format!(
-            r"(?i){}\s*,?\s+{}",
-            regex::escape(words[1]),
-            regex::escape(words[0])
-        ))?;
-        findings.extend(regex_hits(input, &regex, label, plugin));
-    }
-    let formats = [
-        "%Y-%m-%d",
-        "%m/%d/%Y",
-        "%m-%d-%Y",
-        "%B %d, %Y",
-        "%b %d, %Y",
-        "%d %B %Y",
-        "%B %d %Y",
-    ];
-    if let Some(date) = formats.iter().find_map(|f| Date::strptime(f, value).ok()) {
-        let month = date.strftime("%B").to_string();
-        let short = date.strftime("%b").to_string();
-        let pattern = format!(
-            r"(?i)(?:0?{}[/-]0?{}[/-]{}|{}-{:02}-{:02}|(?:{}|{}\.?)\s+0?{}(?:st|nd|rd|th)?,?\s+{}|0?{}\s+(?:{}|{}\.?)\s+{})",
-            date.month(),
-            date.day(),
-            date.year(),
-            date.year(),
-            date.month(),
-            date.day(),
-            month,
-            short,
-            date.day(),
-            date.year(),
-            date.day(),
-            month,
-            short,
-            date.year()
-        );
-        findings.extend(regex_hits(input, &Regex::new(&pattern)?, label, plugin));
-        for variant in [
-            format!("{:02}/{:02}/{}", date.day(), date.month(), date.year()),
-            date.strftime("%Y%m%d").to_string(),
-        ] {
-            findings.extend(regex_hits(
-                input,
-                &Regex::new(&regex::escape(&variant))?,
-                label,
-                plugin,
-            ));
-        }
-    }
-    if value.chars().next().is_some_and(|c| c.is_ascii_digit())
-        && let Some((street, _)) = value.split_once(',')
-    {
-        findings.extend(normalized_value_hits(input, street, label, plugin)?);
-    }
-    if value.lines().count() > 1 {
-        findings.extend(normalized_value_hits(
-            input,
-            value.lines().next().unwrap_or(value),
-            label,
-            plugin,
-        )?);
-    }
-    findings.sort_by_key(|f| (f.start, f.end));
-    findings.dedup_by_key(|f| (f.start, f.end));
-    Ok(findings)
+    ValueMatcher::new(value)?.hits(input, &NormalizedText::of(&input.text), label, plugin)
 }
 
 #[derive(Deserialize)]
