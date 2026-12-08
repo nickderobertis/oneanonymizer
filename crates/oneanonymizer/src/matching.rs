@@ -1,7 +1,7 @@
 //! Normalized matching keeps original character coordinates through transformations.
 use crate::{Finding, Input};
 use anyhow::{Result, ensure};
-use chrono::{Datelike, NaiveDate};
+use jiff::civil::Date;
 use regex::Regex;
 use serde::Deserialize;
 use unicode_normalization::UnicodeNormalization;
@@ -125,12 +125,9 @@ pub(crate) fn literal_hits(
         "%d %B %Y",
         "%B %d %Y",
     ];
-    if let Some(date) = formats
-        .iter()
-        .find_map(|f| NaiveDate::parse_from_str(value, f).ok())
-    {
-        let month = date.format("%B").to_string();
-        let short = date.format("%b").to_string();
+    if let Some(date) = formats.iter().find_map(|f| Date::strptime(f, value).ok()) {
+        let month = date.strftime("%B").to_string();
+        let short = date.strftime("%b").to_string();
         let pattern = format!(
             r"(?i)(?:0?{}[/-]0?{}[/-]{}|{}-{:02}-{:02}|(?:{}|{}\.?)\s+0?{}(?:st|nd|rd|th)?,?\s+{}|0?{}\s+(?:{}|{}\.?)\s+{})",
             date.month(),
@@ -151,7 +148,7 @@ pub(crate) fn literal_hits(
         findings.extend(regex_hits(input, &Regex::new(&pattern)?, label, plugin));
         for variant in [
             format!("{:02}/{:02}/{}", date.day(), date.month(), date.year()),
-            date.format("%Y%m%d").to_string(),
+            date.strftime("%Y%m%d").to_string(),
         ] {
             findings.extend(regex_hits(
                 input,

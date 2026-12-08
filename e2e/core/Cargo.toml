@@ -3,9 +3,10 @@ name = "oneanonymizer-core-e2e"
 version = "0.1.0"
 edition.workspace = true
 publish = false
+license.workspace = true
 
 [dev-dependencies]
-oneanonymizer = { path = "../../crates/oneanonymizer" }
-oneanonymizer-cli = { path = "../../crates/oneanonymizer-cli" }
+oneanonymizer = { path = "../../crates/oneanonymizer", version = "0.1.0" }
+oneanonymizer-cli = { path = "../../crates/oneanonymizer-cli", version = "0.1.0" }
 serde_json.workspace = true
 tempfile = "3"

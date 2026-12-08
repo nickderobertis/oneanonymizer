@@ -20,4 +20,4 @@ ignore = "0.4"
 globset = "0.4"
 semver = "1"
 unicode-normalization = "0.1"
-chrono = "0.4"
+jiff = { version = "1", default-features = false, features = ["std"] }
