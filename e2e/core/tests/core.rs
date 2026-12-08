@@ -2497,4 +2497,127 @@ fn ignored_dependency_findings_remain_visible_and_default_workflow_checks_known_
     }
 }
 
+#[test]
+fn regex_empty_and_mask_overlap_report_their_actual_input_values() {
+    let h = Harness::new();
+    h.workflow(json!({"mask":{"uses":"patterns","with":{"values":[{"value":"CANARY","label":"UP"}]}},"after":{"uses":"patterns","needs":["mask"],"with":{"regexes":[{"regex":"^","label":"EMPTY"},{"regex":"\\*{6} tail","label":"OVERLAP"}]}}}));
+    let result = h.sdk("CANARY tail").unwrap();
+    assert_eq!(result.exit_code(), 1);
+    let empty = result.findings.iter().find(|f| f.label == "EMPTY").unwrap();
+    assert_eq!((empty.start, empty.end, empty.value.as_str()), (0, 0, ""));
+    let overlap = result
+        .findings
+        .iter()
+        .find(|f| f.label == "OVERLAP")
+        .unwrap();
+    assert_eq!(
+        (overlap.start, overlap.end, overlap.value.as_str()),
+        (0, 11, "****** tail")
+    );
+    let out = h.cli(
+        &["scan", "--workflow", "workflow.yaml", "--format", "json"],
+        "CANARY tail",
+    );
+    assert_exit(&out, 1);
+    let rows: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(rows.iter().any(|row| row["label"] == "EMPTY"
+        && row["start"] == 0
+        && row["end"] == 0
+        && row["value"] == ""));
+    assert!(
+        rows.iter()
+            .any(|row| row["label"] == "OVERLAP" && row["value"] == "****** tail")
+    );
+}
+
+#[test]
+fn git_diff_literal_paths_and_revision_failure_recover() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(h.root())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git(&["init", "--quiet"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    for path in ["canary[1].txt", "canary1.txt"] {
+        h.write(path, "safe\n");
+    }
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "fixture"]);
+    h.write("canary[1].txt", "CANARY\n");
+    h.write("canary1.txt", "CANARY CANARY\n");
+    let options = |base: &str| sdk::InputOptions {
+        git_diff: Some(base.parse().unwrap()),
+        ..Default::default()
+    };
+    let error = sdk::read_inputs(h.root(), &options("missing-canary-revision")).unwrap_err();
+    assert!(error.to_string().contains("git diff failed"));
+    let out = h.cli(
+        &[
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "--git-diff",
+            "missing-canary-revision",
+        ],
+        "",
+    );
+    assert_exit(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("git diff failed"));
+    let inputs = sdk::read_inputs(h.root(), &options("HEAD")).unwrap();
+    assert_eq!(inputs.len(), 2);
+    assert!(
+        inputs
+            .iter()
+            .any(|input| input.source == "canary[1].txt" && input.text == "CANARY")
+    );
+    assert!(
+        inputs
+            .iter()
+            .any(|input| input.source == "canary1.txt" && input.text == "CANARY CANARY")
+    );
+    let result = sdk::scan(h.root(), &h.settings(), &inputs, &h.options()).unwrap();
+    assert_eq!(result.findings.len(), 3);
+    let out = h.cli(
+        &[
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "--git-diff",
+            "HEAD",
+            "--format",
+            "json",
+        ],
+        "",
+    );
+    assert_exit(&out, 1);
+    let rows: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["source"] == "canary[1].txt")
+            .count(),
+        1
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["source"] == "canary1.txt")
+            .count(),
+        2
+    );
+}
+
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]

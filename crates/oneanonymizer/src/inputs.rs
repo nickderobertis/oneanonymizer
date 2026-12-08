@@ -89,47 +89,39 @@ pub fn repository_root(directory: &Path) -> Result<PathBuf> {
     }
 }
 
+fn git_diff(root: &Path, base: &crate::DiffBase, path: Option<&str>) -> Result<String> {
+    let mut command = Command::new("git");
+    command.args([
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+    ]);
+    if path.is_some() {
+        command.arg("--unified=0");
+    } else {
+        command.args(["--name-only", "-z"]);
+    }
+    command.arg(base.as_ref()).arg("--");
+    if let Some(path) = path {
+        command.arg(path);
+    }
+    let output = command.current_dir(root).output()?;
+    ensure!(
+        output.status.success(),
+        "git diff failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8(output.stdout)?)
+}
+
 pub fn read_inputs(root: &Path, options: &InputOptions) -> Result<Vec<Input>> {
     let mut inputs = Vec::new();
     if let Some(base) = &options.git_diff {
-        let output = Command::new("git")
-            .args([
-                "diff",
-                "--name-only",
-                "-z",
-                "--no-ext-diff",
-                "--no-textconv",
-                base.as_ref(),
-                "--",
-            ])
-            .current_dir(root)
-            .output()?;
-        ensure!(
-            output.status.success(),
-            "git diff failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let paths = String::from_utf8(output.stdout)?;
+        let paths = git_diff(root, base, None)?;
         let header = regex::Regex::new(r"^@@ .* \+(\d+)")?;
         for path in paths.split('\0').filter(|path| !path.is_empty()) {
-            let output = Command::new("git")
-                .args([
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--unified=0",
-                    base.as_ref(),
-                    "--",
-                    path,
-                ])
-                .current_dir(root)
-                .output()?;
-            ensure!(
-                output.status.success(),
-                "git diff failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let diff = String::from_utf8(output.stdout)?;
+            let diff = git_diff(root, base, Some(path))?;
             let mut line_number = None;
             for line in diff.lines() {
                 if let Some(capture) = header.captures(line) {
