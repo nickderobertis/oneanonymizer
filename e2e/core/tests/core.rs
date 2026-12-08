@@ -1455,6 +1455,13 @@ fn manifests_and_config_reject_invalid_boundary_inputs_before_execution() {
         original.replace("command = [\"python\"", "command = [\"../python\""),
         original.replace("command = [\"python\"", "command = [\"/python\""),
         original.replace("post_install = []", "post_install = [[\"../python\"]]"),
+        original.replace("command = [\"python\", \"adapter.py\"]", "command = []"),
+        original.replace(
+            "command = [\"python\", \"adapter.py\"]",
+            "command = [\"python\", \"\"]",
+        ),
+        original.replace("post_install = []", "post_install = [[]]"),
+        original.replace("protocols = [1]", "protocols = [2]"),
         original.replace(
             "requirements = []",
             "requirements = [\"fixture-package==1.*\"]",
@@ -1484,6 +1491,12 @@ fn manifests_and_config_reject_invalid_boundary_inputs_before_execution() {
         json!({"INVALID":{"uses":"fixture"}}),
         json!({"a":{"uses":"fixture@1.2.3.4"}}),
         json!({"a":{"uses":"fixture@x"}}),
+        json!({"a":{"uses":"fixture","policy":{"min_score":-0.1}}}),
+        json!({"a":{"uses":"patterns@1"}}),
+        json!({"a":{"uses":"known-values@1"}}),
+        json!({"a":{"uses":"privateterms@1"}}),
+        json!({"a":{"uses":"patterns","with":{"values":[{"value":"","label":"MARKER"}]}}}),
+        json!({"a":{"uses":"patterns","with":{"values":[{"value":" \t\n","label":"MARKER"}]}}}),
         json!({"a":{"uses":"patterns","with":{"values":[{"value":"CANARY","label":""}]}}}),
     ] {
         h.workflow(steps);
@@ -1541,6 +1554,31 @@ fn manifests_and_config_reject_invalid_boundary_inputs_before_execution() {
     }
     h.write("oneanonymizer.yaml", "{}\n");
     assert!(sdk::config_show(h.root(), &BTreeMap::new()).is_ok());
+    let error = sdk::config_show(
+        h.root(),
+        &BTreeMap::from([("plugins.unknown".into(), json!(true))]),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unknown setting plugins.unknown")
+    );
+    assert_exit(
+        &raw_cli(h.root(), &["--unknown-setting", "config", "show"], "", &[]),
+        2,
+    );
+    h.write(
+        "workflow.yaml",
+        "schema_version: 1\nsteps:\n  a:\n    uses: fixture\n    policy: {min_score: .nan}\n",
+    );
+    assert!(h.sdk("CANARY").is_err());
+    assert_exit(
+        &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+        2,
+    );
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
 }
 
 #[cfg(unix)]
@@ -2340,4 +2378,45 @@ fn root_json_string_and_environment_creation_failure_recover() {
         1,
     );
 }
+
+#[test]
+fn ignore_schema_and_deserializer_agree_on_shared_fixtures() {
+    let schema = sdk::schema();
+    let validator = jsonschema::validator_for(&schema["ignore_file"]).unwrap();
+    for (ignore, accepted) in [
+        (json!({"value":"CANARY","reason":"synthetic"}), true),
+        (
+            json!({"pattern":"CANARY","reason":"synthetic","labels":["MARKER"],"plugins":["fixture"],"paths":["fixtures/**"]}),
+            true,
+        ),
+        (
+            json!({"value":"CANARY","pattern":"CANARY","reason":"synthetic"}),
+            false,
+        ),
+        (
+            json!({"value":"CANARY","reason":"synthetic","unknown":true}),
+            false,
+        ),
+        (json!({"reason":"synthetic"}), false),
+        (json!({"value":"CANARY"}), false),
+        (json!({"value":1,"reason":"synthetic"}), false),
+        (
+            json!({"pattern":"CANARY","reason":"synthetic","labels":"MARKER"}),
+            false,
+        ),
+    ] {
+        let document = json!({"schema_version":1,"ignores":[ignore]});
+        assert_eq!(
+            validator.is_valid(&document),
+            accepted,
+            "schema: {document}"
+        );
+        assert_eq!(
+            serde_json::from_value::<sdk::IgnoreFile>(document.clone()).is_ok(),
+            accepted,
+            "deserializer: {document}"
+        );
+    }
+}
+
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]

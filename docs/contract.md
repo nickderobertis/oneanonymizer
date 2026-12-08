@@ -151,9 +151,18 @@ and [layered settings](oneanonymizer.yaml). All examples use synthetic values.
           },
           "reason": {
             "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "pattern": {
+            "type": "string"
           }
         },
-        "anyOf": [
+        "required": [
+          "reason"
+        ],
+        "oneOf": [
           {
             "type": "object",
             "properties": {
@@ -177,9 +186,7 @@ and [layered settings](oneanonymizer.yaml). All examples use synthetic values.
             ]
           }
         ],
-        "required": [
-          "reason"
-        ]
+        "additionalProperties": false
       }
     }
   },

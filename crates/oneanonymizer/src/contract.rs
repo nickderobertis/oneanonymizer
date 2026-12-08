@@ -74,6 +74,7 @@ pub enum IgnoreMatcher {
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
+#[schemars(transform = exclusive_ignore_schema)]
 pub struct Ignore {
     #[serde(flatten)]
     pub matcher: IgnoreMatcher,
@@ -88,6 +89,27 @@ pub struct Ignore {
     pub paths: Vec<String>,
     // llmlint: ignore[invalid_states_unrepresentable] Ignore labels, plugins, paths and reason are schema-1 wire selectors; read_ignores validates reasons and patterns before application. (a109/a110)
     pub reason: String,
+}
+
+fn exclusive_ignore_schema(schema: &mut schemars::Schema) {
+    let object = schema
+        .as_object_mut()
+        .expect("Ignore derives an object schema");
+    let variants = object
+        .remove("anyOf")
+        .expect("flattened IgnoreMatcher derives anyOf");
+    for variant in variants.as_array().expect("anyOf is an array") {
+        let properties = variant["properties"]
+            .as_object()
+            .expect("matcher variants have properties");
+        object
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+            .expect("Ignore has properties")
+            .extend(properties.clone());
+    }
+    object.insert("oneOf".into(), variants);
+    object.insert("additionalProperties".into(), Value::Bool(false));
 }
 
 impl<'de> Deserialize<'de> for Ignore {
