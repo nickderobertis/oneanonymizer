@@ -5,7 +5,8 @@ use support::{Cli, assert_success, flagged, seeds};
 
 const REVISION: &str = "661b9c1c717d3165512d440abc3700c386aefab6";
 const KINDS: [&str; 4] = ["PERSON", "MEMBER_ID", "SUBSCRIBER_ID", "INSURANCE_ID"];
-const FORMATS: [&str; 8] = [
+const FORMATS: [&str; 9] = [
+    "code",
     "yaml_fixture",
     "fhir",
     "hl7",
@@ -18,6 +19,7 @@ const FORMATS: [&str; 8] = [
 /// The (format, identifier type) pairs the model is measured not to flag in full: names
 /// written as separate components (FHIR, HL7, C-CDA, X12) or as `Last, First` (CSV), and
 /// HL7's subscriber and policy numbers. Known real values cover them in a workflow.
+/// Code is no gap: every named type seeded in it is flagged.
 const GAPS: [(&str, &str); 7] = [
     ("fhir", "PERSON"),
     ("hl7", "PERSON"),
@@ -100,11 +102,18 @@ fn stanford_flags_seeded_clinical_identifiers_in_every_format_from_the_pinned_re
         }
         rows.push((format.to_string(), cells));
     }
-    // Every format writes a patient name and a member number.
+    // Every format writes a patient name and a member number, and code writes all four
+    // types, so no asserted cell is vacuous.
     assert!(
         rows.iter()
             .all(|(_, cells)| cells[0].is_some() && cells[1].is_some())
     );
+    let (code, cells) = &rows[0];
+    assert_eq!(code, "code");
+    for (kind, cell) in KINDS.iter().zip(cells) {
+        let (hit, seeded) = cell.unwrap_or_else(|| panic!("code seeds no {kind}"));
+        assert!(seeded > 0 && hit == seeded, "code {kind}: {hit}/{seeded}");
+    }
     println!(
         "{}",
         support::recall_table("stanford recall, flagged/seeded", &KINDS, &rows)
