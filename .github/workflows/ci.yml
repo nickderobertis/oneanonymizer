@@ -63,7 +63,7 @@ jobs:
           cache-save-if: false
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny@${{ steps.pins.outputs.cargo-deny }},cargo-hack@${{ steps.pins.outputs.cargo-hack }}
+          tool: cargo-deny@${{ steps.pins.outputs.cargo-deny }},cargo-hack@${{ steps.pins.outputs.cargo-hack }},cargo-machete@${{ steps.pins.outputs.cargo-machete }}
       - name: Decide cache trust and configure the sidecar
         id: nx-cache-trust
         shell: bash
