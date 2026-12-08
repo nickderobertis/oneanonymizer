@@ -748,6 +748,9 @@ fn isolated_plugins_have_incompatible_packages_and_independent_sentinels() {
         sdk::plugins_check(h.root(), &h.settings()).unwrap().len(),
         3
     );
+    // An interpreter reports its prefix by its resolved location, which the
+    // platform may spell differently from the temporary path.
+    let resolved = |path: &Path| path.canonicalize().unwrap();
     for interface in ["sdk", "cli"] {
         let one = h.root().join(format!("{interface}-one"));
         let two = h.root().join(format!("{interface}-two"));
@@ -767,9 +770,9 @@ fn isolated_plugins_have_incompatible_packages_and_independent_sentinels() {
         assert_eq!(a["sentinel"], "fixture_one");
         assert_eq!(b["sentinel"], "fixture_two");
         assert_eq!(
-            a["prefix"],
-            json!(
-                h.root()
+            resolved(Path::new(a["prefix"].as_str().unwrap())),
+            resolved(
+                &h.root()
                     .join("data")
                     .join("plugins")
                     .join("fixture_one")
@@ -777,9 +780,9 @@ fn isolated_plugins_have_incompatible_packages_and_independent_sentinels() {
             )
         );
         assert_eq!(
-            b["prefix"],
-            json!(
-                h.root()
+            resolved(Path::new(b["prefix"].as_str().unwrap())),
+            resolved(
+                &h.root()
                     .join("data")
                     .join("plugins")
                     .join("fixture_two")
@@ -1608,6 +1611,45 @@ fn plugin_bin_directory_cannot_link_outside_its_environment() {
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
 
 // llmlint: ignore-block[binary_e2e_is_its_own_crate] The acceptance criteria require SDK and built CLI journeys in the same fixture suite, including settings provenance.
+#[cfg(unix)]
+#[test]
+fn walked_directories_report_root_relative_sources_through_directory_aliases() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    std::fs::create_dir(h.root().join("samples")).unwrap();
+    h.write("samples/note.txt", "CANARY");
+    let temp = tempfile::tempdir().unwrap();
+    let alias = temp.path().join("alias");
+    std::os::unix::fs::symlink(h.root(), &alias).unwrap();
+    let root = h.root().canonicalize().unwrap();
+    let inputs = sdk::read_inputs(
+        &root,
+        &sdk::InputOptions {
+            paths: vec![alias.join("samples")],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0].source, "samples/note.txt");
+    let result = sdk::scan(&root, &h.settings(), &inputs, &h.options()).unwrap();
+    assert_eq!(result.findings[0].source, "samples/note.txt");
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("note.txt"), "CANARY").unwrap();
+    let inputs = sdk::read_inputs(
+        &root,
+        &sdk::InputOptions {
+            paths: vec![outside.path().to_path_buf()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        inputs[0].source.as_str(),
+        outside.path().join("note.txt").to_str().unwrap()
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn config_provenance_identifies_files_through_directory_aliases() {
@@ -2767,7 +2809,11 @@ fn hidden_inputs_git_metadata_and_subdirectory_paths_use_their_real_sources() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0]["source"], "samples/.hidden");
+    // Compared as a path: the CLI prints the platform's own separator.
+    assert_eq!(
+        Path::new(rows[0]["source"].as_str().unwrap()),
+        Path::new("samples/.hidden")
+    );
     h.write("samples/note.txt", "CANARY");
     h.write("samples/note.json", "{\"leaf\":\"CANARY\"}");
     h.write("oneanonymizer.yaml", &json!({"plugins":{"paths":[h.root().join("plugins")],"data_dir":h.root().join("data"),"timeout_secs":1},"privateterms":{"fallback_dir":h.root().join("fallback")}}).to_string());
@@ -2799,9 +2845,13 @@ fn hidden_inputs_git_metadata_and_subdirectory_paths_use_their_real_sources() {
         if args.contains(&"--json") {
             assert_eq!(finding["source"], "/leaf");
         } else {
+            // The CLI reports the file under its own working directory, which
+            // the platform may spell differently from the temporary path.
             assert_eq!(
-                Path::new(finding["source"].as_str().unwrap()),
-                cwd.join("note.txt")
+                Path::new(finding["source"].as_str().unwrap())
+                    .canonicalize()
+                    .unwrap(),
+                cwd.join("note.txt").canonicalize().unwrap()
             );
         }
     }

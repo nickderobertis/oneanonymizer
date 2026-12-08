@@ -115,6 +115,23 @@ fn git_diff(root: &Path, base: &crate::DiffBase, path: Option<&str>) -> Result<S
     Ok(String::from_utf8(output.stdout)?)
 }
 
+/// The path a walked directory's files are reported under: relative to the
+/// repository root whenever the directory is inside it. The two are compared
+/// by their resolved locations as well as their spelling, because a root from
+/// Git and a directory from the working directory can name one place
+/// differently (a symlinked temporary directory, a Windows short name).
+fn directory_source(root: &Path, directory: &Path) -> PathBuf {
+    if let Ok(tail) = directory.strip_prefix(root) {
+        return tail.to_path_buf();
+    }
+    if let (Ok(root), Ok(resolved)) = (root.canonicalize(), directory.canonicalize())
+        && let Ok(tail) = resolved.strip_prefix(&root)
+    {
+        return tail.to_path_buf();
+    }
+    directory.to_path_buf()
+}
+
 pub fn read_inputs(root: &Path, options: &InputOptions) -> Result<Vec<Input>> {
     let mut inputs = Vec::new();
     if let Some(base) = &options.git_diff {
@@ -194,6 +211,7 @@ pub fn read_inputs(root: &Path, options: &InputOptions) -> Result<Vec<Input>> {
             });
         } else {
             ensure!(full.is_dir(), "unreadable input {}", full.display());
+            let reported = directory_source(root, &full);
             for entry in ignore::WalkBuilder::new(&full).hidden(false).build() {
                 let entry = entry?;
                 if entry.file_type().is_some_and(|t| t.is_file())
@@ -201,11 +219,7 @@ pub fn read_inputs(root: &Path, options: &InputOptions) -> Result<Vec<Input>> {
                 {
                     inputs.push(Input {
                         source: Source::Path(
-                            entry
-                                .path()
-                                .strip_prefix(root)
-                                .unwrap_or(entry.path())
-                                .to_path_buf(),
+                            reported.join(entry.path().strip_prefix(&full).unwrap_or(entry.path())),
                         ),
                         text: std::fs::read_to_string(entry.path())?,
                         line: None,
