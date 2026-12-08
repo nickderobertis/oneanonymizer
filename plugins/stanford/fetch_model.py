@@ -26,5 +26,7 @@ for name in FILES:
     try:
         os.link(source, target)
     except OSError:
+        # Reached only with the cache on another file system, which a committed test would
+        # need on every host; proved once by installing with HF_HOME on a tmpfs.
         shutil.copyfile(source, target)
 (model / "revision").write_text(REVISION + "\n")

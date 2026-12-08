@@ -28,11 +28,11 @@ fn plugin_processes(scan: u32, data: &Path) -> Vec<(String, u64, u64)> {
     for task in tasks.flatten() {
         let children = std::fs::read_to_string(task.path().join("children")).unwrap_or_default();
         for child in children.split_whitespace() {
-            let Ok(executable) = std::fs::read_link(format!("/proc/{child}/cwd")) else {
+            let Ok(directory) = std::fs::read_link(format!("/proc/{child}/cwd")) else {
                 continue;
             };
             // A plugin runs in `<data>/plugins/<name>/<version>/adapter`.
-            let Ok(tail) = executable.strip_prefix(data.join("plugins")) else {
+            let Ok(tail) = directory.strip_prefix(data.join("plugins")) else {
                 continue;
             };
             let Some(name) = tail.iter().next().and_then(|name| name.to_str()) else {
