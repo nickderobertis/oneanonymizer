@@ -1,3 +1,5 @@
+#[path = "../../support/bash.rs"]
+mod bash;
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -39,7 +41,11 @@ fn release_wheel_installs_and_both_crates_package_from_a_fresh_clone() {
         &root.join("scripts/release.sh"),
     );
     let run = |program: &str, args: &[&str]| {
-        let mut cmd = Command::new(program);
+        let mut cmd = if program == "bash" {
+            bash::command()
+        } else {
+            Command::new(program)
+        };
         cmd.current_dir(root).args(args);
         for key in [
             "CARGO_MANIFEST_PATH",
@@ -143,7 +149,7 @@ with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(target, 'w') as dst:
 "#,
         ],
     );
-    let failed = Command::new("bash")
+    let failed = bash::command()
         .current_dir(root)
         .args(["scripts/release.sh", "build-ci", "verify"])
         .env_remove("CARGO_MANIFEST_PATH")
@@ -160,7 +166,7 @@ with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(target, 'w') as dst:
     std::fs::copy(wheel, downloaded).unwrap();
     run("bash", &["scripts/release.sh", "build-ci", "verify"]);
     std::fs::rename(root.join("Cargo.toml"), root.join("Cargo.toml.saved")).unwrap();
-    let missing = Command::new("bash")
+    let missing = bash::command()
         .current_dir(root)
         .args(["scripts/release.sh", "build-ci", "verify"])
         .env_remove("CARGO_MANIFEST_PATH")
@@ -180,7 +186,7 @@ with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(target, 'w') as dst:
     assert_ne!(changed, manifest);
     std::fs::write(&cli_manifest, changed).unwrap();
     run("cargo", &["metadata", "--no-deps", "--format-version", "1"]);
-    let out = Command::new("bash")
+    let out = bash::command()
         .current_dir(root)
         .args(["scripts/release.sh", "build-ci", "verify"])
         .env_remove("CARGO_MANIFEST_PATH")
@@ -200,7 +206,7 @@ with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(target, 'w') as dst:
         original_lock
     );
     for job in ["build-ci", "publish"] {
-        let locked = Command::new("bash")
+        let locked = bash::command()
             .current_dir(root)
             .args(["scripts/release.sh", job, "build"])
             .env_remove("CARGO_MANIFEST_PATH")

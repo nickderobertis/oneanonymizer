@@ -125,7 +125,7 @@ jobs:
                  "by the require-approval-for-fork-workflows setting; see references/ci.md." >&2
             exit 1
           fi
-          just lint-llm-diff origin/main
+          just lint-llm-diff
 
       - name: Report cache entries and task executions
         if: always()

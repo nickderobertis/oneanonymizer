@@ -1,3 +1,5 @@
+#[path = "../../support/bash.rs"]
+mod bash;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -77,7 +79,7 @@ fn coverage_entry_point_accepts_real_lcov_and_propagates_missing_report_errors()
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let temp = tempfile::tempdir().unwrap();
     let run = || {
-        std::process::Command::new("bash")
+        bash::command()
             .arg("scripts/check-coverage.sh")
             .arg("scripts/coverage-merge.mjs")
             .args(["--fail-under-lines", "96", "--dir"])
@@ -105,7 +107,7 @@ fn artifact_helper_rejects_unknown_jobs_and_phases_before_running_build_tools() 
         vec!["build-ci", "publish"],
         vec!["publish", "verify"],
     ] {
-        let out = std::process::Command::new("bash")
+        let out = bash::command()
             .arg("scripts/release.sh")
             .current_dir(&root)
             .args(args)
@@ -119,17 +121,22 @@ fn artifact_helper_rejects_unknown_jobs_and_phases_before_running_build_tools() 
 #[test]
 fn artifact_install_failure_replays_the_real_tool_diagnostic() {
     let temp = tempfile::tempdir().unwrap();
-    let out = std::process::Command::new("bash")
-        .args([
-            "-c",
-            include_str!("../../../scripts/release.sh"),
-            "release.sh",
-            "build-ci",
-            "verify",
-        ])
+    let mut child = bash::command()
+        .args(["-s", "--", "build-ci", "verify"])
         .current_dir(temp.path())
-        .output()
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(include_bytes!("../../../scripts/release.sh"))
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(error.contains("dist/smoke"), "{error}");
@@ -153,7 +160,7 @@ fn unit_test_targets_dispatch_to_cargo_test_on_uninstrumented_platforms() {
         )
         .unwrap();
         let command = config["targets"]["test"]["command"].as_str().unwrap();
-        let out = std::process::Command::new("bash")
+        let out = bash::command()
             .args(["-c", &format!("{command} --test missing_dispatch_probe")])
             .current_dir(&root)
             .output()

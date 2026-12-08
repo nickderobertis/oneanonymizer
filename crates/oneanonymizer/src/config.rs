@@ -154,30 +154,33 @@ pub fn config_show(root: &Path, flags: &BTreeMap<String, Value>) -> Result<Setti
     for (key, default) in SETTING_KEYS.iter().zip(defaults) {
         let parts: Vec<_> = key.split('.').collect();
         let env_key = format!("ONEANONYMIZER_{}", key.replace('.', "_").to_uppercase());
-        let env_value = std::env::var(&env_key)
-            .ok()
-            .map(|raw| -> Result<Value> {
-                if key.ends_with(".paths") || key.ends_with(".levels") {
-                    Ok(json!(
-                        std::env::split_paths(&raw)
-                            .map(|p| p.to_string_lossy().into_owned())
-                            .collect::<Vec<_>>()
-                    ))
-                } else if key.ends_with("timeout_secs") {
-                    Ok(json!(raw.parse::<u64>()?))
-                } else {
-                    Ok(json!(raw))
-                }
-            })
-            .transpose()?;
+        let env_value = match std::env::var(&env_key) {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(error) => return Err(error).with_context(|| format!("reading {env_key}")),
+        }
+        .map(|raw| -> Result<Value> {
+            if key.ends_with(".paths") || key.ends_with(".levels") {
+                Ok(json!(
+                    std::env::split_paths(&raw)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                ))
+            } else if key.ends_with("timeout_secs") {
+                Ok(json!(raw.parse::<u64>()?))
+            } else {
+                Ok(json!(raw))
+            }
+        })
+        .transpose()?;
         let (value, source) = if let Some(v) = flags.get(*key) {
             (v.clone(), SettingSource::Flag)
         } else if let Some(v) = env_value {
             (v, SettingSource::Environment(env_key))
         } else if let Some(v) = project.pointer(&format!("/{}/{}", parts[0], parts[1])) {
-            (v.clone(), SettingSource::File(project_path.clone()))
+            (v.clone(), SettingSource::File(project_path.canonicalize()?))
         } else if let Some(v) = user.pointer(&format!("/{}/{}", parts[0], parts[1])) {
-            (v.clone(), SettingSource::File(user_path.clone()))
+            (v.clone(), SettingSource::File(user_path.canonicalize()?))
         } else {
             (default, SettingSource::Default)
         };

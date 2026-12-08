@@ -43,17 +43,20 @@ impl From<&str> for Source {
 }
 impl PartialEq<str> for Source {
     fn eq(&self, value: &str) -> bool {
-        self.as_str() == value
+        match self {
+            Self::Path(path) => path == Path::new(value),
+            _ => self.as_str() == value,
+        }
     }
 }
 impl PartialEq<&str> for Source {
     fn eq(&self, value: &&str) -> bool {
-        self.as_str() == *value
+        self == *value
     }
 }
 impl PartialEq<Source> for String {
     fn eq(&self, value: &Source) -> bool {
-        *self == value.as_str()
+        value == self.as_str()
     }
 }
 impl Serialize for Source {

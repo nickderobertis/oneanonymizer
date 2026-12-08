@@ -95,6 +95,10 @@ pub(crate) fn discover(
             }
             for requirement in &manifest.install.requirements {
                 ensure!(
+                    !requirement.starts_with('-'),
+                    "plugin requirement must not be an option: {requirement}"
+                );
+                ensure!(
                     requirement
                         .split_once("==")
                         .is_some_and(|(package, version)| {
@@ -277,7 +281,6 @@ pub fn plugins_install(
             command
                 .args(["pip", "install", "--python"])
                 .arg(executable(&env, "python"))
-                .args(&plugin.manifest.install.requirements)
                 .current_dir(&plugin.directory);
             if plugin
                 .manifest
@@ -291,6 +294,9 @@ pub fn plugins_install(
             for url in &plugin.manifest.install.index_urls {
                 command.args(["--index", url]);
             }
+            command
+                .arg("--")
+                .args(&plugin.manifest.install.requirements);
             let output = command.output()?;
             ensure!(
                 output.status.success(),

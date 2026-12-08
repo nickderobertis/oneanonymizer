@@ -534,6 +534,7 @@ fn input_adapters_preserve_sources_unicode_offsets_and_diff_lines() {
     .unwrap();
     assert_eq!(input.len(), 1);
     assert_eq!(input[0].source, "walk/included.txt");
+    assert_eq!(input[0].source, "walk/./included.txt");
     assert_exit(
         &h.cli(&["scan", "--workflow", "workflow.yaml", "missing.txt"], ""),
         2,
@@ -753,11 +754,23 @@ with zipfile.ZipFile(Path(root) / wheel, 'w') as archive:
         assert_eq!(b["sentinel"], "fixture_two");
         assert_eq!(
             a["prefix"],
-            json!(h.root().join("data/plugins/fixture_one/1.0.0"))
+            json!(
+                h.root()
+                    .join("data")
+                    .join("plugins")
+                    .join("fixture_one")
+                    .join("1.0.0")
+            )
         );
         assert_eq!(
             b["prefix"],
-            json!(h.root().join("data/plugins/fixture_two/1.0.0"))
+            json!(
+                h.root()
+                    .join("data")
+                    .join("plugins")
+                    .join("fixture_two")
+                    .join("1.0.0")
+            )
         );
         assert_ne!(a["prefix"], b["prefix"]);
         assert!(
@@ -1380,7 +1393,9 @@ fn manifests_and_config_reject_invalid_boundary_inputs_before_execution() {
     h.workflow(json!({"a":{"uses":"fixture","with":{"record":h.root().join("started")}}}));
     let path = h.root().join("plugins/fixture/oneanonymizer-plugin.toml");
     let original = std::fs::read_to_string(&path).unwrap();
+    h.write("plugins/fixture/--help", "");
     for invalid in [
+        original.replace("requirements = []", "requirements = [\"--help\"]"),
         original.replace(
             "labels = [\"MARKER\", \"LOW\", \"DROP\"]",
             "labels = [\"\"]",
@@ -1474,4 +1489,178 @@ fn plugin_bin_directory_cannot_link_outside_its_environment() {
     assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
 }
 
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]
+
+// llmlint: ignore-block[binary_e2e_is_its_own_crate] The acceptance criteria require SDK and built CLI journeys in the same fixture suite, including settings provenance.
+#[cfg(unix)]
+#[test]
+fn config_provenance_identifies_files_through_directory_aliases() {
+    let h = Harness::new();
+    h.write("oneanonymizer.yaml", "plugins: {timeout_secs: 17}\n");
+    let temp = tempfile::tempdir().unwrap();
+    let alias = temp.path().join("alias");
+    std::os::unix::fs::symlink(h.root(), &alias).unwrap();
+    let direct =
+        serde_json::to_value(sdk::config_show(h.root(), &BTreeMap::new()).unwrap()).unwrap();
+    let aliased =
+        serde_json::to_value(sdk::config_show(&alias, &BTreeMap::new()).unwrap()).unwrap();
+    assert_eq!(direct, aliased);
+    let out = raw_cli(&alias, &["config", "show"], "", &[]);
+    assert_exit(&out, 0);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        direct
+    );
+    std::fs::remove_file(h.root().join("oneanonymizer.yaml")).unwrap();
+    let out = raw_cli(&alias, &["config", "show"], "", &[]);
+    assert_exit(&out, 0);
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        result["values"]["plugins.timeout_secs"]["source"],
+        "default"
+    );
+}
+
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]
+
+// llmlint: ignore-block[binary_e2e_is_its_own_crate] SDK and built CLI settings errors intentionally share this fixture suite, as required by the acceptance criteria.
+#[cfg(unix)]
+#[test]
+fn invalid_unicode_environment_setting_is_an_error() {
+    use std::os::unix::ffi::OsStringExt;
+    if std::env::var_os("ONEANONYMIZER_INVALID_ENV_PROBE").is_some() {
+        let error = sdk::config_show(Path::new("."), &BTreeMap::new()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("reading ONEANONYMIZER_PLUGINS_TIMEOUT_SECS")
+        );
+        return;
+    }
+    let h = Harness::new();
+    let invalid = std::ffi::OsString::from_vec(vec![0xff]);
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "invalid_unicode_environment_setting_is_an_error"])
+        .current_dir(h.root())
+        .env("ONEANONYMIZER_INVALID_ENV_PROBE", "1")
+        .env("ONEANONYMIZER_PLUGINS_TIMEOUT_SECS", &invalid)
+        .output()
+        .unwrap();
+    assert_exit(&out, 0);
+    let out = Command::new(binary())
+        .args(["config", "show"])
+        .current_dir(h.root())
+        .env("ONEANONYMIZER_PLUGINS_TIMEOUT_SECS", invalid)
+        .output()
+        .unwrap();
+    assert_exit(&out, 2);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("reading ONEANONYMIZER_PLUGINS_TIMEOUT_SECS")
+    );
+}
+
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]
+
+// llmlint: ignore-block[binary_e2e_is_its_own_crate] Review-file failures must be exercised through both the SDK and built CLI in the acceptance fixture suite.
+#[test]
+fn reviewed_files_reject_invalid_values_selectors_and_cross_map_collisions() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    for entry in [
+        json!({"value":"CANARY","reason":""}),
+        json!({"value":"CANARY","reason":"   "}),
+        json!({"value":"   ","reason":"test"}),
+        json!({"pattern":"[","reason":"test"}),
+        json!({"value":"CANARY","paths":["["],"reason":"test"}),
+        json!({"value":"CANARY","lables":["OTHER"],"reason":"test"}),
+        json!({"value":"CANARY","pattern":".*","reason":"test"}),
+    ] {
+        h.write(
+            ".oneanonymizer-ignore.yaml",
+            &json!({"schema_version":1,"ignores":[entry]}).to_string(),
+        );
+        assert!(h.sdk("CANARY").is_err());
+        assert_exit(
+            &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+            2,
+        );
+    }
+    h.write(
+        ".oneanonymizer-ignore.yaml",
+        "schema_version: 1\nignores: []\n",
+    );
+    for map in [
+        json!({"":"Fake"}),
+        json!({"   ":"Fake"}),
+        json!({"Real":""}),
+        json!({"Real":"   "}),
+    ] {
+        h.write("map.json", &map.to_string());
+        let mut options = h.options();
+        options.replacement_maps.push("map.json".into());
+        assert!(
+            sdk::scan(
+                h.root(),
+                &h.settings(),
+                &[sdk::Input {
+                    source: "<stdin>".into(),
+                    text: "CANARY".into(),
+                    line: None
+                }],
+                &options
+            )
+            .is_err()
+        );
+        assert_exit(
+            &h.cli(
+                &[
+                    "scan",
+                    "--workflow",
+                    "workflow.yaml",
+                    "--replacement-map",
+                    "map.json",
+                ],
+                "CANARY",
+            ),
+            2,
+        );
+    }
+    h.write("a.json", r#"{"RealA":"FakeA"}"#);
+    h.write("b.json", r#"{"FakeA":"FakeB"}"#);
+    assert!(
+        sdk::ignores_sync(h.root(), &h.settings(), &["a.json".into(), "b.json".into()]).is_err()
+    );
+    assert_exit(
+        &h.cli(
+            &[
+                "ignores",
+                "sync",
+                "--replacement-map",
+                "a.json",
+                "--replacement-map",
+                "b.json",
+            ],
+            "",
+        ),
+        2,
+    );
+    h.write("b.json", r#"{"RealB":"FakeB"}"#);
+    assert!(
+        sdk::ignores_sync(h.root(), &h.settings(), &["a.json".into(), "b.json".into()]).is_ok()
+    );
+    assert_exit(
+        &h.cli(
+            &[
+                "ignores",
+                "sync",
+                "--replacement-map",
+                "a.json",
+                "--replacement-map",
+                "b.json",
+            ],
+            "",
+        ),
+        0,
+    );
+}
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
