@@ -1200,14 +1200,25 @@ fn operational_verbs_validate_list_check_and_recover_from_invalid_files() {
             r#"post_install = [["python", "post_install.py"]]"#,
         );
     std::fs::write(directory.join("oneanonymizer-plugin.toml"), manifest).unwrap();
-    std::fs::write(directory.join("post_install.py"), "raise SystemExit(1)\n").unwrap();
-    assert!(sdk::plugins_install(h.root(), &h.settings(), &["recovering".into()]).is_err());
+    std::fs::write(
+        directory.join("post_install.py"),
+        "import sys\nsys.stderr.write('é diagnostic')\nraise SystemExit(1)\n",
+    )
+    .unwrap();
+    let error = sdk::plugins_install(h.root(), &h.settings(), &["recovering".into()]).unwrap_err();
+    assert!(error.to_string().contains("é diagnostic"));
     assert!(sdk::plugins_check(h.root(), &h.settings()).is_err());
     assert_exit(&h.cli(&["plugins", "check"], ""), 2);
-    assert_exit(&h.cli(&["plugins", "install", "recovering"], ""), 2);
+    let out = h.cli(&["plugins", "install", "recovering"], "");
+    assert_exit(&out, 2);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("é diagnostic"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(sdk::plugins_install(h.root(), &h.settings(), &["missing".into()]).is_err());
     assert_exit(&h.cli(&["plugins", "install", "missing"], ""), 2);
-    std::fs::write(directory.join("post_install.py"), "raise SystemExit(0)\n").unwrap();
+    std::fs::write(directory.join("post_install.py"), "print('é installed')\n").unwrap();
     assert_exit(&h.cli(&["plugins", "install", "recovering"], ""), 0);
     assert_exit(&h.cli(&["plugins", "check"], ""), 0);
     h.write("workflow.yaml", "schema_version: 2\nsteps: {}\n");
