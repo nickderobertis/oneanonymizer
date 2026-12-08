@@ -40,8 +40,11 @@
           "target": "build"
         }
       ],
-      "cache": false,
+      "cache": true,
       "inputs": [
+        {
+          "runtime": "node e2e/workflows/budgets/measurement-run.mjs"
+        },
         "default",
         "^production",
         "{workspaceRoot}/Cargo.toml",
@@ -53,7 +56,7 @@
         "{workspaceRoot}/dist/telemetry/clinical-scan.json"
       ],
       "$comment-end": "llmlint: ignore-end[coverage_combined_across_crates]",
-      "$comment-cache": "Uncached: the scan's wall clock is this run's, never one replayed from another moment."
+      "$comment-cache": "Cached on the run's identity alone: one check's Nx invocations share a single scan, and its wall clock is never replayed from another moment."
     },
     "build": {
       "command": "cargo test -p oneanonymizer-workflows-e2e --no-run --locked"
