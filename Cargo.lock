@@ -645,9 +645,11 @@ dependencies = [
 name = "oneanonymizer-tooling-e2e"
 version = "0.1.0"
 dependencies = [
+ "serde-saphyr 3.0.0",
  "serde_json",
  "sha2",
  "tempfile",
+ "toml",
 ]
 
 [[package]]

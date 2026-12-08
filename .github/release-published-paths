@@ -1,11 +1,10 @@
-# Files the published artifacts are built from; git pathspecs.
+# Artifact inputs, reconciled against cargo package --list and wheel metadata.
 Cargo.lock
 Cargo.toml
-crates/oneanonymizer-cli/Cargo.toml
-crates/oneanonymizer-cli/build.rs
-crates/oneanonymizer-cli/src/**
-crates/oneanonymizer-cli/src/main.rs
-crates/oneanonymizer/Cargo.toml
-crates/oneanonymizer/build.rs
-crates/oneanonymizer/src/**
+.cargo/**
+crates/oneanonymizer-cli/**
+crates/oneanonymizer/**
 rust-toolchain.toml
+pyproject.toml
+README.md
+LICENSE

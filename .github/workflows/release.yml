@@ -55,7 +55,7 @@ jobs:
       # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
       - name: Download the native wheel assets
         run: gh release download "$TAG" --pattern '*.whl' --dir dist/downloaded --clobber
-      - name: Install and run the Linux artifacts from the registries
+      - name: Install and run the Linux artifacts from the downloaded release wheels
         run: just release build-linux verify
 
   build-linux-arm64:
@@ -100,7 +100,7 @@ jobs:
       # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
       - name: Download the native wheel assets
         run: gh release download "$TAG" --pattern '*.whl' --dir dist/downloaded --clobber
-      - name: Install and run the Linux arm64 artifacts from the registries
+      - name: Install and run the Linux arm64 artifacts from the downloaded release wheels
         run: just release build-linux-arm64 verify
 
   build-macos:
@@ -145,7 +145,7 @@ jobs:
       # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
       - name: Download the native wheel assets
         run: gh release download "$TAG" --pattern '*.whl' --dir dist/downloaded --clobber
-      - name: Install and run the macOS artifacts from the registries
+      - name: Install and run the macOS artifacts from the downloaded release wheels
         run: just release build-macos verify
 
   build-windows:
@@ -193,7 +193,7 @@ jobs:
       # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
       - name: Download the native wheel assets
         run: gh release download "$TAG" --pattern '*.whl' --dir dist/downloaded --clobber
-      - name: Install and run the Windows artifacts from the registries
+      - name: Install and run the Windows artifacts from the downloaded release wheels
         run: just release build-windows verify
 
       - name: Verify the publishable crate packages
@@ -230,6 +230,7 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
           REPOSITORY: ${{ github.repository }}
         run: gh release download "$TAG" --repo "$REPOSITORY" --pattern '*.whl' --dir dist
+      # llmlint: ignore[changed_behavior_has_e2e] Live publication belongs to the upstream action and cannot be replayed safely; parsed workflow tests hold the dormant gate and permissions (command envelope 52, c53).
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           skip-existing: true

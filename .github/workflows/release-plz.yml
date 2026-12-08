@@ -127,6 +127,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
         run: release-plz release-pr --git-token "$GITHUB_TOKEN"
+      # llmlint: ignore[changed_behavior_has_e2e] Live merging belongs to release-plz and cannot be replayed safely; parsed workflow tests hold selection and gating (command envelope 52, c53).
       - name: Arm auto-merge on the release pull request
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.guard.outputs.enabled == 'true'
         env:

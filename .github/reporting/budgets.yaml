@@ -3,6 +3,7 @@
 # is provisional until real runs have measured it.
 schema_version: 1
 budgets:
+  # llmlint: ignore[budgets_track_product_owner_outcomes] create-repo v1.61.3 composes this reporting budget beside product budgets; its approved threshold remains required by the task amendment (c52).
   - id: oneanonymizer-budget-report-command-seconds
     description: >-
       The budget report job from its cold install through the checks, the merged-run and history

@@ -42,7 +42,7 @@ fn release_wheel_installs_and_both_crates_package_from_a_fresh_clone() {
     );
     let run = |program: &str, args: &[&str]| {
         let mut cmd = if program == "bash" {
-            bash::command()
+            bash::command().unwrap()
         } else {
             Command::new(program)
         };
@@ -150,6 +150,7 @@ with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(target, 'w') as dst:
         ],
     );
     let failed = bash::command()
+        .unwrap()
         .current_dir(root)
         .args(["scripts/release.sh", "build-ci", "verify"])
         .env_remove("CARGO_MANIFEST_PATH")
@@ -167,6 +168,7 @@ with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(target, 'w') as dst:
     run("bash", &["scripts/release.sh", "build-ci", "verify"]);
     std::fs::rename(root.join("Cargo.toml"), root.join("Cargo.toml.saved")).unwrap();
     let missing = bash::command()
+        .unwrap()
         .current_dir(root)
         .args(["scripts/release.sh", "build-ci", "verify"])
         .env_remove("CARGO_MANIFEST_PATH")
@@ -187,6 +189,7 @@ with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(target, 'w') as dst:
     std::fs::write(&cli_manifest, changed).unwrap();
     run("cargo", &["metadata", "--no-deps", "--format-version", "1"]);
     let out = bash::command()
+        .unwrap()
         .current_dir(root)
         .args(["scripts/release.sh", "build-ci", "verify"])
         .env_remove("CARGO_MANIFEST_PATH")
@@ -207,6 +210,7 @@ with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(target, 'w') as dst:
     );
     for job in ["build-ci", "publish"] {
         let locked = bash::command()
+            .unwrap()
             .current_dir(root)
             .args(["scripts/release.sh", job, "build"])
             .env_remove("CARGO_MANIFEST_PATH")

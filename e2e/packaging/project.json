@@ -4,8 +4,7 @@
     "domain:packaging-e2e"
   ],
   "implicitDependencies": [
-    "cli",
-    "tooling"
+    "cli"
   ],
   "targets": {
     "e2e": {
@@ -45,7 +44,8 @@
         "{workspaceRoot}/Cargo.lock",
         "{workspaceRoot}/pyproject.toml",
         "{workspaceRoot}/.github/ci-tool-versions",
-        "{workspaceRoot}/rust-toolchain.toml"
+        "{workspaceRoot}/rust-toolchain.toml",
+        "{workspaceRoot}/scripts/release.sh"
       ],
       "outputs": [],
       "$comment-end": "llmlint: ignore-end[coverage_combined_across_crates]"

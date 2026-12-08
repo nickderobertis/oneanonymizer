@@ -7,6 +7,7 @@ publish = false
 license.workspace = true
 
 [dev-dependencies]
+# llmlint: ignore[binary_e2e_is_its_own_crate] The fixed acceptance fixture suite drives SDK and CLI alike; the composed layout deliberately selects it for SDK changes (c52).
 oneanonymizer = { path = "../../crates/oneanonymizer", version = "0.1.0" }
 oneanonymizer-cli = { path = "../../crates/oneanonymizer-cli", version = "0.1.0" }
 serde_json.workspace = true

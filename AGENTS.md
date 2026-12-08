@@ -21,17 +21,9 @@ Conventional commits; release-plz release PRs; broader checks at release-prep. S
 
 ## Budget reports
 
-Approved budget thresholds alone decide failures: the required `budgets` check goes
-red only on an ordinary budget verdict, and the budget stays the requirement. CI
-artifacts retain the base branch's recent measurements for informational comparison,
-and each report states their provenance, retention and coverage. A stored measurement
-is never a line to hold.
-
-A row shows the figure its project's `budgets` target saved in `test-linux`, or a figure
-this job measured. A budget labelled `not-measured-on-pr` has no row and one line counts it:
-a pull request cannot measure it or move its figure, and its check elsewhere is unchanged. A
-base push takes the merged pull request's figures, so a pull request's value and its baseline
-are one measurement.
+Only ordinary verdicts against approved budget thresholds fail the required `budgets` check.
+Treat stored measurements as informational comparisons, never additional limits. Preserve
+report provenance, retention and coverage; leave budgets a PR cannot measure unchanged.
 
 1. When a performance problem appears that a failing budget check does not already identify (for example a CI timeout), read the PR report first through `onevcs change comments` or the host PR view. If the failing check already identifies it, skip the duplicate read. Read earlier PR comments and job results when several changes may contribute.
 2. Never time base versus branch on a shared host. Profile to investigate, and use CI comparisons through the repository's existing publication path.

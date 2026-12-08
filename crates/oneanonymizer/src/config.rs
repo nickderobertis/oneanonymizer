@@ -35,33 +35,30 @@ impl Serialize for SettingSource {
         }
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum SettingKey {
-    #[serde(rename = "ignores.path")]
-    IgnoresPath,
-    #[serde(rename = "plugins.paths")]
-    PluginsPaths,
-    #[serde(rename = "plugins.timeout_secs")]
-    PluginsTimeout,
-    #[serde(rename = "plugins.data_dir")]
-    PluginsData,
-    #[serde(rename = "privateterms.fallback_dir")]
-    PrivateFallback,
-    #[serde(rename = "privateterms.levels")]
-    PrivateLevels,
+macro_rules! setting_keys {
+    ($($variant:ident => $key:literal),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+        pub enum SettingKey {
+            $(#[serde(rename = $key)] $variant),+
+        }
+        impl SettingKey {
+            fn parse(key: &str) -> Result<Self> {
+                match key {
+                    $($key => Ok(Self::$variant)),+,
+                    _ => bail!("unknown setting {key}"),
+                }
+            }
+        }
+        pub const SETTING_KEYS: &[&str] = &[$($key),+];
+    };
 }
-impl SettingKey {
-    fn parse(key: &str) -> Result<Self> {
-        Ok(match key {
-            "ignores.path" => Self::IgnoresPath,
-            "plugins.paths" => Self::PluginsPaths,
-            "plugins.timeout_secs" => Self::PluginsTimeout,
-            "plugins.data_dir" => Self::PluginsData,
-            "privateterms.fallback_dir" => Self::PrivateFallback,
-            "privateterms.levels" => Self::PrivateLevels,
-            _ => bail!("unknown setting {key}"),
-        })
-    }
+setting_keys! {
+    IgnoresPath => "ignores.path",
+    PluginsPaths => "plugins.paths",
+    PluginsTimeout => "plugins.timeout_secs",
+    PluginsData => "plugins.data_dir",
+    PrivateFallback => "privateterms.fallback_dir",
+    PrivateLevels => "privateterms.levels",
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,15 +71,6 @@ pub struct ResolvedSetting {
 pub struct Settings {
     values: BTreeMap<SettingKey, ResolvedSetting>,
 }
-
-pub const SETTING_KEYS: &[&str] = &[
-    "ignores.path",
-    "plugins.paths",
-    "plugins.timeout_secs",
-    "plugins.data_dir",
-    "privateterms.fallback_dir",
-    "privateterms.levels",
-];
 
 fn home() -> PathBuf {
     std::env::var_os("HOME")

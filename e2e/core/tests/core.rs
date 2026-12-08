@@ -421,6 +421,9 @@ fn known_values_cannot_be_filtered_masked_or_ignored_and_sync_only_writes_fakes(
 #[test]
 fn input_adapters_preserve_sources_unicode_offsets_and_diff_lines() {
     let h = Harness::new();
+    let invalid_json = h.cli(&["scan", "--json", ""], "");
+    assert_exit(&invalid_json, 2);
+    assert!(String::from_utf8_lossy(&invalid_json.stderr).contains("JSON input requires a path"));
     h.workflow(json!({"a":{"uses":"fixture"}}));
     h.write("file.txt", "é CANARY");
     let input = sdk::read_inputs(

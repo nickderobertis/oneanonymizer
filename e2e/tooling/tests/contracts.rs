@@ -1,0 +1,237 @@
+#[path = "../../support/bash.rs"]
+mod bash;
+use serde_json::Value;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+fn yaml(path: &Path) -> Value {
+    serde_saphyr::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn required_checks_match_the_ci_jobs() {
+    let root = root();
+    let governance: Value =
+        serde_json::from_slice(&std::fs::read(root.join(".github/governance.json")).unwrap())
+            .unwrap();
+    let ci = yaml(&root.join(".github/workflows/ci.yml"));
+    let checks: BTreeSet<_> = governance["required_checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    let jobs: BTreeSet<_> = ci["jobs"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(id, job)| job["name"].as_str().unwrap_or(id))
+        .collect();
+    assert_eq!(checks, jobs);
+}
+
+#[test]
+fn publishing_is_dormant_and_release_jobs_match_the_real_helper() {
+    let root = root();
+    let release = yaml(&root.join(".github/workflows/release.yml"));
+    let jobs = release["jobs"].as_object().unwrap();
+    let publish = &jobs["publish-pypi"];
+    assert_eq!(publish["if"], "vars.PYPI_TRUSTED_PUBLISHER_READY == 'true'");
+    assert_eq!(publish["environment"], "pypi");
+    let builds: BTreeSet<_> = jobs
+        .keys()
+        .filter(|name| name.starts_with("build-"))
+        .map(String::as_str)
+        .collect();
+    let needs: BTreeSet<_> = publish["needs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    assert_eq!(needs, builds);
+    let mut oidc = Vec::new();
+    for entry in std::fs::read_dir(root.join(".github/workflows")).unwrap() {
+        let path = entry.unwrap().path();
+        let workflow = yaml(&path);
+        assert_ne!(workflow["permissions"], "write-all");
+        assert_ne!(workflow["permissions"]["id-token"], "write");
+        for (id, job) in workflow["jobs"].as_object().unwrap() {
+            assert_ne!(job["permissions"], "write-all");
+            if job["permissions"]["id-token"] == "write" {
+                oidc.push((
+                    path.file_name().unwrap().to_str().unwrap().to_owned(),
+                    id.clone(),
+                ));
+            }
+        }
+    }
+    assert_eq!(oidc, [("release.yml".into(), "publish-pypi".into())]);
+    let release_pr = yaml(&root.join(".github/workflows/release-plz.yml"));
+    let steps = release_pr["jobs"]["release-pr"]["steps"]
+        .as_array()
+        .unwrap();
+    let arm = steps
+        .iter()
+        .find(|step| step["name"] == "Arm auto-merge on the release pull request")
+        .unwrap();
+    assert_eq!(
+        arm["if"],
+        "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.guard.outputs.enabled == 'true'"
+    );
+    let command = arm["run"].as_str().unwrap();
+    assert!(command.contains("gh pr list --state open --json number,headRefName"));
+    assert!(command.contains(
+        "map(select(.headRefName | startswith(\"release-plz-\"))) | .[0].number // empty"
+    ));
+    assert!(command.contains("[ -z \"$pr\" ] || gh pr merge \"$pr\" --auto --squash"));
+    let script = std::fs::read_to_string(root.join("scripts/release.sh")).unwrap();
+    let dispatch = script
+        .lines()
+        .find_map(|line| line.strip_prefix("case \"$job\" in "))
+        .unwrap()
+        .split(')')
+        .next()
+        .unwrap();
+    let declared: BTreeSet<_> = dispatch
+        .split('|')
+        .map(str::trim)
+        .filter(|name| *name != "build-ci" && *name != "publish")
+        .collect();
+    assert_eq!(declared, builds);
+    for job in builds {
+        let out = bash::command()
+            .unwrap()
+            .args(["scripts/release.sh", job, "invalid-phase"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("unknown phase invalid-phase"));
+    }
+}
+
+#[test]
+fn published_path_inventory_covers_actual_crate_and_wheel_inputs() {
+    let root = root();
+    let inventory = std::fs::read_to_string(root.join(".github/release-published-paths")).unwrap();
+    let specs: Vec<_> = inventory
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    let out = Command::new("git")
+        .args(["ls-files", "--"])
+        .args(&specs)
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let listed: BTreeSet<_> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let pyproject: toml::Value =
+        toml::from_str(&std::fs::read_to_string(root.join("pyproject.toml")).unwrap()).unwrap();
+    let mut required = BTreeSet::from([
+        "Cargo.toml".to_owned(),
+        "Cargo.lock".into(),
+        "rust-toolchain.toml".into(),
+        "pyproject.toml".into(),
+        pyproject["project"]["readme"].as_str().unwrap().into(),
+    ]);
+    let metadata = Command::new("cargo")
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(metadata.status.success());
+    let metadata: Value = serde_json::from_slice(&metadata.stdout).unwrap();
+    for package in metadata["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|package| package["publish"] != serde_json::json!([]))
+    {
+        let name = package["name"].as_str().unwrap();
+        let directory = Path::new(package["manifest_path"].as_str().unwrap())
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let directory = directory.strip_prefix(&root).unwrap();
+        let out = Command::new("cargo")
+            .args(["package", "--list", "--allow-dirty", "--locked", "-p", name])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        for file in String::from_utf8(out.stdout).unwrap().lines() {
+            if [".cargo_vcs_info.json", "Cargo.lock", "Cargo.toml.orig"].contains(&file) {
+                continue;
+            }
+            let input = directory.join(file);
+            required.insert(
+                input
+                    .components()
+                    .map(|part| part.as_os_str().to_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join("/"),
+            );
+        }
+    }
+    let missing: Vec<_> = required.difference(&listed).collect();
+    assert!(
+        missing.is_empty(),
+        "published inputs absent from inventory: {missing:?}"
+    );
+}
+
+#[test]
+fn packaging_selection_tracks_release_helper_without_unrelated_tooling() {
+    let root = root();
+    for (file, expected) in [
+        ("scripts/release.sh", true),
+        ("scripts/check-coverage.sh", false),
+        ("scripts/session-setup.sh", false),
+    ] {
+        let out = Command::new("bun")
+            .args([
+                "x",
+                "nx",
+                "show",
+                "projects",
+                "--affected",
+                &format!("--files={file}"),
+            ])
+            .env("NX_DAEMON", "false")
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let projects: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            projects.iter().any(|name| name == "packaging-e2e"),
+            expected,
+            "{file}: {projects:?}"
+        );
+    }
+}

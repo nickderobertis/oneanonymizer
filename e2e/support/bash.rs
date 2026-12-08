@@ -1,5 +1,5 @@
 //! Use Git Bash on Windows rather than the unrelated WSL launcher on PATH.
-pub fn command() -> std::process::Command {
+pub fn command() -> std::io::Result<std::process::Command> {
     #[cfg(windows)]
     {
         let executable = std::process::Command::new("git")
@@ -24,9 +24,14 @@ pub fn command() -> std::process::Command {
                     })
                     .filter(|path| path.is_file())
             })
-            .expect("Git Bash not found: install Git for Windows with its bin/bash.exe shell");
-        std::process::Command::new(executable)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "Git Bash not found: install Git for Windows with its bin/bash.exe shell",
+                )
+            })?;
+        Ok(std::process::Command::new(executable))
     }
     #[cfg(not(windows))]
-    std::process::Command::new("bash")
+    Ok(std::process::Command::new("bash"))
 }

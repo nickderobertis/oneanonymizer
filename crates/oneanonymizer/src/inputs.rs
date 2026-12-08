@@ -72,6 +72,7 @@ impl Serialize for Source {
 pub struct InputOptions {
     pub paths: Vec<PathBuf>,
     pub git_diff: Option<crate::DiffBase>,
+    // llmlint: ignore[invalid_states_unrepresentable] The fixed public SDK InputOptions signature represents JSON stdin with the documented dash path; the boundary validates supplied stdin before reading (c52).
     pub json: Option<PathBuf>,
     pub stdin: Option<String>,
 }

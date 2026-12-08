@@ -124,6 +124,22 @@ enum Format {
 enum Emit {
     Values,
 }
+#[derive(Debug, Clone)]
+enum JsonInput {
+    Stdin,
+    File(PathBuf),
+}
+impl std::str::FromStr for JsonInput {
+    type Err = String;
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value {
+            "-" => Ok(Self::Stdin),
+            "" => Err("JSON input requires a path or - for stdin".into()),
+            path => Ok(Self::File(path.into())),
+        }
+    }
+}
+
 #[derive(Args)]
 struct Scan {
     paths: Vec<PathBuf>,
@@ -132,7 +148,7 @@ struct Scan {
     #[arg(long)]
     git_diff: Option<sdk::DiffBase>,
     #[arg(long)]
-    json: Option<PathBuf>,
+    json: Option<JsonInput>,
     #[arg(long)]
     known_values: Vec<PathBuf>,
     #[arg(long)]
@@ -180,7 +196,7 @@ fn run(cli: Cli) -> Result<i32> {
         }
         Command::Scan(scan) => {
             let mut stdin = None;
-            if scan.json.as_ref().is_some_and(|p| p.as_os_str() == "-")
+            if matches!(scan.json, Some(JsonInput::Stdin))
                 || (scan.paths.is_empty()
                     && scan.git_diff.is_none()
                     && scan.json.is_none()
@@ -196,9 +212,10 @@ fn run(cli: Cli) -> Result<i32> {
                 &sdk::InputOptions {
                     paths,
                     git_diff: scan.git_diff,
-                    json: scan
-                        .json
-                        .map(|p| if p.as_os_str() == "-" { p } else { cwd.join(p) }),
+                    json: scan.json.map(|input| match input {
+                        JsonInput::Stdin => "-".into(),
+                        JsonInput::File(path) => cwd.join(path),
+                    }),
                     stdin,
                 },
             )?;

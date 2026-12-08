@@ -80,6 +80,7 @@ fn coverage_entry_point_accepts_real_lcov_and_propagates_missing_report_errors()
     let temp = tempfile::tempdir().unwrap();
     let run = || {
         bash::command()
+            .unwrap()
             .arg("scripts/check-coverage.sh")
             .arg("scripts/coverage-merge.mjs")
             .args(["--fail-under-lines", "96", "--dir"])
@@ -108,6 +109,7 @@ fn artifact_helper_rejects_unknown_jobs_and_phases_before_running_build_tools() 
         vec!["publish", "verify"],
     ] {
         let out = bash::command()
+            .unwrap()
             .arg("scripts/release.sh")
             .current_dir(&root)
             .args(args)
@@ -122,6 +124,7 @@ fn artifact_helper_rejects_unknown_jobs_and_phases_before_running_build_tools() 
 fn artifact_install_failure_replays_the_real_tool_diagnostic() {
     let temp = tempfile::tempdir().unwrap();
     let mut child = bash::command()
+        .unwrap()
         .args(["-s", "--", "build-ci", "verify"])
         .current_dir(temp.path())
         .stdin(std::process::Stdio::piped())
@@ -161,6 +164,7 @@ fn unit_test_targets_dispatch_to_cargo_test_on_uninstrumented_platforms() {
         .unwrap();
         let command = config["targets"]["test"]["command"].as_str().unwrap();
         let out = bash::command()
+            .unwrap()
             .args(["-c", &format!("{command} --test missing_dispatch_probe")])
             .current_dir(&root)
             .output()
