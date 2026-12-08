@@ -1,0 +1,10 @@
+name = "presidio"
+version = "1.0.0"
+protocols = [1]
+labels = ["EMAIL", "SSN", "MRN", "PHONE", "DATE", "ADDRESS"]
+command = ["python", "adapter.py"]
+[install]
+python = "3.12"
+requirements = ["presidio-analyzer==2.2.366", "spacy==3.8.18", "tldextract==5.4.0"]
+index_urls = []
+post_install = [["python", "seed_tld.py"]]
