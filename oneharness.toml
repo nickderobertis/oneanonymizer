@@ -1,0 +1,9 @@
+run_mode = "fallback"
+harnesses = ["codex", "claude-code"]
+
+[harness.codex]
+model = "gpt-6.1-sol"
+
+[harness.claude-code]
+model = "claude-opus-4-8"
+env = { IS_SANDBOX = "1" }

@@ -31,5 +31,8 @@
     "test-compile": {
       "command": "bash scripts/coverage-unit.sh --cargo -- test -p oneanonymizer --no-run"
     }
-  }
+  },
+  "tags": [
+    "domain:sdk"
+  ]
 }

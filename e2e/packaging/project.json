@@ -1,0 +1,36 @@
+{
+  "name": "packaging-e2e",
+  "tags": [
+    "domain:packaging-e2e"
+  ],
+  "implicitDependencies": [
+    "cli",
+    "sdk",
+    "tooling"
+  ],
+  "targets": {
+    "e2e": {
+      "command": "cargo test -p oneanonymizer-packaging-e2e --locked",
+      "dependsOn": [
+        {
+          "projects": [
+            "cli"
+          ],
+          "target": "build"
+        }
+      ]
+    },
+    "format": {
+      "command": "cargo fmt -p oneanonymizer-packaging-e2e --check"
+    },
+    "lint": {
+      "command": "cargo clippy -p oneanonymizer-packaging-e2e --all-targets -- -D warnings"
+    },
+    "typecheck": {
+      "command": "cargo check -p oneanonymizer-packaging-e2e --all-targets --locked"
+    },
+    "test-compile": {
+      "command": "cargo test -p oneanonymizer-packaging-e2e --no-run --locked"
+    }
+  }
+}

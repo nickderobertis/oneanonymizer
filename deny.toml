@@ -1,0 +1,50 @@
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Exactly what the graph uses, so the list stays a reviewed record: a dependency with a
+# new license fails the check until it is reviewed and added here.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    # Unicode's own data tables, behind icu_normalizer and icu_properties.
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
+# Per crate, never widening `allow`: each a permissive licence reviewed for the one crate
+# that carries it, so the same licence on any other crate is still refused.
+exceptions = [
+    # privateterms -> serde-saphyr (its `deserialize` feature, every YAML read) ->
+    # encoding_rs_io -> encoding_rs, whose WHATWG-derived data is BSD-3-Clause.
+    { crate = "encoding_rs", allow = ["BSD-3-Clause"] },
+    # privateterms -> serde_json (its `preserve_order` feature) -> foldhash.
+    { crate = "foldhash", allow = ["Zlib"] },
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow = []
+# The libyaml translations and every serde front end over one, all unmaintained under
+# RUSTSEC-2024-0449. YAML here is read and written through serde-saphyr; a crate that
+# brings one of these back into the graph turns `cargo deny check bans` red.
+deny = [
+    { crate = "serde_yaml", reason = "RUSTSEC-2024-0449: a serde front end or a translation of libyaml (`unsafe-libyaml`), unmaintained; YAML goes through serde-saphyr" },
+    { crate = "serde_yaml_ng", reason = "RUSTSEC-2024-0449: a serde front end or a translation of libyaml (`unsafe-libyaml`), unmaintained; YAML goes through serde-saphyr" },
+    { crate = "serde_norway", reason = "RUSTSEC-2024-0449: a serde front end or a translation of libyaml (`unsafe-libyaml`), unmaintained; YAML goes through serde-saphyr" },
+    { crate = "serde_yml", reason = "RUSTSEC-2024-0449: a serde front end or a translation of libyaml (`unsafe-libyaml`), unmaintained; YAML goes through serde-saphyr" },
+    { crate = "unsafe-libyaml", reason = "RUSTSEC-2024-0449: a serde front end or a translation of libyaml (`unsafe-libyaml`), unmaintained; YAML goes through serde-saphyr" },
+    { crate = "unsafe-libyaml-norway", reason = "RUSTSEC-2024-0449: a serde front end or a translation of libyaml (`unsafe-libyaml`), unmaintained; YAML goes through serde-saphyr" },
+    { crate = "libyml", reason = "RUSTSEC-2024-0449: a serde front end or a translation of libyaml (`unsafe-libyaml`), unmaintained; YAML goes through serde-saphyr" },
+]
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

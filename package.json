@@ -1,0 +1,9 @@
+{
+  "name": "oneanonymizer-workspace",
+  "private": true,
+  "devDependencies": {
+    "nx": "24.1.1",
+    "@onebudgetspec/cli": "0.2.2",
+    "@onebudgetspec/sdk": "0.2.2"
+  }
+}

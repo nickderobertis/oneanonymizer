@@ -70,9 +70,7 @@ and [layered settings](oneanonymizer.yaml). All examples use synthetic values.
           },
           "policy": {
             "$ref": "#/$defs/Policy",
-            "default": {
-              "min_score": null
-            }
+            "default": {}
           }
         },
         "additionalProperties": false,

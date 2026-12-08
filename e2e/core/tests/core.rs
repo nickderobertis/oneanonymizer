@@ -198,11 +198,11 @@ fn invalid_graphs_start_no_plugin_and_runtime_failures_are_errors() {
     std::fs::write(env.join("adapter/bad-protocol"), "").unwrap();
     h.workflow(json!({"a":{"uses":"fixture"}}));
     let err = h.sdk("CANARY").unwrap_err().to_string();
-    assert!(err.contains("[1]") && err.contains("[99]"), "{err}");
+    assert!(err.contains("core [1]") && err.contains("[99]"), "{err}");
     let output = h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY");
     assert_exit(&output, 2);
     let err = String::from_utf8_lossy(&output.stderr);
-    assert!(err.contains("[1]") && err.contains("[99]"));
+    assert!(err.contains("core [1]") && err.contains("[99]"));
     std::fs::remove_file(env.join("installed.json")).unwrap();
     assert!(
         h.sdk("CANARY")
@@ -284,16 +284,22 @@ fn known_values_cannot_be_filtered_masked_or_ignored_and_sync_only_writes_fakes(
     let h = Harness::new();
     h.write(
         "known.txt",
-        "Jane Canary\n1980-02-11\n123456789\nQuillmoss Clinic\n",
+        "Jane Canary\n1980-02-11\n123456789\nQuillmoss Clinic\n123 Canary Street, Synthetic City, ZZ 00000\n",
     );
-    h.write("map.json",r#"{"Jane Canary":"Ava Synthetic","1980-02-11":"1979-07-04","123456789":"987654321","Quillmoss Clinic":"Synthetic Clinic"}"#);
-    let text = "Canary, Jane; 02/11/1980; February 11, 1980; 123-45 6789; QUILLMOSS CLINIC; Ava Synthetic; 1979-07-04; 987654321; Synthetic Clinic";
-    for named in [false, true] {
+    h.write("map.json",r#"{"Jane Canary":"Ava Synthetic","1980-02-11":"1979-07-04","123456789":"987654321","Quillmoss Clinic":"Synthetic Clinic","123 Canary Street, Synthetic City, ZZ 00000":"987 Synthetic Avenue, Sample City, ZZ 00000"}"#);
+    let text = "Canary, Jane; 02/11/1980; February 11, 1980; 123-45 6789; QUILLMOSS CLINIC; 123 CANARY STREET; Ava Synthetic; 1979-07-04; 987654321; Synthetic Clinic";
+    for (named, policy) in [
+        (false, json!({})),
+        (true, json!({"min_score":2.0})),
+        (true, json!({"labels":["NOT_KNOWN"]})),
+        (true, json!({"drop_labels":["KNOWN_VALUE"]})),
+    ] {
         for ignore_kind in [0, 1, 2, 3] {
             for source in ["known", "map"] {
-                let mut steps = json!({"fixture":{"uses":"fixture","with":{"markers":["Canary, Jane","02/11/1980","February 11, 1980","123-45 6789","QUILLMOSS CLINIC"]}}});
+                let mut steps = json!({"fixture":{"uses":"fixture","with":{"markers":["Canary, Jane","02/11/1980","February 11, 1980","123-45 6789","QUILLMOSS CLINIC","123 CANARY STREET"]}}});
                 if named {
-                    steps["known"] = json!({"uses":"known-values","needs":["fixture"],"policy":{"min_score":2.0,"labels":["NOT_KNOWN"],"drop_labels":["KNOWN_VALUE"]}});
+                    steps["known"] =
+                        json!({"uses":"known-values","needs":["fixture"],"policy":policy});
                 }
                 h.workflow(steps);
                 let mut ignores = vec![];
@@ -304,6 +310,7 @@ fn known_values_cannot_be_filtered_masked_or_ignored_and_sync_only_writes_fakes(
                         "February 11, 1980",
                         "123-45 6789",
                         "QUILLMOSS CLINIC",
+                        "123 CANARY STREET",
                     ] {
                         ignores.push(json!({"value":value,"reason":"synthetic test"}));
                     }
@@ -342,7 +349,7 @@ fn known_values_cannot_be_filtered_masked_or_ignored_and_sync_only_writes_fakes(
                     .collect();
                 assert_eq!(
                     hits.len(),
-                    5,
+                    6,
                     "named={named} ignore={ignore_kind} source={source}"
                 );
                 assert!(hits.iter().all(|f| !f.value.contains("Synthetic")
@@ -367,7 +374,7 @@ fn known_values_cannot_be_filtered_masked_or_ignored_and_sync_only_writes_fakes(
                     .map(|l| serde_json::from_str(l).unwrap())
                     .filter(|v: &Value| v["plugin"] == "known-values")
                     .collect();
-                assert_eq!(hits.len(), 5);
+                assert_eq!(hits.len(), 6);
             }
         }
     }
@@ -385,7 +392,7 @@ fn known_values_cannot_be_filtered_masked_or_ignored_and_sync_only_writes_fakes(
     let written = std::fs::read_to_string(h.root().join(".oneanonymizer-ignore.yaml")).unwrap();
     assert!(!written.contains("Jane Canary"));
     assert!(!written.contains("1980-02-11"));
-    assert_eq!(written.matches("synthetic: replacement map").count(), 4);
+    assert_eq!(written.matches("synthetic: replacement map").count(), 5);
     h.write(
         "bad-map.json",
         r#"{"Real Canary":"Other Canary","Other Canary":"Fake Canary"}"#,
@@ -1059,4 +1066,72 @@ fn ready_dependents_start_without_waiting_for_unrelated_steps() {
             );
         }
     }
+}
+
+#[test]
+fn operational_verbs_validate_list_check_and_recover_from_invalid_files() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture@1"}}));
+    assert_eq!(
+        sdk::workflow_validate(h.root(), &h.settings(), Path::new("workflow.yaml"))
+            .unwrap()
+            .steps
+            .len(),
+        1
+    );
+    assert_exit(&h.cli(&["workflow", "validate", "workflow.yaml"], ""), 0);
+    let statuses = sdk::plugins_list(h.root(), &h.settings()).unwrap();
+    assert_eq!(statuses.len(), 1);
+    assert!(statuses[0].installed);
+    let out = h.cli(&["plugins", "list"], "");
+    assert_exit(&out, 0);
+    let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status["name"], "fixture");
+    assert_eq!(status["installed"], true);
+    let installed = h.root().join("data/plugins/fixture/1.0.0/installed.json");
+    std::fs::remove_file(&installed).unwrap();
+    assert!(sdk::plugins_check(h.root(), &h.settings()).is_err());
+    assert_exit(&h.cli(&["plugins", "check"], ""), 2);
+    assert!(sdk::plugins_install(h.root(), &h.settings(), &["missing".into()]).is_err());
+    assert_exit(&h.cli(&["plugins", "install", "missing"], ""), 2);
+    assert_exit(&h.cli(&["plugins", "install", "fixture"], ""), 0);
+    assert_exit(&h.cli(&["plugins", "check"], ""), 0);
+    h.write("workflow.yaml", "schema_version: 2\nsteps: {}\n");
+    assert!(sdk::workflow_validate(h.root(), &h.settings(), Path::new("workflow.yaml")).is_err());
+    assert_exit(&h.cli(&["workflow", "validate", "workflow.yaml"], ""), 2);
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    for ignore in [
+        "schema_version: 2\nignores: []\n",
+        "schema_version: 1\nignores: [{value: synthetic}]\n",
+    ] {
+        h.write(".oneanonymizer-ignore.yaml", ignore);
+        assert!(h.sdk("CANARY").is_err());
+        assert_exit(
+            &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+            2,
+        );
+    }
+    h.write(
+        ".oneanonymizer-ignore.yaml",
+        "schema_version: 1\nignores: []\n",
+    );
+    assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
+    h.write("doc.json", "{invalid");
+    assert!(
+        sdk::read_inputs(
+            h.root(),
+            &sdk::InputOptions {
+                json: Some("doc.json".into()),
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    assert_exit(&h.cli(&["scan", "--json", "doc.json"], ""), 2);
+    h.write("oneanonymizer.yaml", "plugins: {timeout_secs: 0}\n");
+    assert!(sdk::config_show(h.root(), &BTreeMap::new()).is_err());
+    assert_exit(&raw_cli(h.root(), &["config", "show"], "", &[]), 2);
+    h.write("oneanonymizer.yaml", "unknown: {key: value}\n");
+    assert!(sdk::config_show(h.root(), &BTreeMap::new()).is_err());
+    assert_exit(&raw_cli(h.root(), &["config", "show"], "", &[]), 2);
 }

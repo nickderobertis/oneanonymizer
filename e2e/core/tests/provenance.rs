@@ -1,0 +1,74 @@
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+
+#[test]
+fn copied_bootstrap_assets_match_the_pinned_provenance_manifest() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(root.join("scripts/vendor-manifest.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["schema_version"], 1);
+    assert_eq!(manifest["release"], "v1.61.3");
+    for file in manifest["files"].as_array().unwrap() {
+        let path = file["path"].as_str().unwrap();
+        let bytes = std::fs::read(root.join(path)).unwrap();
+        let hash = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        assert_eq!(
+            hash, file["sha256"],
+            "{path} changed: repair the upstream skill and adopt its versioned copy"
+        );
+        if let Some(template) = file["template"].as_str() {
+            let bytes = std::fs::read(root.join(template)).unwrap();
+            assert_eq!(
+                Sha256::digest(&bytes)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>(),
+                file["template_sha256"]
+            );
+            let template = String::from_utf8(bytes).unwrap();
+            let rendered = template
+                .lines()
+                .filter(|line| !line.starts_with("#%"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .replace("@@NAME@@", "oneanonymizer")
+                + "\n";
+            assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), rendered);
+        }
+        assert!(
+            file["source"]
+                .as_str()
+                .unwrap()
+                .starts_with("skills/bootstrap/create-repo/")
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn coverage_entry_point_accepts_real_lcov_and_propagates_missing_report_errors() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let temp = tempfile::tempdir().unwrap();
+    let run = || {
+        std::process::Command::new("bash")
+            .arg("scripts/check-coverage.sh")
+            .args(["--fail-under-lines", "96", "--dir"])
+            .arg(temp.path())
+            .args(["--unit", "fixture"])
+            .current_dir(&root)
+            .output()
+            .unwrap()
+    };
+    assert!(!run().status.success());
+    std::fs::write(
+        temp.path().join("fixture.lcov"),
+        "TN:\nSF:fixture.rs\nDA:1,1\nend_of_record\n",
+    )
+    .unwrap();
+    assert!(run().status.success());
+}

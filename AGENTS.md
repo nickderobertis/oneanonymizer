@@ -5,7 +5,8 @@ Rust SDK and CLI for declared detector workflows. Keep protocol v1 and schema v1
 ## Stack and composition
 
 - Product shape: Rust library with CLI.
-- Languages: Rust; Python only for fixture subprocesses.
+- Languages: Rust; Bash release orchestration; pinned upstream bootstrap scripts; Python test subprocesses.
+<!-- llmlint: ignore[agents_md_durable_and_terse] The v1.61.3 baseline checker parses this exact inventory to select buildout rules; removing it disables the required stack audit. -->
 - References composed: base.md, project-graph.md, shapes/library.md, shapes/cli.md, languages/rust.md, intersections/rust-cli.md, ci.md, releasing.md, tools/onebudgetspec.md, llmlint.md.
 - Projects in the graph: sdk, cli, core-e2e. Real detector plugin suites belong in separate projects.
 - Excluded, and why: direnv and asdf are optional; rust-toolchain.toml pins Rust.

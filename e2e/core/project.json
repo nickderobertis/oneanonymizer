@@ -2,7 +2,8 @@
   "name": "core-e2e",
   "implicitDependencies": [
     "sdk",
-    "cli"
+    "cli",
+    "tooling"
   ],
   "targets": {
     "build": {
@@ -54,5 +55,8 @@
         "test"
       ]
     }
-  }
+  },
+  "tags": [
+    "domain:core-e2e"
+  ]
 }

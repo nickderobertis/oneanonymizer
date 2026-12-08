@@ -1,0 +1,22 @@
+schema_version = 2
+
+[[target]]
+id = "crate:oneanonymizer"
+name = "sdk"
+what = "The reusable detector workflow SDK."
+published_by = ".github/workflows/release.yml publish job via scripts/release.sh."
+manifest = "crates/oneanonymizer/Cargo.toml"
+
+[[target]]
+id = "crate:oneanonymizer-cli"
+name = "cli-crate"
+what = "The oneanonymizer executable built by cargo install."
+published_by = ".github/workflows/release.yml publish job via scripts/release.sh."
+manifest = "crates/oneanonymizer-cli/Cargo.toml"
+
+[[target]]
+id = "pypi:oneanonymizer-cli"
+name = "cli-wheel"
+what = "A native binary wheel installing the oneanonymizer command."
+published_by = ".github/workflows/release.yml builds wheels; trusted publishing is dormant until registration."
+manifest = "pyproject.toml"

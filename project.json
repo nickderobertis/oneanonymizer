@@ -1,0 +1,31 @@
+{
+  "name": "workspace",
+  "implicitDependencies": [
+    "sdk",
+    "cli",
+    "core-e2e",
+    "tooling",
+    "packaging-e2e"
+  ],
+  "targets": {
+    "coverage": {
+      "dependsOn": [
+        {
+          "projects": [
+            "sdk",
+            "cli",
+            "core-e2e"
+          ],
+          "target": "test"
+        }
+      ],
+      "command": "bash scripts/check-coverage.sh --fail-under-lines 96 --dir target/coverage-units --unit sdk cli core-e2e"
+    },
+    "budgets": {
+      "command": "bunx onebudgetspec check budgets.yaml --exclude-label release-tail --exclude-label host-variable"
+    }
+  },
+  "tags": [
+    "domain:workspace"
+  ]
+}

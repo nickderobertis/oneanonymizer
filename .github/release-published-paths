@@ -1,0 +1,11 @@
+# Files the published artifacts are built from; git pathspecs.
+Cargo.lock
+Cargo.toml
+crates/oneanonymizer-cli/Cargo.toml
+crates/oneanonymizer-cli/build.rs
+crates/oneanonymizer-cli/src/**
+crates/oneanonymizer-cli/src/main.rs
+crates/oneanonymizer/Cargo.toml
+crates/oneanonymizer/build.rs
+crates/oneanonymizer/src/**
+rust-toolchain.toml

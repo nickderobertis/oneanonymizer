@@ -190,7 +190,12 @@ pub fn plugins_install(
         }
         std::fs::create_dir_all(&env)?;
         let output = Command::new("uv")
-            .args(["venv", "--python", &plugin.manifest.install.python])
+            .args([
+                "venv",
+                "--clear",
+                "--python",
+                &plugin.manifest.install.python,
+            ])
             .arg(&env)
             .output()?;
         ensure!(
