@@ -175,6 +175,7 @@ with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(target, 'w') as dst:
     std::fs::rename(root.join("Cargo.toml.saved"), root.join("Cargo.toml")).unwrap();
     let cli_manifest = root.join("crates/oneanonymizer-cli/Cargo.toml");
     let manifest = std::fs::read_to_string(&cli_manifest).unwrap();
+    let original_lock = std::fs::read(root.join("Cargo.lock")).unwrap();
     let changed = manifest.replacen("\nversion.workspace = true", "\nversion = \"99.0.0\"", 1);
     assert_ne!(changed, manifest);
     std::fs::write(&cli_manifest, changed).unwrap();
@@ -194,6 +195,24 @@ with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(target, 'w') as dst:
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(String::from_utf8_lossy(&out.stderr).contains("differs from expected"));
+    assert_eq!(
+        std::fs::read(root.join("Cargo.lock")).unwrap(),
+        original_lock
+    );
+    for job in ["build-ci", "publish"] {
+        let locked = Command::new("bash")
+            .current_dir(root)
+            .args(["scripts/release.sh", job, "build"])
+            .env_remove("CARGO_MANIFEST_PATH")
+            .env_remove("CARGO_MANIFEST_DIR")
+            .output()
+            .unwrap();
+        assert!(!locked.status.success());
+        let error = String::from_utf8_lossy(&locked.stderr);
+        assert!(error.contains("locked"), "{error}");
+        assert!(error.contains("Next: repair"), "{error}");
+    }
+
     std::fs::write(&cli_manifest, manifest).unwrap();
     run("cargo", &["metadata", "--no-deps", "--format-version", "1"]);
 

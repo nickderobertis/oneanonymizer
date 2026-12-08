@@ -8,7 +8,7 @@ fn copied_bootstrap_assets_match_the_pinned_provenance_manifest() {
     let manifest: Value =
         serde_json::from_slice(&std::fs::read(root.join("scripts/vendor-manifest.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest["schema_version"], 1);
+    assert_eq!(manifest["schema_version"], 2);
     assert_eq!(manifest["release"], "v1.61.3");
     for file in manifest["files"].as_array().unwrap() {
         let path = file["path"].as_str().unwrap();

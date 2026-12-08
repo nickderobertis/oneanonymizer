@@ -41,12 +41,10 @@ plugins:
   - "https://raw.githubusercontent.com/nickderobertis/dero-skills/main/skills/bootstrap/create-repo/assets/llmlint/tools/onebudgetspec.llmlint.yml@1"
 
 # Definitions copied verbatim from create-repo v1.61.3 buildout fragments only
-# so their site suppressions resolve in the ongoing tier. Overrides only resolve
-# the identical definitions that the buildout tier composes again.
+# so their site suppressions resolve in the ongoing tier.
 rules:
   # llmlint: ignore-block[description_and_relevance_are_concise] Verbatim assets/llmlint/buildout/releasing.llmlint.yml definition; edits belong upstream so the copied enforcement contract does not diverge.
   - name: versioning_decoupled_from_building
-    override: true
     description: |
       true when the version job only computes the version and writes the changelog,
       manifests, lockfiles, and tag, and a separate workflow builds and publishes on
@@ -61,7 +59,6 @@ rules:
 
   # llmlint: ignore-block[description_and_relevance_are_concise] Verbatim assets/llmlint/buildout/languages/rust.llmlint.yml definition; edits belong upstream so the copied enforcement contract does not diverge.
   - name: coverage_combined_across_crates
-    override: true
     description: |
       true when coverage is measured per project and enforced once over the
       union: each project's `test` target runs `cargo llvm-cov --no-report` into
@@ -84,7 +81,6 @@ rules:
 
   # llmlint: ignore-block[description_and_relevance_are_concise] Verbatim assets/llmlint/buildout/intersections/rust-cli.llmlint.yml definition; edits belong upstream so the copied enforcement contract does not diverge.
   - name: binary_e2e_is_its_own_crate
-    override: true
     description: |
       true when that suite lives in its own `publish = false` Cargo workspace
       member holding only `tests/`, declared as its own project whose `test`

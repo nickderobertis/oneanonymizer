@@ -1,5 +1,5 @@
 [workspace]
-# llmlint: ignore[versioning_decoupled_from_building] Manager ruling a54 delegates tagging and publishing to release-plz, as onevcs and privateterms do; release-plz release performs both together by design.
+# llmlint: ignore[versioning_decoupled_from_building] Release-plz atomically tags and publishes, as onevcs and privateterms do; separate release-pr and release jobs keep version changes apart from publishing.
 publish = true
 semver_check = true
 git_tag_name = "v{{ version }}"
