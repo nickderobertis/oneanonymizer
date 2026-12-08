@@ -2419,4 +2419,82 @@ fn ignore_schema_and_deserializer_agree_on_shared_fixtures() {
     }
 }
 
+#[test]
+fn ignored_dependency_findings_remain_visible_and_default_workflow_checks_known_values() {
+    let h = Harness::new();
+    for (source, flag) in [
+        ("known.txt", "--known-values"),
+        ("map.json", "--replacement-map"),
+    ] {
+        h.write("known.txt", "Jane Canary\n");
+        h.write("map.json", "{\"Jane Canary\":\"Ava Synthetic\"}");
+        let options = sdk::ScanOptions {
+            known_values: if flag == "--known-values" {
+                vec![source.into()]
+            } else {
+                vec![]
+            },
+            replacement_maps: if flag == "--replacement-map" {
+                vec![source.into()]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        };
+        let result = sdk::scan(
+            h.root(),
+            &h.settings(),
+            &[sdk::Input {
+                source: "<stdin>".into(),
+                text: "Canary, Jane".into(),
+                line: None,
+            }],
+            &options,
+        )
+        .unwrap();
+        assert_eq!(result.exit_code(), 1);
+        assert_eq!(result.findings[0].plugin, "known-values");
+        let out = h.cli(&["scan", flag, source, "--format", "json"], "Canary, Jane");
+        assert_exit(&out, 1);
+        let finding: Value =
+            serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap())
+                .unwrap();
+        assert_eq!(finding["plugin"], "known-values");
+        assert_exit(&h.cli(&["scan", flag, source], "Ava Synthetic"), 0);
+    }
+    h.write(
+        ".oneanonymizer-ignore.yaml",
+        "schema_version: 1\nignores: [{value: CANARY, labels: [LOW], reason: synthetic}]\n",
+    );
+    for interface in ["sdk", "cli"] {
+        let record = h
+            .root()
+            .join(format!("{interface}-ignored-dependency.json"));
+        h.workflow(json!({
+            "upstream":{"uses":"fixture","with":{"label":"LOW"}},
+            "downstream":{"uses":"fixture","needs":["upstream"],"with":{"record":record}}
+        }));
+        if interface == "sdk" {
+            let result = h.sdk("CANARY").unwrap();
+            assert_eq!(result.exit_code(), 1);
+            assert_eq!(result.findings.len(), 1);
+            assert_eq!(result.findings[0].label, "MARKER");
+        } else {
+            let out = h.cli(
+                &["scan", "--workflow", "workflow.yaml", "--format", "json"],
+                "CANARY",
+            );
+            assert_exit(&out, 1);
+            let rows: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["label"], "MARKER");
+        }
+        let recorded: Value = serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+        assert_eq!(recorded["text"], "CANARY");
+    }
+}
+
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
