@@ -251,3 +251,74 @@ fn release_builder_uses_the_declared_maturin_requirement() {
     let script = std::fs::read_to_string(root.join("scripts/release.sh")).unwrap();
     assert!(script.contains(&format!("--from '{requirement}'")));
 }
+
+#[test]
+fn msrv_and_release_declarations_match_their_sources() {
+    let root = root();
+    let toml = |path: &str| -> toml::Value {
+        toml::from_str(&std::fs::read_to_string(root.join(path)).unwrap()).unwrap()
+    };
+    let workspace = toml("Cargo.toml");
+    let msrv = workspace["workspace"]["package"]["rust-version"]
+        .as_str()
+        .unwrap();
+    let recipe = std::fs::read_to_string(root.join("justfile")).unwrap();
+    assert!(recipe.lines().any(
+        |line| line.trim() == format!("cargo +{msrv} check --workspace --locked --all-targets")
+    ));
+    let declaration = toml("release-targets.toml");
+    let release_plz = toml("release-plz.toml");
+    assert_eq!(release_plz["workspace"]["publish"].as_bool(), Some(true));
+    let targets = declaration["target"].as_array().unwrap();
+    assert_eq!(targets.len(), 3);
+    let names: BTreeSet<_> = targets
+        .iter()
+        .map(|target| target["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, BTreeSet::from(["sdk", "cli-crate", "cli-wheel"]));
+    for target in targets {
+        let manifest_path = target["manifest"].as_str().unwrap();
+        let manifest = toml(manifest_path);
+        let publisher = target["published_by"].as_str().unwrap();
+        let workflow_path = publisher.split_whitespace().next().unwrap();
+        let workflow = yaml(&root.join(workflow_path));
+        if manifest_path.ends_with("Cargo.toml") {
+            let name = manifest["package"]["name"].as_str().unwrap();
+            assert_eq!(target["id"].as_str().unwrap(), format!("crate:{name}"));
+            assert!(
+                release_plz["package"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|package| package["name"].as_str() == Some(name)
+                        && package.get("release").and_then(toml::Value::as_bool) != Some(false))
+            );
+            assert!(publisher.contains("via release-plz release"));
+            assert!(
+                workflow["jobs"]["release"]["steps"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|step| step["run"]
+                        .as_str()
+                        .is_some_and(|run| run.starts_with("release-plz release ")))
+            );
+        } else {
+            let name = manifest["project"]["name"].as_str().unwrap();
+            assert_eq!(target["id"].as_str().unwrap(), format!("pypi:{name}"));
+            let cli_manifest = toml(
+                manifest["tool"]["maturin"]["manifest-path"]
+                    .as_str()
+                    .unwrap(),
+            );
+            assert_eq!(cli_manifest["package"]["name"].as_str(), Some(name));
+            let publish = &workflow["jobs"]["publish-pypi"];
+            assert_eq!(publish["if"], "vars.PYPI_TRUSTED_PUBLISHER_READY == 'true'");
+            assert!(publish["steps"].as_array().unwrap().iter().any(|step| {
+                step["uses"]
+                    .as_str()
+                    .is_some_and(|action| action.starts_with("pypa/gh-action-pypi-publish@"))
+            }));
+        }
+    }
+}
