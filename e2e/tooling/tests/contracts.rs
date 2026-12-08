@@ -692,3 +692,55 @@ fn the_host_budget_check_saves_its_result_where_the_budget_report_reads_it() {
         )
     );
 }
+
+#[test]
+fn release_workflow_steps_run_bun_only_after_the_job_installs_the_pinned_bun() {
+    let root = root();
+    let runs_bun = |step: &Value| {
+        step["run"].as_str().is_some_and(|script| {
+            script
+                .split(|c: char| !(c.is_ascii_alphanumeric() || "-_./".contains(c)))
+                .any(|word| word == "bun" || word == "bunx")
+        })
+    };
+    let mut checked = BTreeSet::new();
+    for name in ["release-plz.yml", "release.yml"] {
+        let workflow = yaml(&root.join(".github/workflows").join(name));
+        for (id, job) in workflow["jobs"].as_object().unwrap() {
+            let steps = job["steps"].as_array().unwrap();
+            let Some(first_use) = steps.iter().position(runs_bun) else {
+                continue;
+            };
+            let install = steps
+                .iter()
+                .position(|step| {
+                    step["uses"]
+                        .as_str()
+                        .is_some_and(|action| action.starts_with("oven-sh/setup-bun@"))
+                })
+                .unwrap_or_else(|| panic!("{name} job {id} runs bun without installing it"));
+            assert!(
+                install < first_use,
+                "{name} job {id} runs bun in step {first_use}, before step {install} installs it"
+            );
+            assert!(
+                steps[install].get("if").is_none(),
+                "{name} job {id} installs bun conditionally"
+            );
+            assert_eq!(
+                steps[install]["with"]["bun-version"], "${{ steps.pins.outputs.bun }}",
+                "{name} job {id} installs an unpinned bun"
+            );
+            let pins = steps.iter().position(|step| step["id"] == "pins");
+            assert!(
+                pins.is_some_and(|pins| pins < install),
+                "{name} job {id} installs bun before reading the pinned tool versions"
+            );
+            checked.insert(format!("{name}:{id}"));
+        }
+    }
+    assert!(
+        checked.contains("release-plz.yml:release-pr"),
+        "the release-pr job no longer runs bun; this test holds nothing for it: {checked:?}"
+    );
+}

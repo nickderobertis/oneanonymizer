@@ -64,6 +64,17 @@ jobs:
         with:
           fetch-depth: 0
           token: ${{ secrets.RELEASE_PLZ_TOKEN || github.token }}
+      - name: Read the pinned tool versions
+        id: pins
+        run: |
+          tr -d '\r' < .github/ci-tool-versions | awk '
+            /^#/ || !NF { next }
+            /^[a-z0-9-]+=[A-Za-z0-9._+-]+$/ { print; next }
+            { print "malformed pin: " $0 > "/dev/stderr"; exit 1 }
+          ' >> "$GITHUB_OUTPUT"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ steps.pins.outputs.bun }}
       - name: Decide cache trust and configure the sidecar
         id: nx-cache-trust
         shell: bash
@@ -106,14 +117,6 @@ jobs:
           path: ${{ runner.temp }}/nx-cache-promotion
           retention-days: 7
       - cancel: nx-cache
-      - name: Read the pinned tool versions
-        id: pins
-        run: |
-          tr -d '\r' < .github/ci-tool-versions | awk '
-            /^#/ || !NF { next }
-            /^[a-z0-9-]+=[A-Za-z0-9._+-]+$/ { print; next }
-            { print "malformed pin: " $0 > "/dev/stderr"; exit 1 }
-          ' >> "$GITHUB_OUTPUT"
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.guard.outputs.enabled == 'true'
         with:
