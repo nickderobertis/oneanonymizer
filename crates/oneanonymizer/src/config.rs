@@ -102,9 +102,16 @@ fn from_file(path: &Path) -> Result<Value> {
         .as_object()
         .context("configuration must be a mapping")?;
     for (section, members) in object {
+        anyhow::ensure!(
+            SETTING_KEYS.iter().any(|key| key
+                .split_once('.')
+                .is_some_and(|(known, _)| known == section)),
+            "unknown configuration section {section}"
+        );
         let fields = members
             .as_object()
             .context("configuration sections must be mappings")?;
+        anyhow::ensure!(!fields.is_empty(), "empty configuration section {section}");
         for field in fields.keys() {
             if !SETTING_KEYS.contains(&format!("{section}.{field}").as_str()) {
                 bail!("unknown setting {section}.{field}");

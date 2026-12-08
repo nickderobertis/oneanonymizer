@@ -1305,6 +1305,7 @@ fn home_directory_plugin_paths_resolve_through_sdk_and_cli() {
     );
 }
 
+// llmlint: ignore-block[binary_e2e_is_its_own_crate] The acceptance criteria require SDK and built CLI journeys in the same fixture suite; core-e2e therefore intentionally depends on both projects.
 #[test]
 fn delimited_path_flags_preserve_each_plugin_directory_and_private_level() {
     let h = Harness::new();
@@ -1372,3 +1373,76 @@ fn delimited_path_flags_preserve_each_plugin_directory_and_private_level() {
     std::fs::remove_file(h.root().join("second.yaml")).unwrap();
     assert_exit(&scan(), 2);
 }
+
+#[test]
+fn manifests_and_config_reject_invalid_boundary_inputs_before_execution() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture","with":{"record":h.root().join("started")}}}));
+    let path = h.root().join("plugins/fixture/oneanonymizer-plugin.toml");
+    let original = std::fs::read_to_string(&path).unwrap();
+    for invalid in [
+        original.replace("command = [\"python\"", "command = [\"../python\""),
+        original.replace("command = [\"python\"", "command = [\"/python\""),
+        original.replace("post_install = []", "post_install = [[\"../python\"]]"),
+        original.replace(
+            "requirements = []",
+            "requirements = [\"fixture-package==1.*\"]",
+        ),
+        original.replace(
+            "requirements = []",
+            "requirements = [\"fixture-package==\"]",
+        ),
+        original.replace(
+            "requirements = []",
+            "requirements = [\"fixture-package>=1\"]",
+        ),
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        assert!(
+            sdk::workflow_validate(h.root(), &h.settings(), Path::new("workflow.yaml")).is_err()
+        );
+        assert_exit(
+            &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+            2,
+        );
+        assert!(!h.root().join("started").exists());
+    }
+    std::fs::write(&path, original).unwrap();
+    assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
+    for invalid in ["unknown: {}\n", "plugins: {}\n"] {
+        h.write("oneanonymizer.yaml", invalid);
+        let error = sdk::config_show(h.root(), &BTreeMap::new()).unwrap_err();
+        assert!(error.to_string().contains("configuration section"));
+        let out = raw_cli(h.root(), &["config", "show"], "", &[]);
+        assert_exit(&out, 2);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("configuration section"));
+    }
+    h.write("oneanonymizer.yaml", "{}\n");
+    assert!(sdk::config_show(h.root(), &BTreeMap::new()).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn plugin_bin_directory_cannot_link_outside_its_environment() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
+    let environment = h.root().join("data/plugins/fixture/1.0.0");
+    let outside = h.root().join("outside-bin");
+    std::fs::rename(environment.join("bin"), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, environment.join("bin")).unwrap();
+    assert!(
+        h.sdk("CANARY")
+            .unwrap_err()
+            .to_string()
+            .contains("bin directory escapes")
+    );
+    let out = h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY");
+    assert_exit(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("bin directory escapes"));
+    std::fs::remove_file(environment.join("bin")).unwrap();
+    std::fs::rename(outside, environment.join("bin")).unwrap();
+    assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
+}
+
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]

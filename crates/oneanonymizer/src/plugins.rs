@@ -81,9 +81,24 @@ pub(crate) fn discover(
                 manifest.install.post_install.iter().all(|c| !c.is_empty()),
                 "empty post-install command"
             );
+            for argv in std::iter::once(&manifest.command).chain(&manifest.install.post_install) {
+                validate_executable(&argv[0])?;
+            }
             for requirement in &manifest.install.requirements {
                 ensure!(
-                    requirement.contains("==") || directory.join(requirement).exists(),
+                    requirement
+                        .split_once("==")
+                        .is_some_and(|(package, version)| {
+                            !package.is_empty()
+                                && package
+                                    .chars()
+                                    .all(|c| c.is_ascii_alphanumeric() || "-_.[],".contains(c))
+                                && !version.is_empty()
+                                && version
+                                    .chars()
+                                    .all(|c| c.is_ascii_alphanumeric() || ".!+_-".contains(c))
+                        })
+                        || directory.join(requirement).exists(),
                     "plugin requirements must be pinned: {requirement}"
                 );
             }
@@ -115,6 +130,18 @@ pub(crate) fn environment(root: &Path, settings: &Settings, manifest: &PluginMan
 fn bin_dir(environment: &Path) -> PathBuf {
     environment.join(if cfg!(windows) { "Scripts" } else { "bin" })
 }
+fn validate_executable(name: &str) -> Result<()> {
+    ensure!(
+        !name.is_empty()
+            && name != "."
+            && name != ".."
+            && !name.contains(['/', '\\'])
+            && !Path::new(name).is_absolute()
+            && !name.contains(':'),
+        "plugin executable must be a file name: {name}"
+    );
+    Ok(())
+}
 fn executable(environment: &Path, name: &str) -> PathBuf {
     bin_dir(environment).join(if cfg!(windows) && !name.ends_with(".exe") {
         format!("{name}.exe")
@@ -124,6 +151,13 @@ fn executable(environment: &Path, name: &str) -> PathBuf {
 }
 fn plugin_command(plugin: &DiscoveredPlugin, env: &Path, argv: &[String]) -> Result<Command> {
     let first = argv.first().context("empty plugin command")?;
+    validate_executable(first)?;
+    let canonical_env = env.canonicalize()?;
+    let canonical_bin = bin_dir(env).canonicalize()?;
+    ensure!(
+        canonical_bin.starts_with(&canonical_env),
+        "plugin bin directory escapes environment"
+    );
     let binary = executable(env, first);
     ensure!(
         binary.is_file(),
