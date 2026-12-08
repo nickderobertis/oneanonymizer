@@ -1,0 +1,10 @@
+# Artifact inputs, reconciled against cargo package --list and wheel metadata.
+Cargo.lock
+Cargo.toml
+.cargo/**
+crates/oneanonymizer-cli/**
+crates/oneanonymizer/**
+rust-toolchain.toml
+pyproject.toml
+README.md
+LICENSE

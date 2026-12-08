@@ -1,0 +1,91 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/nickderobertis/llmlint/main/assets/llmlint.schema.json
+#
+# The LLM-judge tier — separate from the deterministic `just check` gate.
+# Run with `just lint-llm` (or `just lint-llm-diff` for the merge-base
+# diff); the diff-scoped run is the blocking PR check, not part of `check`.
+# Rules come from the pinned plugins below; tune one in place with
+# `override: true`. Bump a plugin's `@version` pin to pull new rules.
+files:
+  # No `include`: llmlint lints the whole tree (exclude + .gitignore honored).
+  exclude:
+    - "**/.git/**"
+    - "Cargo.lock"
+    - "bun.lock"
+    # Verbatim create-repo scripts: the baseline and vendor provenance test guard their
+    # bytes. Findings in this pinned upstream code belong to the skill.
+    - "scripts/actions-budget-figures.sh"
+    - "scripts/actions-cache-prune.mjs"
+    - "scripts/coverage-unit.sh"
+    - "scripts/coverage-merge.mjs"
+    - "scripts/gate-time-budget.mjs"
+    - "scripts/nx-remote-cache.mjs"
+    - "scripts/nx-version-free-inputs.mjs"
+    - "scripts/session-setup.sh"
+    - "scripts/setup-llmlint.sh"
+    - "scripts/gate-time.sh"
+rationales: true
+# Harness selection belongs in oneharness.toml so its configured fallback applies.
+plugins:
+  - "https://raw.githubusercontent.com/nickderobertis/llmlint/main/assets/config_lint.yml@1"
+  - "https://raw.githubusercontent.com/nickderobertis/dero-skills/main/skills/bootstrap/create-repo/assets/llmlint/base.llmlint.yml@1"
+  - "https://raw.githubusercontent.com/nickderobertis/dero-skills/main/skills/bootstrap/create-repo/assets/llmlint/project-graph.llmlint.yml@1"
+  - "https://raw.githubusercontent.com/nickderobertis/dero-skills/main/skills/bootstrap/create-repo/assets/llmlint/shapes/cli.llmlint.yml@1"
+  - "https://raw.githubusercontent.com/nickderobertis/dero-skills/main/skills/bootstrap/create-repo/assets/llmlint/languages/rust.llmlint.yml@1"
+  - "https://raw.githubusercontent.com/nickderobertis/dero-skills/main/skills/bootstrap/create-repo/assets/llmlint/ci.llmlint.yml@1"
+  - "https://raw.githubusercontent.com/nickderobertis/dero-skills/main/skills/bootstrap/create-repo/assets/llmlint/releasing.llmlint.yml@1"
+  - "https://raw.githubusercontent.com/nickderobertis/dero-skills/main/skills/bootstrap/create-repo/assets/llmlint/tools/onebudgetspec.llmlint.yml@1"
+
+# Definitions copied verbatim from create-repo v1.61.3 buildout fragments only
+# so their site suppressions resolve in the ongoing tier.
+rules:
+  # llmlint: ignore-block[description_and_relevance_are_concise] Verbatim assets/llmlint/buildout/releasing.llmlint.yml definition; edits belong upstream so the copied enforcement contract does not diverge.
+  - name: versioning_decoupled_from_building
+    description: |
+      true when the version job only computes the version and writes the changelog,
+      manifests, lockfiles, and tag, and a separate workflow builds and publishes on
+      the tag. false when the version job also builds or publishes artifacts itself.
+    files:
+      include:
+        - ".github/workflows/**"
+        - "release-plz.toml"
+        - ".releaserc*"
+        - "release-please*"
+  # llmlint: ignore-end[description_and_relevance_are_concise]
+
+  # llmlint: ignore-block[description_and_relevance_are_concise] Verbatim assets/llmlint/buildout/languages/rust.llmlint.yml definition; edits belong upstream so the copied enforcement contract does not diverge.
+  - name: coverage_combined_across_crates
+    description: |
+      true when coverage is measured per project and enforced once over the
+      union: each project's `test` target runs `cargo llvm-cov --no-report` into
+      the shared profile directory (declared as that target's outputs) and a
+      repo-level `coverage` target depending on every `test` runs `cargo llvm-cov
+      report --fail-under-lines <the repo's bar, 95 by default>`, wired into
+      `just check`. false when the aggregate target is missing so nobody measures
+      the union, when `--fail-under-lines` is enforced only per crate (which
+      cannot see the lines a sibling e2e crate covers), or when the bar was
+      lowered to accommodate the split.
+    files:
+      include:
+        - "**/project.json"
+        - "nx.json"
+        - "justfile"
+        - "Justfile"
+        - ".justfile"
+        - ".github/workflows/**"
+  # llmlint: ignore-end[description_and_relevance_are_concise]
+
+  # llmlint: ignore-block[description_and_relevance_are_concise] Verbatim assets/llmlint/buildout/intersections/rust-cli.llmlint.yml definition; edits belong upstream so the copied enforcement contract does not diverge.
+  - name: binary_e2e_is_its_own_crate
+    description: |
+      true when that suite lives in its own `publish = false` Cargo workspace
+      member holding only `tests/`, declared as its own project whose `test`
+      target depends on the binary crate's `build`, so it drives a freshly built
+      artifact and a library-only change cannot reach it. false when the binary
+      suite sits in the binary crate's own `tests/`, or is separated only by an
+      `#[ignore]` or a nextest filter — the tests are still compiled and
+      collected for every change, so nothing is skipped.
+    files:
+      include: ["**/Cargo.toml", "**/project.json", "nx.json", "**/tests/**"]
+    relevance: the repo ships a compiled binary with a subprocess-level end-to-end suite
+  # llmlint: ignore-end[description_and_relevance_are_concise]
+

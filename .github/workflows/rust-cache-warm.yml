@@ -1,0 +1,141 @@
+
+name: rust cache warm
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  warm-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write # deleting this family's superseded copies; only the last step has the token
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read the pinned tool versions
+        id: pins
+        run: |
+          tr -d '\r' < .github/ci-tool-versions | awk '
+            /^#/ || !NF { next }
+            /^[a-z0-9-]+=[A-Za-z0-9._+-]+$/ { print; next }
+            { print "malformed pin: " $0 > "/dev/stderr"; exit 1 }
+          ' >> "$GITHUB_OUTPUT"
+      - uses: extractions/setup-just@v2
+        with:
+          just-version: ${{ steps.pins.outputs.just }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ steps.pins.outputs.bun }}
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-shared-key: test-linux
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }},cargo-llvm-cov@${{ steps.pins.outputs.cargo-llvm-cov }}
+      - name: Bootstrap
+        run: just bootstrap
+      - name: Build what test-linux builds
+        run: just ci-warm
+      - name: Delete this family's superseded copies
+        run: bun scripts/actions-cache-prune.mjs --family v0-rust-test-linux-
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  warm-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write # deleting this family's superseded copies; only the last step has the token
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read the pinned tool versions
+        id: pins
+        run: |
+          tr -d '\r' < .github/ci-tool-versions | awk '
+            /^#/ || !NF { next }
+            /^[a-z0-9-]+=[A-Za-z0-9._+-]+$/ { print; next }
+            { print "malformed pin: " $0 > "/dev/stderr"; exit 1 }
+          ' >> "$GITHUB_OUTPUT"
+      - uses: extractions/setup-just@v2
+        with:
+          just-version: ${{ steps.pins.outputs.just }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ steps.pins.outputs.bun }}
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-shared-key: test-windows
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }},cargo-llvm-cov@${{ steps.pins.outputs.cargo-llvm-cov }}
+      - name: Bootstrap
+        run: just bootstrap
+      - name: Build what test-windows builds
+        run: just ci-warm
+      - name: Delete this family's superseded copies
+        run: bun scripts/actions-cache-prune.mjs --family v0-rust-test-windows-
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  warm-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write # deleting this family's superseded copies; only the last step has the token
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read the pinned tool versions
+        id: pins
+        run: |
+          tr -d '\r' < .github/ci-tool-versions | awk '
+            /^#/ || !NF { next }
+            /^[a-z0-9-]+=[A-Za-z0-9._+-]+$/ { print; next }
+            { print "malformed pin: " $0 > "/dev/stderr"; exit 1 }
+          ' >> "$GITHUB_OUTPUT"
+      - uses: extractions/setup-just@v2
+        with:
+          just-version: ${{ steps.pins.outputs.just }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ steps.pins.outputs.bun }}
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-shared-key: test-macos
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }},cargo-llvm-cov@${{ steps.pins.outputs.cargo-llvm-cov }}
+      - name: Bootstrap
+        run: just bootstrap
+      - name: Build what test-macos builds
+        run: just ci-warm
+      - name: Delete this family's superseded copies
+        run: bun scripts/actions-cache-prune.mjs --family v0-rust-test-macos-
+        env:
+          GH_TOKEN: ${{ github.token }}
+

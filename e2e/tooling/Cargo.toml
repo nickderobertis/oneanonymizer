@@ -1,0 +1,14 @@
+[package]
+name = "oneanonymizer-tooling-e2e"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"
+sha2 = "0.11"
+serde-saphyr.workspace = true
+toml.workspace = true

@@ -1,0 +1,50 @@
+{
+  "name": "cli",
+  "implicitDependencies": [
+    "sdk"
+  ],
+  "targets": {
+    "build": {
+      "command": "cargo build -p oneanonymizer-cli --locked",
+      "outputs": [
+        "{workspaceRoot}/target/debug/oneanonymizer",
+        "{workspaceRoot}/target/debug/oneanonymizer.exe"
+      ]
+    },
+    "format": {
+      "command": "cargo fmt -p oneanonymizer-cli --check"
+    },
+    "lint": {
+      "command": "cargo clippy -p oneanonymizer-cli --all-targets --locked -- -D warnings"
+    },
+    "typecheck": {
+      "command": "cargo check -p oneanonymizer-cli --all-targets --locked"
+    },
+    "test": {
+      "command": "bash scripts/coverage-unit.sh cli -- test -p oneanonymizer-cli",
+      "outputs": [
+        "{workspaceRoot}/target/coverage-units/cli.lcov"
+      ],
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.github/ci-tool-versions",
+        "{workspaceRoot}/rust-toolchain.toml"
+      ]
+    },
+    "test-compile": {
+      "command": "bash scripts/coverage-unit.sh --cargo -- test -p oneanonymizer-cli --no-run"
+    },
+    "coverage-build": {
+      "command": "bash scripts/coverage-unit.sh --cargo -- build -p oneanonymizer-cli",
+      "outputs": [
+        "{workspaceRoot}/target/llvm-cov-target/debug/oneanonymizer"
+      ]
+    }
+  },
+  "tags": [
+    "domain:cli"
+  ]
+}

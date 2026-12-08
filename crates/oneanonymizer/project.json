@@ -1,0 +1,38 @@
+{
+  "name": "sdk",
+  "implicitDependencies": [],
+  "targets": {
+    "build": {
+      "command": "cargo build -p oneanonymizer --locked"
+    },
+    "format": {
+      "command": "cargo fmt -p oneanonymizer --check"
+    },
+    "lint": {
+      "command": "cargo clippy -p oneanonymizer --all-targets --locked -- -D warnings"
+    },
+    "typecheck": {
+      "command": "cargo check -p oneanonymizer --all-targets --locked"
+    },
+    "test": {
+      "command": "bash scripts/coverage-unit.sh sdk -- test -p oneanonymizer",
+      "outputs": [
+        "{workspaceRoot}/target/coverage-units/sdk.lcov"
+      ],
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.github/ci-tool-versions",
+        "{workspaceRoot}/rust-toolchain.toml"
+      ]
+    },
+    "test-compile": {
+      "command": "bash scripts/coverage-unit.sh --cargo -- test -p oneanonymizer --no-run"
+    }
+  },
+  "tags": [
+    "domain:sdk"
+  ]
+}

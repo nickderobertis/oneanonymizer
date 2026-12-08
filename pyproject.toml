@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+[project]
+name = "oneanonymizer-cli"
+description = "Find identifying values through declared detector workflows"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+dynamic = ["version"]
+[tool.maturin]
+bindings = "bin"
+manifest-path = "crates/oneanonymizer-cli/Cargo.toml"
+strip = true

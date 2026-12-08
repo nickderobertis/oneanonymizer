@@ -1,0 +1,10 @@
+name = "presidio"
+version = "1.0.0"
+protocols = [1]                    # protocol versions the plugin speaks
+labels = ["PHONE", "EMAIL", "ADDRESS", "SSN", "MRN"]
+command = ["python", "adapter.py"] # run inside the plugin's environment
+[install]
+python = "3.12"
+requirements = ["presidio-analyzer==2.2.366"]
+index_urls = []
+post_install = [["python", "seed_tld.py"]]

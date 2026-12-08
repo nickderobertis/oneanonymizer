@@ -1,0 +1,31 @@
+[workspace]
+# llmlint: ignore[versioning_decoupled_from_building] Release-plz atomically tags and publishes, as onevcs and privateterms do; separate release-pr and release jobs keep version changes apart from publishing.
+publish = true
+semver_check = true
+git_tag_name = "v{{ version }}"
+git_release_name = "v{{ version }}"
+features_always_increment_minor = true
+release_always = false
+release_commits = "(?s)^(feat|fix|perf)(\\([^)]+\\))?!?:|BREAKING CHANGE:"
+
+[[package]]
+name = "oneanonymizer"
+git_tag_name = "oneanonymizer-v{{ version }}"
+git_release_enable = false
+changelog_path = "crates/oneanonymizer/CHANGELOG.md"
+
+[[package]]
+name = "oneanonymizer-cli"
+changelog_path = "CHANGELOG.md"
+
+[[package]]
+name = "oneanonymizer-core-e2e"
+release = false
+
+[[package]]
+name = "oneanonymizer-packaging-e2e"
+release = false
+
+[[package]]
+name = "oneanonymizer-tooling-e2e"
+release = false

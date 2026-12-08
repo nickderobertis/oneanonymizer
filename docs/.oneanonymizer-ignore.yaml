@@ -1,0 +1,10 @@
+# .oneanonymizer-ignore.yaml: reviewed silences; never applied to a known value
+schema_version: 1
+ignores:
+  - value: "555-0142"              # exact, after normalization
+    reason: "synthetic: replacement map"
+  - pattern: '^NDC \d{5}-\d{4}$' # regular expression
+    labels: [ID]                   # only findings with these labels
+    plugins: [stanford]            # only from these plugins
+    paths: ["fixtures/**"]         # only in these paths
+    reason: "drug codes are not identifiers"

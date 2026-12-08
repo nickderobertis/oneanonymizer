@@ -1,2 +1,8 @@
+/target/
+/node_modules/
+/.nx/
+/dist/
+/llmlint-buildout.yml
+.gate-time.json
 # gh-secrets sync state (gh-secrets.json)
 .gh-secrets-state.json

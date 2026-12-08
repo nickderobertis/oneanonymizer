@@ -1,0 +1,4 @@
+[build]
+target-dir = "target"
+[profile.dev]
+debug = 1

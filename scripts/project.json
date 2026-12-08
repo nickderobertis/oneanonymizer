@@ -1,0 +1,17 @@
+{
+  "name": "tooling",
+  "tags": [
+    "domain:tooling"
+  ],
+  "targets": {
+    "format": {
+      "command": "shfmt -d scripts/release.sh scripts/check-coverage.sh"
+    },
+    "lint": {
+      "command": "shellcheck scripts/release.sh scripts/check-coverage.sh"
+    },
+    "typecheck": {
+      "command": "bash -n scripts/release.sh scripts/check-coverage.sh"
+    }
+  }
+}

@@ -1,0 +1,300 @@
+use anyhow::Result;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use oneanonymizer as sdk;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{IsTerminal, Read},
+    path::PathBuf,
+};
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Find identifying values with declared detector workflows"
+)]
+struct Cli {
+    #[command(flatten)]
+    settings: SettingFlags,
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Default, Args)]
+struct SettingFlags {
+    #[arg(long, global = true)]
+    ignores_path: Option<PathBuf>,
+    #[arg(long, global = true, value_delimiter = if cfg!(windows) { ';' } else { ':' })]
+    plugins_paths: Option<Vec<PathBuf>>,
+    #[arg(long, global = true)]
+    plugins_timeout_secs: Option<u64>,
+    #[arg(long, global = true)]
+    plugins_data_dir: Option<PathBuf>,
+    #[arg(long, global = true)]
+    privateterms_fallback_dir: Option<PathBuf>,
+    #[arg(long, global = true, value_delimiter = if cfg!(windows) { ';' } else { ':' })]
+    privateterms_levels: Option<Vec<PathBuf>>,
+}
+impl SettingFlags {
+    fn values(&self) -> BTreeMap<sdk::SettingKey, Value> {
+        let mut result = BTreeMap::new();
+        for (key, value) in [
+            (
+                sdk::SettingKey::IgnoresPath,
+                self.ignores_path.as_ref().map(|v| json!(v)),
+            ),
+            (
+                sdk::SettingKey::PluginsPaths,
+                self.plugins_paths.as_ref().map(|v| json!(v)),
+            ),
+            (
+                sdk::SettingKey::PluginsTimeout,
+                self.plugins_timeout_secs.map(|v| json!(v)),
+            ),
+            (
+                sdk::SettingKey::PluginsData,
+                self.plugins_data_dir.as_ref().map(|v| json!(v)),
+            ),
+            (
+                sdk::SettingKey::PrivateFallback,
+                self.privateterms_fallback_dir.as_ref().map(|v| json!(v)),
+            ),
+            (
+                sdk::SettingKey::PrivateLevels,
+                self.privateterms_levels.as_ref().map(|v| json!(v)),
+            ),
+        ] {
+            if let Some(value) = value {
+                result.insert(key, value);
+            }
+        }
+        result
+    }
+}
+#[derive(Subcommand)]
+enum Command {
+    Scan(Scan),
+    Workflow {
+        #[command(subcommand)]
+        command: WorkflowCommand,
+    },
+    Ignores {
+        #[command(subcommand)]
+        command: IgnoresCommand,
+    },
+    Plugins {
+        #[command(subcommand)]
+        command: PluginsCommand,
+    },
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+    Schema,
+}
+#[derive(Subcommand)]
+enum WorkflowCommand {
+    Validate { path: PathBuf },
+}
+#[derive(Subcommand)]
+enum IgnoresCommand {
+    Sync {
+        #[arg(long, required = true)]
+        replacement_map: Vec<PathBuf>,
+    },
+}
+#[derive(Subcommand)]
+enum PluginsCommand {
+    Install {
+        #[arg(required = true)]
+        names: Vec<sdk::PluginName>,
+    },
+    List,
+    Check,
+}
+#[derive(Subcommand)]
+enum ConfigCommand {
+    Show,
+}
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    Text,
+    Json,
+}
+#[derive(Clone, Copy, ValueEnum)]
+enum Emit {
+    Values,
+}
+#[derive(Debug, Clone)]
+enum JsonInput {
+    Stdin,
+    File(PathBuf),
+}
+impl std::str::FromStr for JsonInput {
+    type Err = String;
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value {
+            "-" => Ok(Self::Stdin),
+            "" => Err("JSON input requires a path or - for stdin".into()),
+            path => Ok(Self::File(path.into())),
+        }
+    }
+}
+
+#[derive(Args)]
+struct Scan {
+    paths: Vec<PathBuf>,
+    #[arg(long)]
+    workflow: Option<PathBuf>,
+    #[arg(long)]
+    git_diff: Option<sdk::DiffBase>,
+    #[arg(long)]
+    json: Option<JsonInput>,
+    #[arg(long)]
+    known_values: Vec<PathBuf>,
+    #[arg(long)]
+    replacement_map: Vec<PathBuf>,
+    #[arg(long, value_enum, default_value = "text")]
+    format: Format,
+    #[arg(long, value_enum)]
+    emit: Option<Emit>,
+}
+fn run(cli: Cli) -> Result<i32> {
+    let cwd = std::env::current_dir()?;
+    let root = sdk::repository_root(&cwd)?;
+    let settings = sdk::config_show(
+        &root,
+        &serde_json::from_value(serde_json::to_value(cli.settings.values())?)?,
+    )?;
+    match cli.command {
+        Command::Schema => println!("{}", serde_json::to_string_pretty(&sdk::schema())?),
+        Command::Config {
+            command: ConfigCommand::Show,
+        } => println!("{}", serde_json::to_string_pretty(&settings)?),
+        Command::Workflow {
+            command: WorkflowCommand::Validate { path },
+        } => {
+            sdk::workflow_validate(&root, &settings, &path)?;
+        }
+        Command::Ignores {
+            command: IgnoresCommand::Sync { replacement_map },
+        } => {
+            sdk::ignores_sync(&root, &settings, &replacement_map)?;
+        }
+        Command::Plugins { command } => {
+            let statuses = match command {
+                PluginsCommand::Install { names } => sdk::plugins_install(
+                    &root,
+                    &settings,
+                    &names.into_iter().map(String::from).collect::<Vec<_>>(),
+                )?,
+                PluginsCommand::List => sdk::plugins_list(&root, &settings)?,
+                PluginsCommand::Check => sdk::plugins_check(&root, &settings)?,
+            };
+            for status in statuses {
+                println!("{}", serde_json::to_string(&status)?);
+            }
+        }
+        Command::Scan(scan) => {
+            let mut stdin = None;
+            if matches!(scan.json, Some(JsonInput::Stdin))
+                || (scan.paths.is_empty()
+                    && scan.git_diff.is_none()
+                    && scan.json.is_none()
+                    && !std::io::stdin().is_terminal())
+            {
+                let mut text = String::new();
+                std::io::stdin().read_to_string(&mut text)?;
+                stdin = Some(text);
+            }
+            let paths = scan.paths.iter().map(|p| cwd.join(p)).collect();
+            let inputs = sdk::read_inputs(
+                &root,
+                &sdk::InputOptions {
+                    paths,
+                    git_diff: scan.git_diff,
+                    json: scan.json.map(|input| match input {
+                        JsonInput::Stdin => "-".into(),
+                        JsonInput::File(path) => cwd.join(path),
+                    }),
+                    stdin,
+                },
+            )?;
+            let result = sdk::scan(
+                &root,
+                &settings,
+                &inputs,
+                &sdk::ScanOptions {
+                    workflow: scan.workflow,
+                    known_values: scan.known_values,
+                    replacement_maps: scan.replacement_map,
+                },
+            )?;
+            if scan.emit.is_some() {
+                let values: BTreeSet<_> = result.findings.iter().map(|f| &f.value).collect();
+                for value in values {
+                    println!("{value}");
+                }
+            } else {
+                for finding in &result.findings {
+                    match scan.format {
+                        Format::Json => println!("{}", serde_json::to_string(finding)?),
+                        Format::Text => {
+                            let input = inputs
+                                .iter()
+                                .find(|i| finding.source == i.source && i.line == finding.line);
+                            let prefix: String = input
+                                .map(|i| i.text.chars().take(finding.start).collect())
+                                .unwrap_or_default();
+                            let line = finding.line.unwrap_or(1)
+                                + prefix.chars().filter(|c| *c == '\n').count();
+                            let col = prefix
+                                .rsplit('\n')
+                                .next()
+                                .unwrap_or_default()
+                                .chars()
+                                .count()
+                                + 1;
+                            println!(
+                                "{}:{line}:{col} {} {} {}",
+                                finding.source,
+                                finding.label,
+                                finding.plugin,
+                                serde_json::to_string(&finding.value)?
+                            );
+                        }
+                    }
+                }
+                match scan.format {
+                    Format::Json => println!(
+                        "{}",
+                        json!({"summary": {"findings": result.findings.len(), "sources": result.sources}})
+                    ),
+                    Format::Text => println!(
+                        "{} finding(s) in {} source(s)",
+                        result.findings.len(),
+                        result.sources
+                    ),
+                }
+            }
+            return Ok(result.exit_code());
+        }
+    }
+    Ok(0)
+}
+fn main() {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            let code = if error.use_stderr() { 2 } else { 0 };
+            let _ = error.print();
+            std::process::exit(code);
+        }
+    };
+    match run(cli) {
+        Ok(code) => std::process::exit(code),
+        Err(error) => {
+            eprintln!("{error:#}");
+            std::process::exit(2);
+        }
+    }
+}

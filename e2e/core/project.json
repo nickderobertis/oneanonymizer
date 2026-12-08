@@ -1,0 +1,59 @@
+{
+  "name": "core-e2e",
+  "$comment": "llmlint: ignore[binary_e2e_is_its_own_crate] The acceptance criterion requires this same core fixture suite through both SDK and CLI, so a library change must select it.",
+  "implicitDependencies": ["sdk", "cli"],
+  "targets": {
+    "build": {
+      "command": "cargo build -p oneanonymizer-core-e2e --locked"
+    },
+    "format": {
+      "command": "cargo fmt -p oneanonymizer-core-e2e --check"
+    },
+    "lint": {
+      "command": "cargo clippy -p oneanonymizer-core-e2e --all-targets --locked -- -D warnings"
+    },
+    "typecheck": {
+      "command": "cargo check -p oneanonymizer-core-e2e --all-targets --locked"
+    },
+    "test": {
+      "command": "bash scripts/coverage-unit.sh core-e2e -- test -p oneanonymizer-core-e2e",
+      "outputs": [
+        "{workspaceRoot}/target/coverage-units/core-e2e.lcov"
+      ],
+      "dependsOn": [
+        {
+          "projects": [
+            "cli"
+          ],
+          "target": "build"
+        },
+        {
+          "projects": [
+            "cli"
+          ],
+          "target": "coverage-build"
+        }
+      ],
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.github/ci-tool-versions",
+        "{workspaceRoot}/rust-toolchain.toml"
+      ]
+    },
+    "test-compile": {
+      "command": "bash scripts/coverage-unit.sh --cargo -- test -p oneanonymizer-core-e2e --no-run"
+    },
+    "e2e": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test"
+      ]
+    }
+  },
+  "tags": [
+    "domain:core-e2e"
+  ]
+}

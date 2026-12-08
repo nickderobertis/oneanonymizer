@@ -1,0 +1,19 @@
+  - name: coverage_combined_across_crates
+    description: |
+      true when coverage is measured per project and enforced once over the
+      union: each project's `test` target runs `cargo llvm-cov --no-report` into
+      the shared profile directory (declared as that target's outputs) and a
+      repo-level `coverage` target depending on every `test` runs `cargo llvm-cov
+      report --fail-under-lines <the repo's bar, 95 by default>`, wired into
+      `just check`. false when the aggregate target is missing so nobody measures
+      the union, when `--fail-under-lines` is enforced only per crate (which
+      cannot see the lines a sibling e2e crate covers), or when the bar was
+      lowered to accommodate the split.
+    files:
+      include:
+        - "**/project.json"
+        - "nx.json"
+        - "justfile"
+        - "Justfile"
+        - ".justfile"
+        - ".github/workflows/**"

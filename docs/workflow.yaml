@@ -1,0 +1,21 @@
+# workflow.yaml: a step graph; steps run in parallel unless one `needs` another
+schema_version: 1
+steps:
+  presidio:                        # step id
+    uses: presidio@1               # a plugin (any 1.x) or a built-in
+    with: {score_threshold: 0.4}   # handed to the plugin as `settings`
+    policy:                        # applied to this step's findings
+      min_score: 0.5
+      labels: [PHONE, EMAIL, ADDRESS, SSN]   # keep only these
+      drop_labels: [URL]           # or drop these
+  stanford:
+    uses: stanford@1
+    needs: [presidio]              # reads the text with presidio's findings masked by `*`
+  block-list:                      # no `needs`: runs beside presidio
+    uses: patterns                 # built-in, in process
+    with:
+      values: [{value: "Quillmoss Clinic", label: FACILITY}]
+      regexes: [{regex: 'MRN-\d{7}', label: MRN}]
+  private-terms:
+    uses: privateterms             # built-in: the repository's declarations plus `privateterms.levels`
+# known-values runs on every scan given real values, named or not

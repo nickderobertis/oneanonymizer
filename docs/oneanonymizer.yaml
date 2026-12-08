@@ -1,0 +1,10 @@
+# oneanonymizer.yaml (project) or $XDG_CONFIG_HOME/oneanonymizer/config.yaml (user);
+# each key also ONEANONYMIZER_<KEY> and a --flag, which win in that order
+ignores: {path: .oneanonymizer-ignore.yaml}
+plugins:
+  paths: [/opt/oneanonymizer-plugins]   # extra directories holding oneanonymizer-plugin.toml
+  timeout_secs: 120
+  data_dir: ~/.local/share/oneanonymizer # environments under plugins/<name>/<version>/
+privateterms:
+  fallback_dir: ~/.config/privateterms
+  levels: [/abs/domain/files/privateterms.yaml]  # extra declarations, e.g. a domain's shared list

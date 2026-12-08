@@ -1,0 +1,82 @@
+{
+  "schema_version": 2,
+  "release": "v1.61.3",
+  "repository": "https://github.com/nickderobertis/dero-skills",
+  "files": [
+    {
+      "path": "scripts/actions-budget-figures.sh",
+      "source": "skills/bootstrap/create-repo/assets/budgets/actions-budget-figures.sh",
+      "sha256": "e2db86a8597cdfb86f98aa375aa9632fca0fe912a3b030783248a767a6be815b"
+    },
+    {
+      "path": "scripts/actions-cache-prune.mjs",
+      "source": "skills/bootstrap/create-repo/assets/ci/actions-cache-prune.mjs",
+      "sha256": "4c7bfd986ddb7e59b395a00eb3bb74892b44b76234d0c2a61d63ddf7a49b37a7"
+    },
+    {
+      "path": "scripts/coverage-unit.sh",
+      "source": "skills/bootstrap/create-repo/assets/ci/coverage-unit.sh",
+      "sha256": "09573dbe8319eaf635b25c93a7261c8e6e947913070f9360a907024d09f5bdd5"
+    },
+    {
+      "path": "scripts/coverage-merge.mjs",
+      "source": "skills/bootstrap/create-repo/assets/ci/coverage-merge.mjs",
+      "sha256": "1fbe006859079d27738cefceddef22e1132c7932f1a6ee5cabc2f6eb265091ef"
+    },
+    {
+      "path": "scripts/gate-time-budget.mjs",
+      "source": "skills/bootstrap/create-repo/assets/budgets/gate-time-budget.mjs",
+      "sha256": "892708117f099690955aece5032537baebc3a5031b810b707ed636cb5b7aff49"
+    },
+    {
+      "path": "scripts/nx-remote-cache.mjs",
+      "source": "skills/bootstrap/create-repo/assets/ci/nx-remote-cache.mjs",
+      "sha256": "c8f67abb1d97401c44757eb81896c4efc909017b0be508c48980049e79ceb7a9"
+    },
+    {
+      "path": "scripts/nx-version-free-inputs.mjs",
+      "source": "skills/bootstrap/create-repo/assets/ci/nx-version-free-inputs.mjs",
+      "sha256": "624fed99b45a57532ef672ccb4638e4b8052dd12fdee0274fa2f23e9f2f16b60"
+    },
+    {
+      "path": "scripts/session-setup.sh",
+      "source": "skills/bootstrap/create-repo/assets/session-setup.sh.template",
+      "sha256": "03727b3072ebd0a0c92592dc8258fbb8234fd65e9565e1e9292408f3885ac4f0"
+    },
+    {
+      "path": "scripts/setup-llmlint.sh",
+      "source": "skills/bootstrap/create-repo/assets/setup-llmlint.sh.template",
+      "sha256": "5fd78cfa6be9fc3aeeee7f3f8aa2b3bb0075b2143466762bc295b871916ac078"
+    },
+    {
+      "path": "scripts/gate-time.sh",
+      "source": "skills/bootstrap/create-repo/assets/budgets/gate-time.sh.template",
+      "sha256": "ebc2cc4522cb6d1b7497580130950bf2185a108f02c6d9ba80c2f574c007b921",
+      "template": "e2e/tooling/fixtures/create-repo/gate-time.sh.template",
+      "template_sha256": "546f5eb0819a89678b7ecd6fc9dc413b15daad27bd7d54a790fed444e557d378"
+    }
+  ],
+  "rules": [
+    {
+      "name": "versioning_decoupled_from_building",
+      "source": "skills/bootstrap/create-repo/assets/llmlint/buildout/releasing.llmlint.yml",
+      "source_sha256": "ff5b155d1747b06b028dbaa8d1cdd777b4186f0741e12fb672bff697ee9b9f99",
+      "fixture": "e2e/tooling/fixtures/create-repo/versioning_decoupled_from_building.txt",
+      "sha256": "784d5452fd0a85fda95ab06636a6173147bd1f470b1935ac5198ec5749204307"
+    },
+    {
+      "name": "coverage_combined_across_crates",
+      "source": "skills/bootstrap/create-repo/assets/llmlint/buildout/languages/rust.llmlint.yml",
+      "source_sha256": "2869418e4fb938ec18235b5f408ca20aaa228f60f82501f8039f286bffeef8f9",
+      "fixture": "e2e/tooling/fixtures/create-repo/coverage_combined_across_crates.txt",
+      "sha256": "4d372d339626065c79027252276575417b2d37e770c27db71f6ad6cab27e2fe0"
+    },
+    {
+      "name": "binary_e2e_is_its_own_crate",
+      "source": "skills/bootstrap/create-repo/assets/llmlint/buildout/intersections/rust-cli.llmlint.yml",
+      "source_sha256": "647886170653c32416f15323af9fb80b5d14910f020586eefc4fbd4ce9ff68ca",
+      "fixture": "e2e/tooling/fixtures/create-repo/binary_e2e_is_its_own_crate.txt",
+      "sha256": "b14db1576f071bdc31f4c8f22b251dc00223ab46d46af86b2ca281674a4502d4"
+    }
+  ]
+}

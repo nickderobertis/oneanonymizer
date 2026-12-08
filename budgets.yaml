@@ -1,0 +1,132 @@
+# CI and release measurements come from read-only GitHub evidence.
+# Release-tail and host-variable budgets are measured outside the PR gate.
+schema_version: 1
+budgets:
+  # llmlint: ignore[budgets_track_product_owner_outcomes] The brief requires a 30-minute line per CI check and per CD job beside the 90-minute release cycle that contains them, job counts per PR push and per release, and GitHub reads per release and per pull request; the skill ships these constraints plus the requested shared-cache replay figure.
+  - id: oneanonymizer-ci-check-time
+    measure: reported
+    command: [bash, scripts/actions-budget-figures.sh, longest-job, --stage, pr]
+    unit: seconds
+    direction: max
+    threshold: 1800
+    labels: [release-tail]
+    description: >-
+      The longest counted job of each pull request's last-commit CI runs, over the pull
+      requests one release carries, from GitHub's job timestamps. It protects every
+      contributor's turnaround, because one slow check holds every change behind it;
+      the workflow enforces it for each pull request.
+  # llmlint: ignore[budgets_track_product_owner_outcomes] The brief requires a 30-minute line per CI check and per CD job beside the 90-minute release cycle that contains them, job counts per PR push and per release, and GitHub reads per release and per pull request; the skill ships these constraints plus the requested shared-cache replay figure.
+  - id: oneanonymizer-cd-job-time
+    measure: reported
+    command: [bash, scripts/actions-budget-figures.sh, longest-job, --stage, cd, --exclude-workflow, "rust cache warm", --exclude-workflow, ci]
+    unit: seconds
+    direction: max
+    threshold: 1800
+    labels: [release-tail, not-measured-on-pr]
+    description: >-
+      The longest counted job of one release's CD runs — release-plz's run at the release
+      commit and the Release run, publish included up to the tail's moment. It protects
+      the time a release takes, a slow job being the actionable unit inside the release
+      cycle.
+  # llmlint: ignore[budgets_track_product_owner_outcomes] The brief requires a 30-minute line per CI check and per CD job beside the 90-minute release cycle that contains them, job counts per PR push and per release, and GitHub reads per release and per pull request; the skill ships these constraints plus the requested shared-cache replay figure.
+  - id: oneanonymizer-release-cycle-time
+    measure: reported
+    command: [bash, scripts/actions-budget-figures.sh, release-cycle-time, --published-paths, .github/release-published-paths]
+    unit: seconds
+    direction: max
+    threshold: 5400
+    labels: [release-tail, not-measured-on-pr]
+    description: >-
+      Per pull request whose merge changes a published artifact path, its last commit's
+      checks plus its merge to the end of publish; the maximum over those requests protects how soon a
+      merged change reaches the people who install it.
+  # llmlint: ignore[budgets_track_product_owner_outcomes] The brief requires a 30-minute line per CI check and per CD job beside the 90-minute release cycle that contains them, job counts per PR push and per release, and GitHub reads per release and per pull request; the skill ships these constraints plus the requested shared-cache replay figure.
+  - id: oneanonymizer-ci-job-count
+    measure: reported
+    command: [bash, scripts/actions-budget-figures.sh, job-count, --stage, pr]
+    unit: jobs
+    direction: max
+    threshold: 5
+    labels: [release-tail]
+    description: >-
+      The most counted jobs any pull request of one release ran at its last commit, over
+      every workflow its pull_request event started. It protects this repository's share
+      of the account-wide 20-job concurrency limit: `lint`, `test-linux`, `test-windows`, `test-macos` and `budgets`.
+  # llmlint: ignore[budgets_track_product_owner_outcomes] The brief requires a 30-minute line per CI check and per CD job beside the 90-minute release cycle that contains them, job counts per PR push and per release, and GitHub reads per release and per pull request; the skill ships these constraints plus the requested shared-cache replay figure.
+  - id: oneanonymizer-cd-job-count
+    measure: reported
+    command: [bash, scripts/actions-budget-figures.sh, job-count, --stage, cd, --exclude-workflow, "rust cache warm", --exclude-workflow, ci]
+    unit: jobs
+    direction: max
+    threshold: 6
+    labels: [release-tail, not-measured-on-pr]
+    description: >-
+      The counted jobs of one release's CD runs, publish included as the job running the
+      tail. It protects this repository's CD share of the account-wide 20-job concurrency
+      limit: `release`, `release-pr`, `build-linux`, `build-linux-arm64`, `build-macos` and `build-windows`.
+  # llmlint: ignore[budgets_track_product_owner_outcomes] The brief requires a 30-minute line per CI check and per CD job beside the 90-minute release cycle that contains them, job counts per PR push and per release, and GitHub reads per release and per pull request; the skill ships these constraints plus the requested shared-cache replay figure.
+  - id: oneanonymizer-release-read-requests
+    measure: reported
+    command: [bash, scripts/actions-budget-figures.sh, release-read-requests, --exclude-workflow, "rust cache warm", --exclude-workflow, ci]
+    unit: requests
+    direction: max
+    threshold: 6
+    labels: [release-tail, not-measured-on-pr]
+    description: >-
+      The REST requests the release's own reads cost — the releases listing, the
+      comparison, the closed-pull-request page, the runs at the release commit and the
+      jobs of its CD runs — summed from onevcs's answers. It protects the tail's GitHub
+      reads from growing with this repository's CD shape, whatever number of pull requests
+      a release carries.
+  # llmlint: ignore[budgets_track_product_owner_outcomes] The brief requires a 30-minute line per CI check and per CD job beside the 90-minute release cycle that contains them, job counts per PR push and per release, and GitHub reads per release and per pull request; the skill ships these constraints plus the requested shared-cache replay figure.
+  - id: oneanonymizer-pr-read-requests
+    measure: reported
+    command: [bash, scripts/actions-budget-figures.sh, pr-read-requests]
+    unit: requests
+    direction: max
+    threshold: 2
+    labels: [release-tail, not-measured-on-pr]
+    description: >-
+      The most REST requests any one pull request of the release needed — its runs at head
+      and the jobs of each CI run there — from onevcs's answers. It protects the reads
+      each pull request costs from growing with the workflows a pull request starts.
+  # llmlint: ignore[budgets_track_product_owner_outcomes] The brief requires a 30-minute line per CI check and per CD job beside the 90-minute release cycle that contains them, job counts per PR push and per release, and GitHub reads per release and per pull request; the skill ships these constraints plus the requested shared-cache replay figure.
+  - id: oneanonymizer-gate-time
+    measure: reported
+    command: [node, scripts/gate-time-budget.mjs]
+    unit: seconds
+    direction: max
+    threshold: 1800
+    labels: [host-variable, not-measured-on-pr]
+    description: >-
+      The wall clock of one `just gate` run on a development machine, from the start and
+      end the recipe records on that run. It holds the local gate to the line each CI job
+      is held to, as a warning, since a development machine's timing varies too much to
+      refuse on.
+
+  - id: oneanonymizer-nx-cache-use
+    measure: reported
+    command: [bash, scripts/actions-budget-figures.sh, cache-use]
+    unit: percent
+    direction: min
+    threshold: 100
+    labels: [release-tail, not-measured-on-pr]
+    description: >-
+      Remote replay of previously attempted reusable task results, by exact task, OS
+      and hash, on the release pull request and same-PR retries or later pushes.
+      Detects reusable results that become unavailable before a later run needs them.
+
+  # The threshold is onetaskgraph's measured figure, until this repository's warm runs have
+  # saved: replace it then by one whole warm run's saves plus each family's largest growth.
+  - id: oneanonymizer-cache-headroom
+    measure: reported
+    command: [bash, scripts/actions-budget-figures.sh, cache-headroom, --family, v0-rust-test-linux-, --family, v0-rust-test-windows-, --family, v0-rust-test-macos-]
+    unit: gigabytes
+    direction: min
+    threshold: 3.05
+    labels: [release-tail]
+    description: >-
+      The room left under GitHub's Actions cache line, counting each named
+      family's newest copy and every other entry in full. GitHub removes the least recently
+      read entries once a save finds the listing over the line, so it protects the proven
+      test results a release reuses from being removed by this repository's own builds.

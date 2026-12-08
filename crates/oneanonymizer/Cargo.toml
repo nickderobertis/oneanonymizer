@@ -1,0 +1,23 @@
+[package]
+name = "oneanonymizer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Detect identifying values through declared, isolated plugin workflows"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde-saphyr.workspace = true
+schemars.workspace = true
+regex.workspace = true
+toml.workspace = true
+privateterms = "=0.2.0"
+ignore = "0.4"
+globset = "0.4"
+semver = { version = "1", features = ["serde"] }
+unicode-normalization = "0.1"
+jiff = { version = "1", default-features = false, features = ["std"] }

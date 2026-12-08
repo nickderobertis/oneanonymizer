@@ -1,0 +1,35 @@
+{
+  "name": "workspace",
+  "implicitDependencies": [
+    "sdk",
+    "cli",
+    "core-e2e",
+    "tooling",
+    "packaging-e2e",
+    "tooling-e2e"
+  ],
+  "targets": {
+    "coverage": {
+      "$comment": "llmlint: ignore-block[coverage_combined_across_crates] Packaging and tooling tests own no product implementation; product coverage is the SDK, CLI and core union. Both suites remain in the ordinary test gate.",
+      "$comment-coverage-edge": "llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The product-wide coverage union must run every product unit to enforce the global floor; the composed create-repo layout fixes that union (c58).",
+      "dependsOn": [
+        {
+          "projects": [
+            "sdk",
+            "cli",
+            "core-e2e"
+          ],
+          "target": "test"
+        }
+      ],
+      "command": "bash scripts/check-coverage.sh scripts/coverage-merge.mjs --fail-under-lines 96 --dir target/coverage-units --unit sdk cli core-e2e",
+      "$comment-end": "llmlint: ignore-end[coverage_combined_across_crates]"
+    },
+    "budgets": {
+      "command": "bunx onebudgetspec check budgets.yaml --exclude-label release-tail --exclude-label host-variable"
+    }
+  },
+  "tags": [
+    "domain:workspace"
+  ]
+}
