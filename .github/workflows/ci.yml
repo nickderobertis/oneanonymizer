@@ -209,6 +209,13 @@ jobs:
       - name: Bootstrap
         shell: bash
         run: just bootstrap
+      - name: Install llmlint for the recipe argument tests
+        shell: bash
+        env:
+          LLMLINT_CLI_VERSION: ${{ steps.pins.outputs.llmlint-cli }}
+        run: |
+          just setup-llmlint
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Test the affected projects
         shell: bash
         run: just ci-test
@@ -388,6 +395,13 @@ jobs:
       - name: Bootstrap
         shell: bash
         run: just bootstrap
+      - name: Install llmlint for the recipe argument tests
+        shell: bash
+        env:
+          LLMLINT_CLI_VERSION: ${{ steps.pins.outputs.llmlint-cli }}
+        run: |
+          just setup-llmlint
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Test the affected projects
         shell: bash
         run: just ci-test

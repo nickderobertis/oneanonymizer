@@ -216,6 +216,7 @@ fn packaging_selection_tracks_release_helper_without_unrelated_tooling() {
                 "show",
                 "projects",
                 "--affected",
+                "--json",
                 &format!("--files={file}"),
             ])
             .env("NX_DAEMON", "false")
@@ -422,6 +423,7 @@ fn recipes_preserve_arguments_without_evaluating_shell_syntax() {
     assert!(!marker.exists());
 }
 
+#[cfg(unix)]
 fn run_scripts(value: &Value, found: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
