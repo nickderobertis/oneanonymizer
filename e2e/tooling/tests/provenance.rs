@@ -106,7 +106,8 @@ fn artifact_helper_rejects_unknown_jobs_and_phases_before_running_build_tools() 
         vec!["publish", "verify"],
     ] {
         let out = std::process::Command::new("bash")
-            .arg(root.join("scripts/release.sh"))
+            .arg("scripts/release.sh")
+            .current_dir(&root)
             .args(args)
             .output()
             .unwrap();
@@ -117,11 +118,15 @@ fn artifact_helper_rejects_unknown_jobs_and_phases_before_running_build_tools() 
 
 #[test]
 fn artifact_install_failure_replays_the_real_tool_diagnostic() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let temp = tempfile::tempdir().unwrap();
     let out = std::process::Command::new("bash")
-        .arg(root.join("scripts/release.sh"))
-        .args(["build-ci", "verify"])
+        .args([
+            "-c",
+            include_str!("../../../scripts/release.sh"),
+            "release.sh",
+            "build-ci",
+            "verify",
+        ])
         .current_dir(temp.path())
         .output()
         .unwrap();
@@ -129,4 +134,34 @@ fn artifact_install_failure_replays_the_real_tool_diagnostic() {
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(error.contains("dist/smoke"), "{error}");
     assert!(error.contains("Next: repair"), "{error}");
+}
+
+#[test]
+fn unit_test_targets_name_the_cargo_test_subcommand_on_every_platform() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (project, unit) in [("oneanonymizer", "sdk"), ("oneanonymizer-cli", "cli")] {
+        let config: Value = serde_json::from_slice(
+            &std::fs::read(root.join(format!("crates/{project}/project.json"))).unwrap(),
+        )
+        .unwrap();
+        let command = config["targets"]["test"]["command"].as_str().unwrap();
+        for platform in ["Darwin", "MINGW64_NT"] {
+            let out = std::process::Command::new("bash")
+                .args([
+                    "-c",
+                    &format!(
+                        "uname() {{ printf '%s\\n' {platform}; }}; export -f uname; {command} --help"
+                    ),
+                ])
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{unit} on {platform}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(String::from_utf8_lossy(&out.stdout).contains("Usage: cargo test"));
+        }
+    }
 }

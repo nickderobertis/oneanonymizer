@@ -17,7 +17,7 @@
       "command": "cargo check -p oneanonymizer-cli --all-targets --locked"
     },
     "test": {
-      "command": "bash scripts/coverage-unit.sh cli -- -p oneanonymizer-cli",
+      "command": "bash scripts/coverage-unit.sh cli -- test -p oneanonymizer-cli",
       "outputs": [
         "{workspaceRoot}/target/coverage-units/cli.lcov"
       ],

@@ -1,0 +1,12 @@
+# Preserve pinned asset bytes and executable scripts in Windows checkouts.
+*.sh text eol=lf
+e2e/tooling/fixtures/create-repo/binary_e2e_is_its_own_crate.txt text eol=lf
+e2e/tooling/fixtures/create-repo/coverage_combined_across_crates.txt text eol=lf
+e2e/tooling/fixtures/create-repo/gate-time.sh.template text eol=lf
+e2e/tooling/fixtures/create-repo/versioning_decoupled_from_building.txt text eol=lf
+scripts/actions-cache-prune.mjs text eol=lf
+scripts/coverage-merge.mjs text eol=lf
+scripts/gate-time-budget.mjs text eol=lf
+scripts/nx-remote-cache.mjs text eol=lf
+scripts/nx-version-free-inputs.mjs text eol=lf
+llmlint.yml text eol=lf
