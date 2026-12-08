@@ -58,12 +58,25 @@ impl From<InstallationState> for bool {
     }
 }
 
+/// Where a plugin directory was found: named by `plugins.paths`, or shipped beside the executable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Configured,
+    Bundled,
+}
+
 pub(crate) fn discover(
     root: &Path,
     settings: &Settings,
 ) -> Result<BTreeMap<PluginName, DiscoveredPlugin>> {
     let mut plugins = BTreeMap::new();
-    for parent in settings.paths(crate::config::SettingKey::PluginsPaths, root) {
+    let configured = settings.paths(crate::config::SettingKey::PluginsPaths, root);
+    let bundled = bundled_directory();
+    for (parent, origin) in configured
+        .into_iter()
+        .map(|parent| (parent, Origin::Configured))
+        .chain(bundled.into_iter().map(|parent| (parent, Origin::Bundled)))
+    {
         for entry in std::fs::read_dir(&parent)
             .with_context(|| format!("reading plugin directory {}", parent.display()))?
         {
@@ -74,6 +87,10 @@ pub(crate) fn discover(
             }
             let manifest: PluginManifest = toml::from_str(&std::fs::read_to_string(&file)?)?;
             let name: PluginName = manifest.name.parse()?;
+            // A configured directory's plugin replaces the bundled one of the same name.
+            if origin == Origin::Bundled && plugins.contains_key(&name) {
+                continue;
+            }
             semver::Version::parse(&manifest.version)?;
             let labels = manifest
                 .labels
@@ -132,6 +149,20 @@ pub(crate) fn discover(
         }
     }
     Ok(plugins)
+}
+
+/// The plugins an installed distribution ships beside its executable:
+/// `<prefix>/share/oneanonymizer/plugins`, where the executable is in `<prefix>/bin`
+/// (`Scripts` on Windows). Absent for a bare binary.
+fn bundled_directory() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let directory = executable
+        .parent()?
+        .parent()?
+        .join("share")
+        .join("oneanonymizer")
+        .join("plugins");
+    directory.is_dir().then_some(directory)
 }
 
 pub(crate) fn environment(root: &Path, settings: &Settings, manifest: &PluginManifest) -> PathBuf {

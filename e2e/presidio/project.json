@@ -1,0 +1,57 @@
+{
+  "name": "presidio-e2e",
+  "tags": [
+    "domain:presidio-e2e"
+  ],
+  "implicitDependencies": [
+    "cli",
+    "plugin-presidio",
+    "testdata"
+  ],
+  "targets": {
+    "e2e": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test"
+      ]
+    },
+    "format": {
+      "command": "cargo fmt -p oneanonymizer-presidio-e2e --check"
+    },
+    "lint": {
+      "command": "cargo clippy -p oneanonymizer-presidio-e2e --all-targets -- -D warnings"
+    },
+    "typecheck": {
+      "command": "cargo check -p oneanonymizer-presidio-e2e --all-targets --locked"
+    },
+    "test-compile": {
+      "command": "cargo test -p oneanonymizer-presidio-e2e --no-run --locked"
+    },
+    "test": {
+      "$comment": "llmlint: ignore-block[coverage_combined_across_crates] This suite owns no product implementation; product coverage is the SDK, CLI and core union. It remains in the ordinary test gate.",
+      "command": "cargo test -p oneanonymizer-presidio-e2e --locked",
+      "dependsOn": [
+        {
+          "projects": [
+            "cli"
+          ],
+          "target": "build"
+        }
+      ],
+      "cache": true,
+      "inputs": [
+        "default",
+        "^production",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.github/ci-tool-versions",
+        "{workspaceRoot}/rust-toolchain.toml"
+      ],
+      "outputs": [],
+      "$comment-end": "llmlint: ignore-end[coverage_combined_across_crates]"
+    },
+    "build": {
+      "command": "cargo test -p oneanonymizer-presidio-e2e --no-run --locked"
+    }
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "name": "e2e-workflows",
+  "tags": [
+    "domain:e2e-workflows"
+  ],
+  "implicitDependencies": [
+    "cli",
+    "plugin-presidio",
+    "plugin-stanford",
+    "workflows",
+    "testdata"
+  ],
+  "targets": {
+    "e2e": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test"
+      ]
+    },
+    "format": {
+      "command": "cargo fmt -p oneanonymizer-workflows-e2e --check"
+    },
+    "lint": {
+      "command": "cargo clippy -p oneanonymizer-workflows-e2e --all-targets -- -D warnings"
+    },
+    "typecheck": {
+      "command": "cargo check -p oneanonymizer-workflows-e2e --all-targets --locked"
+    },
+    "test-compile": {
+      "command": "cargo test -p oneanonymizer-workflows-e2e --no-run --locked"
+    },
+    "test": {
+      "$comment": "llmlint: ignore-block[coverage_combined_across_crates] This suite owns no product implementation; product coverage is the SDK, CLI and core union. It remains in the ordinary test gate.",
+      "command": "cargo test -p oneanonymizer-workflows-e2e --locked",
+      "dependsOn": [
+        {
+          "projects": [
+            "cli"
+          ],
+          "target": "build"
+        }
+      ],
+      "cache": true,
+      "inputs": [
+        {
+          "runtime": "node e2e/workflows/budgets/measurement-run.mjs"
+        },
+        "default",
+        "^production",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.github/ci-tool-versions",
+        "{workspaceRoot}/rust-toolchain.toml"
+      ],
+      "outputs": [
+        "{workspaceRoot}/dist/telemetry/clinical-scan.json"
+      ],
+      "$comment-end": "llmlint: ignore-end[coverage_combined_across_crates]",
+      "$comment-cache": "Cached on the run's identity alone: one check's Nx invocations share a single scan, and its wall clock is never replayed from another moment. The identity is tested in e2e/tooling; Nx's own reuse across invocations costs two more scans of about two minutes to test, and was shown once by a second invocation under the same identity reading the first one's cached recording."
+    },
+    "build": {
+      "command": "cargo test -p oneanonymizer-workflows-e2e --no-run --locked"
+    },
+    "budgets-host": {
+      "command": "node budgets/check-host.mjs",
+      "options": {
+        "cwd": "{projectRoot}"
+      },
+      "dependsOn": [
+        "test"
+      ]
+    }
+  }
+}

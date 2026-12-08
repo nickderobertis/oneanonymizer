@@ -906,6 +906,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "oneanonymizer-presidio-e2e"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "oneanonymizer-stanford-e2e"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "oneanonymizer-tooling-e2e"
 version = "0.1.0"
 dependencies = [
@@ -914,6 +930,22 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "oneanonymizer-wheel-e2e"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "oneanonymizer-workflows-e2e"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

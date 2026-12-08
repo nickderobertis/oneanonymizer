@@ -1,0 +1,12 @@
+# The recommended clinical workflow: Presidio's patterns first, then the Stanford
+# de-identifier reading the text with Presidio's findings masked, beside the repository's
+# private terms. known-values needs no step: it runs on every scan given real values.
+schema_version: 1
+steps:
+  presidio:
+    uses: presidio@1
+  stanford:
+    uses: stanford@1
+    needs: [presidio]
+  private-terms:
+    uses: privateterms

@@ -216,6 +216,15 @@ jobs:
         run: |
           just setup-llmlint
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # The plugin suites install about 1.7 GB of packages and model weights. Linux alone
+      # keeps them, so the other hosts' copies do not spend the Actions cache line.
+      - name: Restore the detector plugins' packages and model weights
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/uv
+            ~/.cache/huggingface
+          key: plugin-environments-${{ runner.os }}-${{ hashFiles('plugins/*/oneanonymizer-plugin.toml', 'plugins/*/fetch_model.py') }}
       - name: Test the affected projects
         shell: bash
         run: just ci-test

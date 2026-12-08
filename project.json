@@ -6,7 +6,15 @@
     "core-e2e",
     "tooling",
     "packaging-e2e",
-    "tooling-e2e"
+    "tooling-e2e",
+    "plugin-presidio",
+    "plugin-stanford",
+    "workflows",
+    "testdata",
+    "presidio-e2e",
+    "stanford-e2e",
+    "e2e-workflows",
+    "wheel-e2e"
   ],
   "targets": {
     "coverage": {

@@ -32,6 +32,8 @@ fn release_wheel_installs_and_both_crates_package_from_a_copied_source_tree() {
         "LICENSE",
         "crates",
         "e2e",
+        "plugins",
+        "workflows",
     ] {
         copy(&source.join(path), &root.join(path));
     }

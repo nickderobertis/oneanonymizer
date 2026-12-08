@@ -17,7 +17,7 @@ Use just recipes and the Nx graph. Tests exercise the SDK and built CLI with iso
 
 ## Commits, releases, and merging
 
-Conventional commits; release-plz release PRs; broader checks at release-prep. Squash-only PR merges with auto-merge, branch deletion and required lint/test/budgets checks; administrators can override. PyPI publication stays dormant until its trusted publisher is registered.
+Conventional commits; release-plz release PRs; broader checks at release-prep. Squash-only PR merges with auto-merge, branch deletion and required lint/test/budgets checks; administrators can override. PyPI publication uses the `PYPI_TOKEN` repository secret.
 
 ## Budget reports
 

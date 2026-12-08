@@ -13,6 +13,14 @@ fn nx_projects_enforce_the_declared_dependency_boundaries() {
         "e2e/packaging/project.json",
         "e2e/tooling/project.json",
         ".github/reporting/project.json",
+        "plugins/presidio/project.json",
+        "plugins/stanford/project.json",
+        "workflows/project.json",
+        "testdata/project.json",
+        "e2e/presidio/project.json",
+        "e2e/stanford/project.json",
+        "e2e/workflows/project.json",
+        "e2e/wheel/project.json",
     ];
     let projects: Vec<Value> = files
         .iter()
@@ -36,6 +44,39 @@ fn nx_projects_enforce_the_declared_dependency_boundaries() {
             vec!["domain:cli", "domain:sdk", "domain:tooling"],
         ),
         ("domain:reporting", vec![]),
+        ("domain:plugin-presidio", vec![]),
+        ("domain:plugin-stanford", vec![]),
+        ("domain:workflows", vec![]),
+        ("domain:testdata", vec![]),
+        // A plugin's suite reaches its own plugin and never the other one.
+        (
+            "domain:presidio-e2e",
+            vec!["domain:cli", "domain:plugin-presidio", "domain:testdata"],
+        ),
+        (
+            "domain:stanford-e2e",
+            vec!["domain:cli", "domain:plugin-stanford", "domain:testdata"],
+        ),
+        (
+            "domain:e2e-workflows",
+            vec![
+                "domain:cli",
+                "domain:plugin-presidio",
+                "domain:plugin-stanford",
+                "domain:workflows",
+                "domain:testdata",
+            ],
+        ),
+        (
+            "domain:wheel-e2e",
+            vec![
+                "domain:cli",
+                "domain:plugin-presidio",
+                "domain:plugin-stanford",
+                "domain:workflows",
+                "domain:testdata",
+            ],
+        ),
         (
             "domain:workspace",
             vec![
@@ -45,6 +86,14 @@ fn nx_projects_enforce_the_declared_dependency_boundaries() {
                 "domain:tooling",
                 "domain:packaging-e2e",
                 "domain:tooling-e2e",
+                "domain:plugin-presidio",
+                "domain:plugin-stanford",
+                "domain:workflows",
+                "domain:testdata",
+                "domain:presidio-e2e",
+                "domain:stanford-e2e",
+                "domain:e2e-workflows",
+                "domain:wheel-e2e",
             ],
         ),
     ]);

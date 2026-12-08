@@ -4,6 +4,8 @@ Cargo.toml
 .cargo/**
 crates/oneanonymizer-cli/**
 crates/oneanonymizer/**
+plugins/**
+workflows/**
 rust-toolchain.toml
 pyproject.toml
 README.md

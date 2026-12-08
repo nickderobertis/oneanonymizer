@@ -1,0 +1,11 @@
+{
+  "name": "plugin-presidio",
+  "tags": [
+    "domain:plugin-presidio"
+  ],
+  "targets": {
+    "lint": {
+      "command": "python3 -c \"import ast, sys; [ast.parse(open(path, encoding='utf-8').read(), path) for path in sys.argv[1:]]\" plugins/presidio/adapter.py plugins/presidio/seed_tld.py"
+    }
+  }
+}

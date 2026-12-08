@@ -1,0 +1,11 @@
+{
+  "name": "plugin-stanford",
+  "tags": [
+    "domain:plugin-stanford"
+  ],
+  "targets": {
+    "lint": {
+      "command": "python3 -c \"import ast, sys; [ast.parse(open(path, encoding='utf-8').read(), path) for path in sys.argv[1:]]\" plugins/stanford/adapter.py plugins/stanford/fetch_model.py"
+    }
+  }
+}

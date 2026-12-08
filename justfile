@@ -1,6 +1,7 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 export CARGO_TERM_QUIET := "true"
 export RUSTFLAGS := "-D warnings"
+export ONEANONYMIZER_CHECK_RUN := env_var_or_default("ONEANONYMIZER_CHECK_RUN", uuid())
 _base_input := env_var_or_default("NX_BASE", "origin/main")
 base := if _base_input =~ '^[A-Za-z0-9._/-]+$' { _base_input } else { error("NX_BASE must be a plain git reference. Next: set NX_BASE=origin/main and rerun the recipe") }
 default:

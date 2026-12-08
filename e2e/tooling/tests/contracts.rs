@@ -40,13 +40,30 @@ fn required_checks_match_the_ci_jobs() {
 }
 
 #[test]
-fn publishing_is_dormant_and_release_jobs_match_the_real_helper() {
+fn publishing_uses_the_pypi_token_and_release_jobs_match_the_real_helper() {
     let root = root();
     let release = yaml(&root.join(".github/workflows/release.yml"));
     let jobs = release["jobs"].as_object().unwrap();
     let publish = &jobs["publish-pypi"];
-    assert_eq!(publish["if"], "vars.PYPI_TRUSTED_PUBLISHER_READY == 'true'");
+    assert!(publish.get("if").is_none());
     assert_eq!(publish["environment"], "pypi");
+    assert_eq!(
+        publish["permissions"],
+        serde_json::json!({"contents": "read"})
+    );
+    let uploads: Vec<_> = publish["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|step| {
+            step["uses"]
+                .as_str()
+                .is_some_and(|action| action.starts_with("pypa/gh-action-pypi-publish@"))
+        })
+        .collect();
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0]["with"]["password"], "${{ secrets.PYPI_TOKEN }}");
+    assert_eq!(uploads[0]["with"]["skip-existing"], true);
     let builds: BTreeSet<_> = jobs
         .keys()
         .filter(|name| name.starts_with("build-"))
@@ -75,7 +92,7 @@ fn publishing_is_dormant_and_release_jobs_match_the_real_helper() {
             }
         }
     }
-    assert_eq!(oidc, [("release.yml".into(), "publish-pypi".into())]);
+    assert_eq!(oidc, Vec::<(String, String)>::new());
     let release_pr = yaml(&root.join(".github/workflows/release-plz.yml"));
     let steps = release_pr["jobs"]["release-pr"]["steps"]
         .as_array()
@@ -105,7 +122,7 @@ fn publishing_is_dormant_and_release_jobs_match_the_real_helper() {
     let declared: BTreeSet<_> = dispatch
         .split('|')
         .map(str::trim)
-        .filter(|name| *name != "build-ci" && *name != "publish")
+        .filter(|name| !["build-ci", "wheel-data", "publish"].contains(name))
         .collect();
     assert_eq!(declared, builds);
     for job in builds {
@@ -314,11 +331,12 @@ fn msrv_and_release_declarations_match_their_sources() {
             );
             assert_eq!(cli_manifest["package"]["name"].as_str(), Some(name));
             let publish = &workflow["jobs"]["publish-pypi"];
-            assert_eq!(publish["if"], "vars.PYPI_TRUSTED_PUBLISHER_READY == 'true'");
+            assert!(publisher.contains("PYPI_TOKEN"));
             assert!(publish["steps"].as_array().unwrap().iter().any(|step| {
                 step["uses"]
                     .as_str()
                     .is_some_and(|action| action.starts_with("pypa/gh-action-pypi-publish@"))
+                    && step["with"]["password"] == "${{ secrets.PYPI_TOKEN }}"
             }));
         }
     }
@@ -424,6 +442,139 @@ fn recipes_preserve_arguments_without_evaluating_shell_syntax() {
 }
 
 #[cfg(unix)]
+#[test]
+fn one_check_shares_its_run_identity_and_any_other_run_gets_its_own() {
+    let root = root();
+    let found = bash::command()
+        .unwrap()
+        .args(["-c", "command -v just"])
+        .output()
+        .unwrap();
+    assert!(found.status.success());
+    let just = String::from_utf8(found.stdout).unwrap();
+    let identity = |program: &str, arguments: &[&str], given: Option<&str>| {
+        let mut command = Command::new(program);
+        command
+            .current_dir(&root)
+            .args(arguments)
+            .env_remove("ONEANONYMIZER_CHECK_RUN");
+        if let Some(given) = given {
+            command.env("ONEANONYMIZER_CHECK_RUN", given);
+        }
+        let out = command.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let script = "e2e/workflows/budgets/measurement-run.mjs";
+
+    // A recipe exports one identity to every Nx invocation it makes, and a nested `just`
+    // (`ci-test` running `check`) keeps its parent's.
+    let exported = identity(
+        just.trim(),
+        &["--evaluate", "ONEANONYMIZER_CHECK_RUN"],
+        None,
+    );
+    assert!(!exported.is_empty());
+    assert_ne!(
+        exported,
+        identity(
+            just.trim(),
+            &["--evaluate", "ONEANONYMIZER_CHECK_RUN"],
+            None
+        )
+    );
+    assert_eq!(
+        identity(
+            just.trim(),
+            &["--evaluate", "ONEANONYMIZER_CHECK_RUN"],
+            Some("outer")
+        ),
+        "outer"
+    );
+
+    // The scan's cache key is that identity where a check gave one, and otherwise new on
+    // every invocation, so a bare `nx run` never replays an earlier measurement.
+    assert_eq!(identity("node", &[script], Some(&exported)), exported);
+    let alone = identity("node", &[script], None);
+    assert!(!alone.is_empty());
+    assert_ne!(alone, identity("node", &[script], None));
+
+    let project: Value =
+        serde_json::from_slice(&std::fs::read(root.join("e2e/workflows/project.json")).unwrap())
+            .unwrap();
+    let scan = &project["targets"]["test"];
+    assert_eq!(scan["cache"], true);
+    assert!(
+        scan["inputs"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!({ "runtime": format!("node {script}") }))
+    );
+    assert_eq!(project["targets"]["budgets-host"]["dependsOn"][0], "test");
+}
+
+#[test]
+fn every_coverage_unit_is_cached_per_platform() {
+    // Only Linux writes a unit's LCOV report, so a unit keyed alike on every platform lets
+    // Linux restore another platform's run, which holds no report for the coverage merge.
+    let root = root();
+    let read =
+        |path: &Path| -> Value { serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap() };
+    let merge = read(&root.join("project.json"));
+    let merge = merge["targets"]["coverage"]["command"].as_str().unwrap();
+    let merged: BTreeSet<&str> = merge
+        .split_once("--unit ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .collect();
+    assert!(!merged.is_empty());
+
+    let mut units = BTreeSet::new();
+    for group in ["crates", "e2e"] {
+        for entry in std::fs::read_dir(root.join(group)).unwrap() {
+            let path = entry.unwrap().path().join("project.json");
+            if !path.is_file() {
+                continue;
+            }
+            let project = read(&path);
+            let test = &project["targets"]["test"];
+            let Some(unit) = test["command"]
+                .as_str()
+                .and_then(|command| command.strip_prefix("bash scripts/coverage-unit.sh "))
+                .and_then(|arguments| arguments.split_once(" -- "))
+                .map(|(unit, _)| unit.to_owned())
+            else {
+                continue;
+            };
+            assert!(
+                test["inputs"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!({ "runtime": "node -p process.platform" })),
+                "{}: coverage unit {unit} is keyed without the platform",
+                path.display()
+            );
+            assert_eq!(
+                test["outputs"],
+                serde_json::json!([format!(
+                    "{{workspaceRoot}}/target/coverage-units/{unit}.lcov"
+                )])
+            );
+            units.insert(unit);
+        }
+    }
+    assert_eq!(
+        units.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+        merged
+    );
+}
+
+#[cfg(unix)]
 fn run_scripts(value: &Value, found: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
@@ -480,4 +631,64 @@ fn every_workflow_just_invocation_resolves_against_the_justfile() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+#[test]
+fn the_host_budget_check_saves_its_result_where_the_budget_report_reads_it() {
+    // The budget report's job holds no recording of the scan, so the reading it shows is
+    // the one the Linux test job saved and uploaded under the pattern the report downloads.
+    // The workflow suite runs the check and reads the file it saves; this holds its place.
+    let root = root();
+    let script =
+        std::fs::read_to_string(root.join("e2e/workflows/budgets/check-host.mjs")).unwrap();
+    let saved = script
+        .split_once("const saved = \"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    let relative = Path::new("e2e/workflows").join(saved);
+    let saved: PathBuf = relative
+        .components()
+        .fold(PathBuf::new(), |mut path, part| {
+            match part {
+                std::path::Component::ParentDir => {
+                    path.pop();
+                }
+                part => path.push(part),
+            }
+            path
+        });
+    assert_eq!(saved.extension().unwrap(), "json");
+
+    let ci = yaml(&root.join(".github/workflows/ci.yml"));
+    let steps = |job: &str| ci["jobs"][job]["steps"].as_array().unwrap().clone();
+    let pattern = steps("budgets")
+        .iter()
+        .find_map(|step| {
+            step["with"]["saved-results-artifacts"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap();
+    let upload = steps("test-linux")
+        .into_iter()
+        .find(|step| {
+            step["with"]["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with(pattern.trim_end_matches('*')))
+        })
+        .unwrap();
+    assert!(pattern.ends_with('*'));
+    assert_eq!(upload["if"], "always()");
+    assert_eq!(
+        saved.parent().unwrap(),
+        Path::new(
+            upload["with"]["path"]
+                .as_str()
+                .unwrap()
+                .trim_end_matches('/')
+        )
+    );
 }

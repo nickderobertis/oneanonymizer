@@ -2,7 +2,7 @@
 use crate::{
     Finding, Ignore, IgnoreFile, IgnoreMatcher, Input, ReplacementMap, Settings, Step, Workflow,
     domain::{DetectorReference, Label, RequestId, StepId},
-    matching::{Patterns, normalized, normalized_value_hits},
+    matching::{NormalizedText, Patterns, ValueMatcher, normalized},
     plugins::{self, Session},
 };
 use anyhow::{Context, Result, ensure};
@@ -298,6 +298,30 @@ fn private_matcher(root: &Path, settings: &Settings) -> Result<privateterms::Mat
     )?)
 }
 
+/// Every known value in every input, each value compiled and each input normalized once.
+fn known_value_hits(
+    inputs: &[Input],
+    values: &[String],
+    plugin: &crate::PluginName,
+) -> Result<Vec<Finding>> {
+    let mut findings = Vec::new();
+    if inputs.is_empty() {
+        return Ok(findings);
+    }
+    let label = Label::try_from("KNOWN_VALUE".to_owned())?;
+    let matchers = values
+        .iter()
+        .map(|value| ValueMatcher::new(value))
+        .collect::<Result<Vec<_>>>()?;
+    for input in inputs {
+        let text = NormalizedText::of(&input.text);
+        for matcher in &matchers {
+            findings.extend(matcher.hits(input, &text, &label, plugin)?);
+        }
+    }
+    Ok(findings)
+}
+
 fn run_step(
     root: &Path,
     settings: &Settings,
@@ -308,18 +332,7 @@ fn run_step(
     let name = &step.detector.name;
     let mut findings = Vec::new();
     match name.as_ref() {
-        "known-values" => {
-            for input in inputs {
-                for value in values {
-                    findings.extend(normalized_value_hits(
-                        input,
-                        value,
-                        &Label::try_from("KNOWN_VALUE".to_owned())?,
-                        name,
-                    )?);
-                }
-            }
-        }
+        "known-values" => findings.extend(known_value_hits(inputs, values, name)?),
         "patterns" => {
             let patterns = Patterns::parse(&step.settings)?;
             for input in inputs {
@@ -466,16 +479,7 @@ pub fn scan(
         Ok(())
     })?;
     let mut findings: Vec<_> = completed.into_values().flatten().collect();
-    for input in inputs {
-        for value in &values {
-            findings.extend(normalized_value_hits(
-                input,
-                value,
-                &Label::try_from("KNOWN_VALUE".to_owned())?,
-                &"known-values".parse()?,
-            )?);
-        }
-    }
+    findings.extend(known_value_hits(inputs, &values, &"known-values".parse()?)?);
     findings.sort_by(|a, b| {
         (&a.source, a.line, a.start, a.end, &a.plugin, &a.label)
             .cmp(&(&b.source, b.line, b.start, b.end, &b.plugin, &b.label))

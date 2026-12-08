@@ -1,0 +1,10 @@
+name = "stanford"
+version = "1.0.0"
+protocols = [1]
+labels = ["PATIENT", "HCW", "HOSPITAL", "VENDOR", "DATE", "ID", "PHONE"]
+command = ["python", "adapter.py"]
+[install]
+python = "3.12"
+requirements = ["torch==2.15.0", "transformers==5.26.0"]
+index_urls = ["https://download.pytorch.org/whl/cpu"]
+post_install = [["python", "fetch_model.py"]]

@@ -1,0 +1,19 @@
+{
+  "name": "testdata",
+  "tags": [
+    "domain:testdata"
+  ],
+  "targets": {
+    "lint": {
+      "command": "python3 -c \"import ast, sys; [ast.parse(open(path, encoding='utf-8').read(), path) for path in sys.argv[1:]]\" testdata/generate.py testdata/healthcare.py testdata/codegen.py testdata/generate_hc.py testdata/test_generate.py"
+    },
+    "test": {
+      "command": "python3 -I testdata/test_generate.py",
+      "cache": true,
+      "inputs": [
+        "default"
+      ],
+      "outputs": []
+    }
+  }
+}
