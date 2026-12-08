@@ -95,9 +95,10 @@ pub fn read_inputs(root: &Path, options: &InputOptions) -> Result<Vec<Input>> {
         let output = Command::new("git")
             .args([
                 "diff",
+                "--name-only",
+                "-z",
                 "--no-ext-diff",
                 "--no-textconv",
-                "--unified=0",
                 base.as_ref(),
                 "--",
             ])
@@ -108,24 +109,43 @@ pub fn read_inputs(root: &Path, options: &InputOptions) -> Result<Vec<Input>> {
             "git diff failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let diff = String::from_utf8(output.stdout)?;
+        let paths = String::from_utf8(output.stdout)?;
         let header = regex::Regex::new(r"^@@ .* \+(\d+)")?;
-        let mut source = String::new();
-        let mut line_number = 0;
-        for line in diff.lines() {
-            if let Some(path) = line.strip_prefix("+++ b/") {
-                source = path.into();
-            } else if let Some(c) = header.captures(line) {
-                line_number = c[1].parse()?;
-            } else if let Some(text) = line.strip_prefix('+') {
-                inputs.push(Input {
-                    source: Source::Path(source.clone().into()),
-                    text: text.into(),
-                    line: Some(line_number),
-                });
-                line_number += 1;
-            } else if line.starts_with(' ') {
-                line_number += 1;
+        for path in paths.split('\0').filter(|path| !path.is_empty()) {
+            let output = Command::new("git")
+                .args([
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--unified=0",
+                    base.as_ref(),
+                    "--",
+                    path,
+                ])
+                .current_dir(root)
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "git diff failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let diff = String::from_utf8(output.stdout)?;
+            let mut line_number = None;
+            for line in diff.lines() {
+                if let Some(capture) = header.captures(line) {
+                    line_number = Some(capture[1].parse::<usize>()?);
+                } else if let Some(number) = &mut line_number {
+                    if let Some(text) = line.strip_prefix('+') {
+                        inputs.push(Input {
+                            source: Source::Path(path.into()),
+                            text: text.into(),
+                            line: Some(*number),
+                        });
+                        *number += 1;
+                    } else if line.starts_with(' ') {
+                        *number += 1;
+                    }
+                }
             }
         }
     }

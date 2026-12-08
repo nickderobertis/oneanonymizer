@@ -2,7 +2,7 @@
 use crate::{
     Finding, Ignore, IgnoreFile, IgnoreMatcher, Input, ReplacementMap, Settings, Step, Workflow,
     domain::{DetectorReference, Label, RequestId, StepId},
-    matching::{Patterns, literal_hits, normalized},
+    matching::{Patterns, normalized, normalized_value_hits},
     plugins::{self, Session},
 };
 use anyhow::{Context, Result, ensure};
@@ -129,6 +129,10 @@ fn validate(root: &Path, settings: &Settings, wire: &Workflow) -> Result<Validat
                 ensure!(range.is_none(), "built-ins are not versioned plugins");
             }
             "known-values" | "privateterms" => {
+                ensure!(
+                    step.settings.is_empty(),
+                    "{name} does not accept with settings"
+                );
                 ensure!(range.is_none(), "built-ins are not versioned plugins");
             }
             _ => {
@@ -162,6 +166,25 @@ fn read_map(path: &Path) -> Result<ReplacementMap> {
     }
     Ok(map)
 }
+fn read_maps(root: &Path, paths: &[PathBuf]) -> Result<Vec<ReplacementMap>> {
+    let maps = paths
+        .iter()
+        .map(|path| read_map(&root.join(path)))
+        .collect::<Result<Vec<_>>>()?;
+    let reals: BTreeSet<_> = maps
+        .iter()
+        .flat_map(|map| map.keys())
+        .map(|real| normalized(real))
+        .collect();
+    ensure!(
+        maps.iter()
+            .flat_map(|map| map.values())
+            .all(|fake| !reals.contains(&normalized(fake))),
+        "replacement map fake equals a real value"
+    );
+    Ok(maps)
+}
+
 fn read_ignores(path: &Path) -> Result<IgnoreFile> {
     let file: IgnoreFile = if path.exists() {
         serde_saphyr::from_str(&std::fs::read_to_string(path)?)?
@@ -230,8 +253,8 @@ fn ignored(f: &Finding, ignores: &IgnoreFile) -> Result<bool> {
 pub fn ignores_sync(root: &Path, settings: &Settings, maps: &[PathBuf]) -> Result<IgnoreFile> {
     let mut fakes = BTreeSet::new();
     let mut reals = BTreeSet::new();
-    for path in maps {
-        for (real, fake) in read_map(&root.join(path))? {
+    for map in read_maps(root, maps)? {
+        for (real, fake) in map {
             reals.insert(normalized(&real));
             fakes.insert(fake);
         }
@@ -287,7 +310,7 @@ fn run_step(
         "known-values" => {
             for input in inputs {
                 for value in values {
-                    findings.extend(literal_hits(
+                    findings.extend(normalized_value_hits(
                         input,
                         value,
                         &Label::try_from("KNOWN_VALUE".to_owned())?,
@@ -363,8 +386,8 @@ pub fn scan(
                 .map(str::to_owned),
         );
     }
-    for path in &options.replacement_maps {
-        values.extend(read_map(&root.join(path))?.into_keys());
+    for map in read_maps(root, &options.replacement_maps)? {
+        values.extend(map.into_keys());
     }
     let mut completed: BTreeMap<StepId, Vec<Finding>> = BTreeMap::new();
     let mut ancestors: BTreeMap<StepId, BTreeSet<StepId>> = BTreeMap::new();
@@ -444,7 +467,7 @@ pub fn scan(
     let mut findings: Vec<_> = completed.into_values().flatten().collect();
     for input in inputs {
         for value in &values {
-            findings.extend(literal_hits(
+            findings.extend(normalized_value_hits(
                 input,
                 value,
                 &Label::try_from("KNOWN_VALUE".to_owned())?,

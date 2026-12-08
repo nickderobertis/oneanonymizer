@@ -6,6 +6,7 @@ import re
 import sys
 import time
 
+mode = None
 for line in sys.stdin:
     request = json.loads(line)
     if request["op"] == "hello":
@@ -13,8 +14,22 @@ for line in sys.stdin:
         import tomllib
         manifest = tomllib.loads(manifest)
         protocol = 99 if Path("bad-protocol").exists() else 1
-        print(json.dumps(dict(protocol=protocol, name=manifest["name"], version=manifest["version"], labels=manifest["labels"])), flush=True)
+        hello = dict(protocol=protocol, name=manifest["name"], version=manifest["version"], labels=manifest["labels"])
+        handshake_mode = Path("handshake-mode").read_text().strip() if Path("handshake-mode").exists() else None
+        if handshake_mode == "name":
+            hello["name"] = "different"
+        elif handshake_mode == "version":
+            hello["version"] = "9.0.0"
+        elif handshake_mode == "labels":
+            hello["labels"] = ["UNDECLARED"]
+        elif handshake_mode == "structure":
+            hello = {"protocol": 1}
+        print(json.dumps(hello), flush=True)
     elif request["op"] == "shutdown":
+        if mode == "shutdown-crash":
+            sys.exit(3)
+        if mode == "shutdown-timeout":
+            time.sleep(30)
         break
     else:
         settings = request["settings"]
@@ -34,7 +49,7 @@ for line in sys.stdin:
                 version = fixture_package.__version__
             except ImportError:
                 pass
-            Path(settings["record"]).write_text(json.dumps(dict(text=request["text"], settings=settings, pid=os.getpid(), prefix=prefix, package_version=version, sentinel=Path("sentinel").read_text() if Path("sentinel").exists() else None, proxies={key: os.environ.get(key) for key in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"]})))
+            Path(settings["record"]).write_text(json.dumps(dict(text=request["text"], settings=settings, pid=os.getpid(), prefix=prefix, package_version=version, python_environment={key: os.environ.get(key) for key in ["PYTHONHOME", "PYTHONPATH", "PYTHONNOUSERSITE"]}, user_site_enabled=__import__("site").ENABLE_USER_SITE, sentinel=Path("sentinel").read_text() if Path("sentinel").exists() else None, proxies={key: os.environ.get(key) for key in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"]})))
         if "rendezvous" in settings:
             directory = Path(settings["rendezvous"])
             directory.mkdir(exist_ok=True)
@@ -48,4 +63,23 @@ for line in sys.stdin:
         for marker in settings.get("markers", ["CANARY"]):
             for match in re.finditer(re.escape(marker), request["text"]):
                 findings.append(dict(start=match.start(), end=match.end(), label=settings.get("label", "MARKER"), score=settings.get("score", 0.9)))
-        print(json.dumps(dict(id=request["id"], findings=findings)), flush=True)
+        response = dict(id=request["id"], findings=findings)
+        if mode == "wrong-id":
+            response["id"] = "different"
+        elif mode == "invalid-structure":
+            response["findings"] = "not a list"
+        elif mode in ["empty-span", "reversed-span", "outside-span", "negative-score", "high-score", "undeclared-label"]:
+            finding = findings[0]
+            if mode == "empty-span":
+                finding["end"] = finding["start"]
+            elif mode == "reversed-span":
+                finding["start"], finding["end"] = finding["end"], finding["start"]
+            elif mode == "outside-span":
+                finding["end"] = len(request["text"]) + 1
+            elif mode == "negative-score":
+                finding["score"] = -0.1
+            elif mode == "high-score":
+                finding["score"] = 1.1
+            else:
+                finding["label"] = "UNDECLARED"
+        print(json.dumps(response), flush=True)

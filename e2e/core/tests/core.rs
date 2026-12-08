@@ -55,6 +55,9 @@ impl Harness {
         }
     }
     fn cli(&self, args: &[&str], text: &str) -> Output {
+        self.cli_with_env(args, text, &[])
+    }
+    fn cli_with_env(&self, args: &[&str], text: &str, env: &[(&str, &str)]) -> Output {
         let binary = binary();
         let mut cmd = Command::new(binary);
         cmd.current_dir(self.root()).args([
@@ -73,6 +76,7 @@ impl Harness {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        cmd.envs(env.iter().copied());
         let mut child = cmd.spawn().unwrap();
         child
             .stdin
@@ -164,6 +168,8 @@ fn invalid_graphs_start_no_plugin_and_runtime_failures_are_errors() {
     let mut h = Harness::new();
     let record = h.root().join("started");
     for steps in [
+        json!({"a":{"uses":"known-values","with":{"unsupported":true}}}),
+        json!({"a":{"uses":"privateterms","with":{"unsupported":true}}}),
         json!({"a":{"uses":"fixture","needs":["b"],"with":{"record":record}},"b":{"uses":"fixture","needs":["a"]}}),
         json!({"a":{"uses":"fixture","needs":["absent"],"with":{"record":record}}}),
         json!({"a":{"uses":"fixture","with":{"record":record}},"z":{"uses":"absent"}}),
@@ -700,15 +706,9 @@ fn raw_cli(root: &Path, args: &[&str], text: &str, env: &[(&str, &str)]) -> Outp
     child.wait_with_output().unwrap()
 }
 
-#[test]
-fn isolated_plugins_have_incompatible_packages_and_independent_sentinels() {
-    let h = Harness::new();
-    for (name, version) in [("fixture_one", "1.0.0"), ("fixture_two", "2.0.0")] {
-        let directory = h.root().join("plugins").join(name);
-        fs_copy(&h.root().join("plugins/fixture"), &directory);
-        std::fs::write(directory.join("sentinel"), name).unwrap();
-        let wheel = format!("fixture_package-{version}-py3-none-any.whl");
-        let output=Command::new("python3").arg("-c").arg(r#"
+fn write_fixture_wheel(directory: &Path, version: &str) -> String {
+    let wheel = format!("fixture_package-{version}-py3-none-any.whl");
+    let output=Command::new("python3").arg("-c").arg(r#"
 import sys, zipfile
 from pathlib import Path
 root, version, wheel = sys.argv[1:]
@@ -718,8 +718,19 @@ with zipfile.ZipFile(Path(root) / wheel, 'w') as archive:
     archive.writestr(dist + 'METADATA', 'Metadata-Version: 2.1\nName: fixture-package\nVersion: '+version+'\n')
     archive.writestr(dist + 'WHEEL', 'Wheel-Version: 1.0\nGenerator: fixture\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
     archive.writestr(dist + 'RECORD', '')
-"#).arg(&directory).arg(version).arg(&wheel).output().unwrap();
-        assert!(output.status.success());
+"#).arg(directory).arg(version).arg(&wheel).output().unwrap();
+    assert!(output.status.success());
+    wheel
+}
+
+#[test]
+fn isolated_plugins_have_incompatible_packages_and_independent_sentinels() {
+    let h = Harness::new();
+    for (name, version) in [("fixture_one", "1.0.0"), ("fixture_two", "2.0.0")] {
+        let directory = h.root().join("plugins").join(name);
+        fs_copy(&h.root().join("plugins/fixture"), &directory);
+        std::fs::write(directory.join("sentinel"), name).unwrap();
+        let wheel = write_fixture_wheel(&directory, version);
         std::fs::write(directory.join("oneanonymizer-plugin.toml"),format!("name = \"{name}\"\nversion = \"1.0.0\"\nprotocols = [1]\nlabels = [\"MARKER\", \"LOW\", \"DROP\"]\ncommand = [\"python\", \"adapter.py\"]\n[install]\npython = \"3.12\"\nrequirements = [\"./{wheel}\"]\nindex_urls = []\npost_install = [[\"python\", \"-c\", \"import fixture_package; assert fixture_package.__version__ == '{version}'\"]]\n")).unwrap();
     }
     assert_exit(
@@ -794,6 +805,30 @@ fn config_sdk_probe() {
     let flags: BTreeMap<String, Value> =
         serde_json::from_str(&std::env::var("ONEANONYMIZER_PROBE_FLAGS").unwrap()).unwrap();
     let settings = sdk::config_show(Path::new(&root), &flags).unwrap();
+    if let Ok(name) = std::env::var("ONEANONYMIZER_PROBE_INSTALL") {
+        sdk::plugins_install(Path::new(&root), &settings, &[name]).unwrap();
+    }
+    if std::env::var_os("ONEANONYMIZER_PROBE_SCAN").is_some() {
+        let result = sdk::scan(
+            Path::new(&root),
+            &settings,
+            &[sdk::Input {
+                source: "<stdin>".into(),
+                text: "CANARY".into(),
+                line: None,
+            }],
+            &sdk::ScanOptions {
+                workflow: Some("workflow.yaml".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        std::fs::write(
+            Path::new(&root).join("scan-probe.json"),
+            serde_json::to_vec(&result).unwrap(),
+        )
+        .unwrap();
+    }
     if std::env::var_os("ONEANONYMIZER_PROBE_PLUGINS").is_some() {
         std::fs::write(
             Path::new(&root).join("plugins-probe.json"),
@@ -942,8 +977,22 @@ fn every_setting_precedence_and_provenance() {
             let source = setting["source"].as_str().unwrap();
             match stage {
                 0 => assert_eq!(source, "default"),
-                1 => assert_eq!(source, user.join("config.yaml").to_str().unwrap()),
-                2 => assert_eq!(source, root.join("oneanonymizer.yaml").to_str().unwrap()),
+                1 => assert_eq!(
+                    source,
+                    user.join("config.yaml")
+                        .canonicalize()
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                ),
+                2 => assert_eq!(
+                    source,
+                    root.join("oneanonymizer.yaml")
+                        .canonicalize()
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                ),
                 3 => assert_eq!(
                     source,
                     format!("ONEANONYMIZER_{}", key.replace('.', "_").to_uppercase())
@@ -1647,6 +1696,31 @@ fn reviewed_files_reject_invalid_values_selectors_and_cross_map_collisions() {
         ),
         2,
     );
+    let options = sdk::ScanOptions {
+        replacement_maps: vec!["a.json".into(), "b.json".into()],
+        ..h.options()
+    };
+    let inputs = [sdk::Input {
+        source: "<stdin>".into(),
+        text: "CANARY".into(),
+        line: None,
+    }];
+    assert!(sdk::scan(h.root(), &h.settings(), &inputs, &options).is_err());
+    assert_exit(
+        &h.cli(
+            &[
+                "scan",
+                "--workflow",
+                "workflow.yaml",
+                "--replacement-map",
+                "a.json",
+                "--replacement-map",
+                "b.json",
+            ],
+            "CANARY",
+        ),
+        2,
+    );
     h.write("b.json", r#"{"RealB":"FakeB"}"#);
     assert!(
         sdk::ignores_sync(h.root(), &h.settings(), &["a.json".into(), "b.json".into()]).is_ok()
@@ -1662,6 +1736,512 @@ fn reviewed_files_reject_invalid_values_selectors_and_cross_map_collisions() {
                 "b.json",
             ],
             "",
+        ),
+        0,
+    );
+}
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]
+
+// llmlint: ignore-block[binary_e2e_is_its_own_crate] Protocol boundary failures must be driven through SDK and built CLI with the real fixture plugin, as required by the acceptance criteria.
+#[test]
+fn plugin_protocol_rejects_bad_identity_responses_and_shutdowns() {
+    let h = Harness::new();
+    let directory = h.root().join("plugins/fixture_handshake");
+    fs_copy(&h.root().join("plugins/fixture"), &directory);
+    let manifest = directory.join("oneanonymizer-plugin.toml");
+    std::fs::write(
+        &manifest,
+        std::fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("\"fixture\"", "\"fixture_handshake\""),
+    )
+    .unwrap();
+    for mode in ["name", "version", "labels", "structure"] {
+        std::fs::write(directory.join("handshake-mode"), mode).unwrap();
+        let env = h.root().join("data/plugins/fixture_handshake/1.0.0");
+        if env.exists() {
+            std::fs::remove_dir_all(env).unwrap();
+        }
+        sdk::plugins_install(h.root(), &h.settings(), &["fixture_handshake".into()]).unwrap();
+        h.workflow(json!({"a":{"uses":"fixture_handshake"}}));
+        let error = h.sdk("CANARY").unwrap_err().to_string();
+        assert!(
+            error.contains(if mode == "structure" {
+                "malformed plugin handshake"
+            } else {
+                "handshake does not match manifest"
+            }),
+            "{mode}: {error}"
+        );
+        assert_exit(
+            &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+            2,
+        );
+    }
+    for mode in [
+        "wrong-id",
+        "invalid-structure",
+        "empty-span",
+        "reversed-span",
+        "outside-span",
+        "negative-score",
+        "high-score",
+        "undeclared-label",
+        "shutdown-crash",
+        "shutdown-timeout",
+    ] {
+        h.workflow(json!({"a":{"uses":"fixture","with":{"mode":mode}}}));
+        let expected = match mode {
+            "wrong-id" => "response id mismatch",
+            "invalid-structure" => "malformed detect response",
+            "shutdown-crash" => "crashed on shutdown",
+            "shutdown-timeout" => "timed out during shutdown",
+            _ => "invalid plugin finding span, label or score",
+        };
+        let error = h.sdk("CANARY").unwrap_err().to_string();
+        assert!(error.contains(expected), "{mode}: {error}");
+        assert_exit(
+            &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+            2,
+        );
+    }
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
+    assert_exit(
+        &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+        1,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn plugin_install_rejects_bundle_symlinks_and_recovers() {
+    let h = Harness::new();
+    let directory = h.root().join("plugins/fixture_bundle");
+    fs_copy(&h.root().join("plugins/fixture"), &directory);
+    let manifest = directory.join("oneanonymizer-plugin.toml");
+    std::fs::write(
+        &manifest,
+        std::fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("\"fixture\"", "\"fixture_bundle\""),
+    )
+    .unwrap();
+    h.write("external", "synthetic");
+    std::os::unix::fs::symlink(h.root().join("external"), directory.join("linked")).unwrap();
+    assert!(
+        sdk::plugins_install(h.root(), &h.settings(), &["fixture_bundle".into()])
+            .unwrap_err()
+            .to_string()
+            .contains("symlinks are not allowed")
+    );
+    assert_exit(&h.cli(&["plugins", "install", "fixture_bundle"], ""), 2);
+    std::fs::remove_file(directory.join("linked")).unwrap();
+    assert_exit(&h.cli(&["plugins", "install", "fixture_bundle"], ""), 0);
+    h.workflow(json!({"a":{"uses":"fixture_bundle"}}));
+    assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
+    assert_exit(
+        &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+        1,
+    );
+}
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]
+
+// llmlint: ignore-block[binary_e2e_is_its_own_crate] Normalization, known values and diff sources are public SDK/CLI journeys required in the shared core fixture suite.
+#[test]
+fn normalized_values_and_dates_preserve_original_coordinates() {
+    let h = Harness::new();
+    let mut cases = vec![
+        ("CAFÉ", "Cafe\u{301}"),
+        ("ffi", "ﬃ"),
+        ("foo", "ＦＯＯ"),
+        ("CANARY NAME", "CANARY \t  NAME"),
+        ("가", "\u{1100}\u{1161}"),
+        ("q\u{301}\u{323}", "q\u{323}\u{301}"),
+        ("q\u{323}\u{301}", "q\u{301}\u{323}"),
+    ];
+    for source in [
+        "1980-02-11",
+        "02/11/1980",
+        "02-11-1980",
+        "February 11, 1980",
+        "Feb 11, 1980",
+        "11 February 1980",
+        "February 11 1980",
+    ] {
+        cases.push((source, "Feb. 11th, 1980"));
+        cases.push((source, "11 February 1980"));
+    }
+    for (value, rendered) in cases {
+        h.workflow(
+            json!({"a":{"uses":"patterns","with":{"values":[{"value":value,"label":"VALUE"}]}}}),
+        );
+        let text = format!("x {rendered} y");
+        let findings = h.sdk(&text).unwrap().findings;
+        assert!(
+            findings.iter().any(|f| f.start == 2
+                && f.end == 2 + rendered.chars().count()
+                && f.value == rendered),
+            "{value:?}: {findings:?}"
+        );
+        let out = h.cli(
+            &["scan", "--workflow", "workflow.yaml", "--format", "json"],
+            &text,
+        );
+        assert_exit(&out, 1);
+        let findings: Vec<Value> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(findings.iter().any(|f| f["start"] == 2
+            && f["end"] == 2 + rendered.chars().count()
+            && f["value"] == rendered));
+    }
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    h.write(
+        "multiline.json",
+        &json!({"12 Canary Road\nTestville, XY 00000":"Synthetic Street"}).to_string(),
+    );
+    let mut options = h.options();
+    options.replacement_maps.push("multiline.json".into());
+    let inputs = [sdk::Input {
+        source: "<stdin>".into(),
+        text: "12 Canary Road".into(),
+        line: None,
+    }];
+    let result = sdk::scan(h.root(), &h.settings(), &inputs, &options).unwrap();
+    assert_eq!(result.exit_code(), 1);
+    assert!(
+        result
+            .findings
+            .iter()
+            .any(|f| f.plugin == "known-values" && f.value == "12 Canary Road")
+    );
+    let out = h.cli(
+        &[
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "--replacement-map",
+            "multiline.json",
+        ],
+        "12 Canary Road",
+    );
+    assert_exit(&out, 1);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("known-values"));
+}
+
+#[test]
+fn git_diff_preserves_unicode_paths_and_header_like_added_text() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    let path = "canary é.txt";
+    h.write(path, "safe\n");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(h.root())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "--quiet"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    git(&["add", "--", path]);
+    git(&["commit", "--quiet", "-m", "fixture"]);
+    h.write(path, "safe\n++ b/CANARY\nCANARY\n");
+    let inputs = sdk::read_inputs(
+        h.root(),
+        &sdk::InputOptions {
+            git_diff: Some("HEAD".parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(inputs.len(), 2);
+    assert!(inputs.iter().all(|input| input.source == path));
+    assert_eq!(inputs[0].text, "++ b/CANARY");
+    assert_eq!(inputs[0].line, Some(2));
+    assert_eq!(inputs[1].line, Some(3));
+    let result = sdk::scan(h.root(), &h.settings(), &inputs, &h.options()).unwrap();
+    assert_eq!(result.findings.len(), 2);
+    assert!(result.findings.iter().all(|f| f.source == path));
+    let out = h.cli(
+        &[
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "--git-diff",
+            "HEAD",
+            "--format",
+            "json",
+        ],
+        "",
+    );
+    assert_exit(&out, 1);
+    let findings: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|row: &Value| row.get("source").is_some())
+        .collect();
+    assert_eq!(findings.len(), 2);
+    assert!(findings.iter().all(|f| f["source"] == path));
+    #[cfg(unix)]
+    {
+        let special = "canary\t\"é.txt";
+        h.write(special, "CANARY\n");
+        git(&["add", "--", special]);
+        let inputs = sdk::read_inputs(
+            h.root(),
+            &sdk::InputOptions {
+                git_diff: Some("HEAD".parse().unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(inputs.iter().any(|input| input.source == special
+            && input.line == Some(1)
+            && input.text == "CANARY"));
+        let out = h.cli(
+            &[
+                "scan",
+                "--workflow",
+                "workflow.yaml",
+                "--git-diff",
+                "HEAD",
+                "--format",
+                "json",
+            ],
+            "",
+        );
+        assert_exit(&out, 1);
+        assert!(
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .any(|finding| finding["source"] == special)
+        );
+    }
+    let out = h.cli(&["scan", "--workflow", "workflow.yaml"], "\nsafe\né CANARY");
+    assert_exit(&out, 1);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("<stdin>:3:3 MARKER fixture"));
+}
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]
+
+// llmlint: ignore-block[binary_e2e_is_its_own_crate] Installation and Python-environment isolation are shared SDK/CLI fixture journeys required by the acceptance criteria.
+#[test]
+fn discovery_and_environment_corruption_report_errors_and_recover() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    let duplicate = h.root().join("plugins/duplicate");
+    fs_copy(&h.root().join("plugins/fixture"), &duplicate);
+    assert!(
+        h.sdk("CANARY")
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate plugin")
+    );
+    let out = h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY");
+    assert_exit(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("duplicate plugin"));
+    std::fs::remove_dir_all(duplicate).unwrap();
+    let python = h
+        .root()
+        .join("data/plugins/fixture/1.0.0")
+        .join(if cfg!(windows) { "Scripts" } else { "bin" })
+        .join(if cfg!(windows) {
+            "python.exe"
+        } else {
+            "python"
+        });
+    let backup = python.with_file_name("saved-python");
+    std::fs::rename(&python, &backup).unwrap();
+    assert!(
+        h.sdk("CANARY")
+            .unwrap_err()
+            .to_string()
+            .contains("missing from environment")
+    );
+    let out = h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY");
+    assert_exit(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("missing from environment"));
+    std::fs::rename(backup, python).unwrap();
+    assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
+    assert_exit(
+        &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+        1,
+    );
+}
+
+#[test]
+fn runtime_plugins_ignore_host_python_configuration() {
+    let h = Harness::new();
+    std::fs::create_dir(h.root().join("hostile")).unwrap();
+    h.write(
+        "hostile/tomllib.py",
+        "raise RuntimeError('host Python import leaked')\n",
+    );
+    let hostile = h.root().join("hostile");
+    let hostile = hostile.to_str().unwrap();
+    let environment = [
+        ("PYTHONPATH", hostile),
+        ("PYTHONHOME", hostile),
+        ("PYTHONUSERBASE", hostile),
+    ];
+    let record = h.root().join("sdk-environment.json");
+    h.workflow(json!({"a":{"uses":"fixture","with":{"record":record}}}));
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "config_sdk_probe"])
+        .env("ONEANONYMIZER_CONFIG_PROBE", h.root())
+        .env(
+            "ONEANONYMIZER_PROBE_FLAGS",
+            serde_json::to_string(&h.flags).unwrap(),
+        )
+        .env("ONEANONYMIZER_PROBE_SCAN", "1")
+        .envs(environment.iter().copied())
+        .output()
+        .unwrap();
+    assert_exit(&out, 0);
+    let sdk_record: Value = serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+    let record = h.root().join("cli-environment.json");
+    h.workflow(json!({"a":{"uses":"fixture","with":{"record":record}}}));
+    assert_exit(
+        &h.cli_with_env(
+            &["scan", "--workflow", "workflow.yaml"],
+            "CANARY",
+            &environment,
+        ),
+        1,
+    );
+    let cli_record: Value = serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+    for record in [sdk_record, cli_record] {
+        assert!(record["python_environment"]["PYTHONHOME"].is_null());
+        assert!(record["python_environment"]["PYTHONPATH"].is_null());
+        assert_eq!(record["python_environment"]["PYTHONNOUSERSITE"], "1");
+        assert_eq!(record["user_site_enabled"], false);
+        assert_eq!(record["text"], "CANARY");
+    }
+}
+
+#[test]
+fn pinned_package_installs_from_configured_local_index_offline() {
+    let h = Harness::new();
+    let directory = h.root().join("plugins/fixture_index");
+    fs_copy(&h.root().join("plugins/fixture"), &directory);
+    let index = h.root().join("index/fixture-package");
+    std::fs::create_dir_all(&index).unwrap();
+    let wheel = write_fixture_wheel(&index, "1.0.0");
+    std::fs::write(
+        index.join("index.html"),
+        format!("<a href=\"{wheel}\">{wheel}</a>"),
+    )
+    .unwrap();
+    let out = Command::new("python3")
+        .args([
+            "-c",
+            "from pathlib import Path; import sys; print(Path(sys.argv[1]).absolute().as_uri())",
+        ])
+        .arg(h.root().join("index"))
+        .output()
+        .unwrap();
+    assert_exit(&out, 0);
+    let url = String::from_utf8(out.stdout).unwrap();
+    let manifest = std::fs::read_to_string(directory.join("oneanonymizer-plugin.toml"))
+        .unwrap()
+        .replace("\"fixture\"", "\"fixture_index\"")
+        .replace(
+            "requirements = []",
+            "requirements = [\"fixture-package==1.0.0\"]",
+        )
+        .replace(
+            "index_urls = []",
+            &format!(
+                "index_urls = [{}]",
+                serde_json::to_string(url.trim()).unwrap()
+            ),
+        );
+    std::fs::write(directory.join("oneanonymizer-plugin.toml"), &manifest).unwrap();
+    let mut flags = h.flags.clone();
+    flags.insert("plugins.data_dir".into(), json!(h.root().join("sdk-data")));
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "config_sdk_probe"])
+        .env("ONEANONYMIZER_CONFIG_PROBE", h.root())
+        .env(
+            "ONEANONYMIZER_PROBE_FLAGS",
+            serde_json::to_string(&flags).unwrap(),
+        )
+        .env("ONEANONYMIZER_PROBE_INSTALL", "fixture_index")
+        .env("UV_OFFLINE", "true")
+        .output()
+        .unwrap();
+    assert_exit(&out, 0);
+    assert_exit(
+        &h.cli_with_env(
+            &["plugins", "install", "fixture_index"],
+            "",
+            &[("UV_OFFLINE", "true")],
+        ),
+        0,
+    );
+    for interface in ["sdk", "cli"] {
+        let record = h.root().join(format!("{interface}-index.json"));
+        h.workflow(json!({"a":{"uses":"fixture_index","with":{"record":record}}}));
+        if interface == "sdk" {
+            let result = sdk::scan(
+                h.root(),
+                &sdk::config_show(h.root(), &flags).unwrap(),
+                &[sdk::Input {
+                    source: "<stdin>".into(),
+                    text: "CANARY".into(),
+                    line: None,
+                }],
+                &h.options(),
+            )
+            .unwrap();
+            assert_eq!(result.exit_code(), 1);
+        } else {
+            assert_exit(
+                &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+                1,
+            );
+        }
+        let record: Value = serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+        assert_eq!(record["package_version"], "1.0.0");
+    }
+    let missing = h.root().join("plugins/fixture_missing_version");
+    fs_copy(&directory, &missing);
+    std::fs::write(
+        missing.join("oneanonymizer-plugin.toml"),
+        manifest
+            .replace("fixture_index", "fixture_missing_version")
+            .replace("==1.0.0", "==9.0.0"),
+    )
+    .unwrap();
+    let out = h.cli_with_env(
+        &["plugins", "install", "fixture_missing_version"],
+        "",
+        &[("UV_OFFLINE", "true")],
+    );
+    assert_exit(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("9.0.0"));
+    std::fs::write(
+        missing.join("oneanonymizer-plugin.toml"),
+        manifest.replace("fixture_index", "fixture_missing_version"),
+    )
+    .unwrap();
+    assert_exit(
+        &h.cli_with_env(
+            &["plugins", "install", "fixture_missing_version"],
+            "",
+            &[("UV_OFFLINE", "true")],
         ),
         0,
     );

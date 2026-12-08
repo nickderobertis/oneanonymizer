@@ -1,10 +1,13 @@
 //! Normalized matching keeps original character coordinates through transformations.
 use crate::{Finding, Input, PluginName, domain::Label};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use jiff::civil::Date;
 use regex::Regex;
 use serde::Deserialize;
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{
+    UnicodeNormalization,
+    char::{canonical_combining_class, compose, decompose_compatible},
+};
 
 pub(crate) fn normalized(text: &str) -> String {
     text.nfkc()
@@ -15,23 +18,70 @@ pub(crate) fn normalized(text: &str) -> String {
         .join(" ")
 }
 
-fn mapped(text: &str) -> (String, Vec<usize>) {
+struct NormalizedCharacter {
+    value: char,
+    source: std::ops::Range<usize>,
+}
+
+fn normalized_characters(text: &str) -> Vec<NormalizedCharacter> {
+    let mut decomposed = Vec::new();
+    for (index, value) in text.chars().enumerate() {
+        decompose_compatible(value, |value| {
+            decomposed.push(NormalizedCharacter {
+                value,
+                source: index..index + 1,
+            })
+        });
+    }
+    // Preserve provenance through NFKC ordering and composition, including combining sequences.
+    let mut marks_start = 0;
+    for index in 0..decomposed.len() {
+        if canonical_combining_class(decomposed[index].value) == 0 {
+            decomposed[marks_start..index].sort_by_key(|ch| canonical_combining_class(ch.value));
+            marks_start = index + 1;
+        }
+    }
+    decomposed[marks_start..].sort_by_key(|ch| canonical_combining_class(ch.value));
+    let mut result: Vec<NormalizedCharacter> = Vec::new();
+    let mut starter: Option<usize> = None;
+    let mut last_class = 0;
+    for ch in decomposed {
+        let class = canonical_combining_class(ch.value);
+        if let Some(index) = starter
+            && (last_class == 0 || last_class < class)
+            && let Some(value) = compose(result[index].value, ch.value)
+        {
+            result[index].value = value;
+            result[index].source.start = result[index].source.start.min(ch.source.start);
+            result[index].source.end = result[index].source.end.max(ch.source.end);
+            continue;
+        }
+        if class == 0 {
+            starter = Some(result.len());
+        }
+        last_class = class;
+        result.push(ch);
+    }
+    result
+}
+
+fn mapped(text: &str) -> (String, Vec<std::ops::Range<usize>>) {
     let mut result = String::new();
     let mut positions = Vec::new();
     let mut whitespace = false;
-    for (index, ch) in text.chars().enumerate() {
-        if ch.is_whitespace() {
-            if !whitespace {
-                result.push(' ');
-                positions.push(index);
+    for ch in normalized_characters(text) {
+        for value in ch.value.to_lowercase() {
+            if value.is_whitespace() {
+                if !whitespace {
+                    result.push(' ');
+                    positions.push(ch.source.clone());
+                }
+                whitespace = true;
+            } else {
+                result.push(value);
+                positions.extend(std::iter::repeat_n(ch.source.clone(), value.len_utf8()));
+                whitespace = false;
             }
-            whitespace = true;
-        } else {
-            for c in ch.to_string().nfkc().flat_map(char::to_lowercase) {
-                result.push(c);
-                positions.extend(std::iter::repeat_n(index, c.len_utf8()));
-            }
-            whitespace = false;
         }
     }
     (result, positions)
@@ -73,7 +123,7 @@ fn regex_hits(input: &Input, regex: &Regex, label: &Label, plugin: &PluginName) 
         .collect()
 }
 
-pub(crate) fn literal_hits(
+pub(crate) fn normalized_value_hits(
     input: &Input,
     value: &str,
     label: &Label,
@@ -87,8 +137,16 @@ pub(crate) fn literal_hits(
         let end = start + key.len();
         findings.push(finding(
             input,
-            positions[start],
-            positions[end - 1] + 1,
+            positions[start..end]
+                .iter()
+                .map(|span| span.start)
+                .min()
+                .context("normalized match has no source")?,
+            positions[start..end]
+                .iter()
+                .map(|span| span.end)
+                .max()
+                .context("normalized match has no source")?,
             label,
             plugin,
             1.0,
@@ -161,10 +219,10 @@ pub(crate) fn literal_hits(
     if value.chars().next().is_some_and(|c| c.is_ascii_digit())
         && let Some((street, _)) = value.split_once(',')
     {
-        findings.extend(literal_hits(input, street, label, plugin)?);
+        findings.extend(normalized_value_hits(input, street, label, plugin)?);
     }
     if value.lines().count() > 1 {
-        findings.extend(literal_hits(
+        findings.extend(normalized_value_hits(
             input,
             value.lines().next().unwrap_or(value),
             label,
@@ -221,7 +279,7 @@ impl Patterns {
     pub(crate) fn detect(&self, input: &Input) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
         for literal in &self.values {
-            findings.extend(literal_hits(
+            findings.extend(normalized_value_hits(
                 input,
                 &literal.value.0,
                 &literal.label,
