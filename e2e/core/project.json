@@ -1,0 +1,55 @@
+{
+  "name": "core-e2e",
+  "implicitDependencies": [
+    "sdk",
+    "cli"
+  ],
+  "targets": {
+    "build": {
+      "command": "cargo build -p oneanonymizer-core-e2e --locked"
+    },
+    "format": {
+      "command": "cargo fmt -p oneanonymizer-core-e2e --check"
+    },
+    "lint": {
+      "command": "cargo clippy -p oneanonymizer-core-e2e --all-targets --locked -- -D warnings"
+    },
+    "typecheck": {
+      "command": "cargo check -p oneanonymizer-core-e2e --all-targets --locked"
+    },
+    "test": {
+      "command": "ONEANONYMIZER_TEST_BINARY=\"$PWD/target/llvm-cov-target/debug/oneanonymizer\" bash scripts/coverage-unit.sh core-e2e -- -p oneanonymizer-core-e2e",
+      "outputs": [
+        "{workspaceRoot}/target/coverage-units/core-e2e.lcov"
+      ],
+      "dependsOn": [
+        {
+          "projects": [
+            "cli"
+          ],
+          "target": "build"
+        },
+        {
+          "projects": [
+            "cli"
+          ],
+          "target": "coverage-build"
+        }
+      ]
+    },
+    "test-compile": {
+      "command": "bash scripts/coverage-unit.sh --cargo -- test -p oneanonymizer-core-e2e --no-run"
+    },
+    "e2e": {
+      "command": "cargo test -p oneanonymizer-core-e2e --locked",
+      "dependsOn": [
+        {
+          "projects": [
+            "cli"
+          ],
+          "target": "build"
+        }
+      ]
+    }
+  }
+}

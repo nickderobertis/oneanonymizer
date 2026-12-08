@@ -1,0 +1,10 @@
+name = "fixture"
+version = "1.0.0"
+protocols = [1]
+labels = ["MARKER", "LOW", "DROP"]
+command = ["python", "adapter.py"]
+[install]
+python = "3.12"
+requirements = []
+index_urls = []
+post_install = []

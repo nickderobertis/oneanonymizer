@@ -1,0 +1,37 @@
+//! Identifying-value detection with versioned, isolated workflow plugins.
+mod config;
+mod contract;
+mod inputs;
+mod matching;
+mod plugins;
+mod workflow;
+
+pub use config::{ResolvedSetting, SETTING_KEYS, Settings, config_show};
+pub use contract::*;
+pub use inputs::{Input, InputOptions, read_inputs, repository_root};
+pub use plugins::{PluginStatus, plugins_check, plugins_install, plugins_list};
+pub use workflow::{ScanOptions, ScanResult, ignores_sync, scan, workflow_validate};
+
+/// Public SDK verbs, held in parity with the CLI's command tree by the e2e suite.
+pub const OPERATIONS: &[&str] = &[
+    "scan",
+    "workflow validate",
+    "ignores sync",
+    "plugins install",
+    "plugins list",
+    "plugins check",
+    "config show",
+    "schema",
+];
+
+/// JSON Schemas generated directly from the SDK's serialized contract types.
+pub fn schema() -> serde_json::Value {
+    serde_json::json!({
+        "workflow": schemars::schema_for!(Workflow),
+        "ignore_file": schemars::schema_for!(IgnoreFile),
+        "replacement_map": schemars::schema_for!(ReplacementMap),
+        "plugin_manifest": schemars::schema_for!(PluginManifest),
+        "plugin_protocol": schemars::schema_for!(PluginProtocol),
+        "finding": schemars::schema_for!(Finding),
+    })
+}

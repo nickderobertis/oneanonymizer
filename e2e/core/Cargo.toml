@@ -1,0 +1,11 @@
+[package]
+name = "oneanonymizer-core-e2e"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dev-dependencies]
+oneanonymizer = { path = "../../crates/oneanonymizer" }
+oneanonymizer-cli = { path = "../../crates/oneanonymizer-cli" }
+serde_json.workspace = true
+tempfile = "3"

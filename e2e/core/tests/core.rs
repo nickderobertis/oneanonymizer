@@ -1,0 +1,966 @@
+use oneanonymizer as sdk;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+use tempfile::TempDir;
+
+struct Harness {
+    temp: TempDir,
+    flags: BTreeMap<String, Value>,
+}
+impl Harness {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs_copy(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/fixture"),
+            &root.join("plugins/fixture"),
+        );
+        let flags = BTreeMap::from([
+            ("plugins.paths".into(), json!([root.join("plugins")])),
+            ("plugins.data_dir".into(), json!(root.join("data"))),
+            ("plugins.timeout_secs".into(), json!(1)),
+            (
+                "privateterms.fallback_dir".into(),
+                json!(root.join("fallback")),
+            ),
+        ]);
+        let h = Self { temp, flags };
+        sdk::plugins_install(h.root(), &h.settings(), &["fixture".into()]).unwrap();
+        h
+    }
+    fn root(&self) -> &Path {
+        self.temp.path()
+    }
+    fn settings(&self) -> sdk::Settings {
+        sdk::config_show(self.root(), &self.flags).unwrap()
+    }
+    fn write(&self, path: &str, text: &str) {
+        std::fs::write(self.root().join(path), text).unwrap();
+    }
+    fn workflow(&self, steps: Value) {
+        self.write(
+            "workflow.yaml",
+            &json!({"schema_version":1,"steps":steps}).to_string(),
+        );
+    }
+    fn options(&self) -> sdk::ScanOptions {
+        sdk::ScanOptions {
+            workflow: Some("workflow.yaml".into()),
+            ..Default::default()
+        }
+    }
+    fn cli(&self, args: &[&str], text: &str) -> Output {
+        let binary = binary();
+        let mut cmd = Command::new(binary);
+        cmd.current_dir(self.root()).args([
+            "--plugins-paths",
+            self.root().join("plugins").to_str().unwrap(),
+            "--plugins-data-dir",
+            self.root().join("data").to_str().unwrap(),
+            "--plugins-timeout-secs",
+            "1",
+            "--privateterms-fallback-dir",
+            self.root().join("fallback").to_str().unwrap(),
+        ]);
+        cmd.args(args)
+            .env_remove("ONEANONYMIZER_PRIVATETERMS_LEVELS")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+    fn sdk(&self, text: &str) -> Result<sdk::ScanResult, Box<dyn std::error::Error>> {
+        Ok(sdk::scan(
+            self.root(),
+            &self.settings(),
+            &[sdk::Input {
+                source: "<stdin>".into(),
+                text: text.into(),
+                line: None,
+            }],
+            &self.options(),
+        )?)
+    }
+}
+fn fs_copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            fs_copy(&entry.path(), &target)
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+fn assert_exit(output: &Output, code: i32) {
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn graph_concurrency_settings_and_transitive_masking() {
+    let h = Harness::new();
+    for interface in ["sdk", "cli"] {
+        let rendezvous = h.root().join(interface);
+        std::fs::create_dir(&rendezvous).unwrap();
+        let a = h.root().join(format!("{interface}-a.json"));
+        let b = h.root().join(format!("{interface}-b.json"));
+        let c = h.root().join(format!("{interface}-c.json"));
+        let d = h.root().join(format!("{interface}-d.json"));
+        h.workflow(json!({
+            "a":{"uses":"fixture@1","with":{"markers":["ALPHA"],"rendezvous":rendezvous,"participant":"a","record":a}},
+            "b":{"uses":"fixture@1","with":{"markers":["BETA"],"rendezvous":rendezvous,"participant":"b","record":b}},
+            "c":{"uses":"fixture","needs":["a"],"with":{"markers":["GAMMA"],"record":c}},
+            "d":{"uses":"fixture","needs":["b","c"],"with":{"markers":["DELTA"],"record":d}}
+        }));
+        let text = "é ALPHA BETA GAMMA DELTA";
+        if interface == "sdk" {
+            let result = h.sdk(text).unwrap();
+            assert_eq!(result.findings.len(), 4);
+            assert_eq!(result.exit_code(), 1);
+        } else {
+            let output = h.cli(
+                &["scan", "--workflow", "workflow.yaml", "--format", "json"],
+                text,
+            );
+            assert_exit(&output, 1);
+            assert_eq!(String::from_utf8(output.stdout).unwrap().lines().count(), 5);
+        }
+        let read = |p| serde_json::from_slice::<Value>(&std::fs::read(p).unwrap()).unwrap();
+        let ar = read(a);
+        let br = read(b);
+        assert_eq!(ar["text"], text);
+        assert_eq!(br["text"], text);
+        assert_ne!(ar["pid"], br["pid"]);
+        assert_eq!(ar["settings"]["markers"], json!(["ALPHA"]));
+        assert_eq!(br["settings"]["markers"], json!(["BETA"]));
+        assert_eq!(read(c)["text"], "é ***** BETA GAMMA DELTA");
+        assert_eq!(read(d)["text"], "é ***** **** ***** DELTA");
+    }
+}
+
+#[test]
+fn invalid_graphs_start_no_plugin_and_runtime_failures_are_errors() {
+    let h = Harness::new();
+    let record = h.root().join("started");
+    for steps in [
+        json!({"a":{"uses":"fixture","needs":["b"],"with":{"record":record}},"b":{"uses":"fixture","needs":["a"]}}),
+        json!({"a":{"uses":"fixture","needs":["absent"],"with":{"record":record}}}),
+        json!({"a":{"uses":"fixture","with":{"record":record}},"z":{"uses":"absent"}}),
+        json!({"a":{"uses":"fixture@2","with":{"record":record}}}),
+        json!({"a":{"uses":"patterns","with":{"regexes":[{"regex":"[","label":"BAD"}]}}}),
+    ] {
+        h.workflow(steps);
+        assert!(h.sdk("CANARY").is_err());
+        assert_exit(
+            &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+            2,
+        );
+        assert!(!record.exists());
+    }
+    h.write(
+        "workflow.yaml",
+        "schema_version: 1\nsteps:\n  a: {uses: fixture}\n  a: {uses: fixture}\n",
+    );
+    assert!(h.sdk("CANARY").is_err());
+    assert_exit(
+        &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+        2,
+    );
+    for mode in ["crash", "timeout", "malformed"] {
+        h.workflow(json!({"a":{"uses":"fixture","with":{"mode":mode}}}));
+        assert!(h.sdk("CANARY").is_err());
+        assert_exit(
+            &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+            2,
+        );
+    }
+    let env = h.root().join("data/plugins/fixture/1.0.0");
+    std::fs::write(env.join("adapter/bad-protocol"), "").unwrap();
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    let err = h.sdk("CANARY").unwrap_err().to_string();
+    assert!(err.contains("[1]") && err.contains("[99]"), "{err}");
+    let output = h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY");
+    assert_exit(&output, 2);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("[1]") && err.contains("[99]"));
+    std::fs::remove_file(env.join("installed.json")).unwrap();
+    assert!(
+        h.sdk("CANARY")
+            .unwrap_err()
+            .to_string()
+            .contains("plugins install fixture")
+    );
+    assert_exit(
+        &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+        2,
+    );
+}
+
+#[test]
+fn patterns_policy_ignores_and_outputs() {
+    let h = Harness::new();
+    h.workflow(json!({
+        "patterns":{"uses":"patterns","with":{"values":[{"value":"Quillmoss Clinic","label":"FACILITY"}],"regexes":[{"regex":"MRN-\\d{7}","label":"MRN"}]}},
+        "low":{"uses":"fixture","with":{"markers":["LOW"],"label":"LOW","score":0.2},"policy":{"min_score":0.5}},
+        "labels":{"uses":"fixture","with":{"markers":["LABEL"]},"policy":{"labels":["LOW"]}},
+        "drop":{"uses":"fixture","with":{"markers":["DROP"],"label":"DROP"},"policy":{"drop_labels":["DROP"]}}
+    }));
+    let text = "é QUILLMOSS CLINIC MRN-1234567 LOW LABEL DROP";
+    let result = h.sdk(text).unwrap();
+    assert_eq!(result.findings.len(), 2);
+    assert_eq!(result.findings[0].start, 2);
+    assert_eq!(result.findings[0].label, "FACILITY");
+    assert_eq!(result.findings[1].label, "MRN");
+    let output = h.cli(&["scan", "--workflow", "workflow.yaml"], text);
+    assert_exit(&output, 1);
+    let out = String::from_utf8(output.stdout).unwrap();
+    assert!(out.contains("<stdin>:1:3 FACILITY patterns \"QUILLMOSS CLINIC\""));
+    assert!(out.ends_with("2 finding(s) in 1 source(s)\n"));
+    let output = h.cli(
+        &["scan", "--workflow", "workflow.yaml", "--emit", "values"],
+        text,
+    );
+    assert_exit(&output, 1);
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "MRN-1234567\nQUILLMOSS CLINIC\n"
+    );
+    for ignore in [
+        json!({"value":"quillmoss clinic","reason":"synthetic"}),
+        json!({"pattern":"(?i)quillmoss.*","labels":["FACILITY"],"plugins":["patterns"],"paths":["<stdin>"],"reason":"synthetic"}),
+    ] {
+        h.write(
+            ".oneanonymizer-ignore.yaml",
+            &json!({"schema_version":1,"ignores":[ignore]}).to_string(),
+        );
+        assert_eq!(h.sdk(text).unwrap().findings.len(), 1);
+        assert_exit(&h.cli(&["scan", "--workflow", "workflow.yaml"], text), 1);
+    }
+    h.write(".oneanonymizer-ignore.yaml",&json!({"schema_version":1,"ignores":[{"pattern":".*","labels":["OTHER"],"reason":"no match"},{"pattern":".*","plugins":["fixture"],"reason":"no match"},{"pattern":".*","paths":["fixtures/**"],"reason":"no match"}]}).to_string());
+    assert_eq!(h.sdk(text).unwrap().findings.len(), 2);
+    h.write(
+        ".oneanonymizer-ignore.yaml",
+        "schema_version: 1\nignores: [{pattern: '[', reason: invalid}]\n",
+    );
+    assert!(h.sdk(text).is_err());
+    assert_exit(&h.cli(&["scan", "--workflow", "workflow.yaml"], text), 2);
+    std::fs::remove_file(h.root().join(".oneanonymizer-ignore.yaml")).unwrap();
+    let output = h.cli(&["scan", "--workflow", "workflow.yaml"], "clean");
+    assert_exit(&output, 0);
+    assert_eq!(output.stdout, b"0 finding(s) in 1 source(s)\n");
+    let output = h.cli(
+        &["scan", "--workflow", "workflow.yaml", "--format", "json"],
+        "clean",
+    );
+    assert_exit(&output, 0);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["summary"]["findings"],
+        0
+    );
+}
+
+#[test]
+fn known_values_cannot_be_filtered_masked_or_ignored_and_sync_only_writes_fakes() {
+    let h = Harness::new();
+    h.write(
+        "known.txt",
+        "Jane Canary\n1980-02-11\n123456789\nQuillmoss Clinic\n",
+    );
+    h.write("map.json",r#"{"Jane Canary":"Ava Synthetic","1980-02-11":"1979-07-04","123456789":"987654321","Quillmoss Clinic":"Synthetic Clinic"}"#);
+    let text = "Canary, Jane; 02/11/1980; February 11, 1980; 123-45 6789; QUILLMOSS CLINIC; Ava Synthetic; 1979-07-04; 987654321; Synthetic Clinic";
+    for named in [false, true] {
+        for ignore_kind in [0, 1, 2, 3] {
+            for source in ["known", "map"] {
+                let mut steps = json!({"fixture":{"uses":"fixture","with":{"markers":["Canary, Jane","02/11/1980","February 11, 1980","123-45 6789","QUILLMOSS CLINIC"]}}});
+                if named {
+                    steps["known"] = json!({"uses":"known-values","needs":["fixture"],"policy":{"min_score":1.0,"labels":["NOT_KNOWN"],"drop_labels":["KNOWN_VALUE"]}});
+                }
+                h.workflow(steps);
+                let mut ignores = vec![];
+                if ignore_kind == 1 || ignore_kind == 3 {
+                    for value in [
+                        "Canary, Jane",
+                        "02/11/1980",
+                        "February 11, 1980",
+                        "123-45 6789",
+                        "QUILLMOSS CLINIC",
+                    ] {
+                        ignores.push(json!({"value":value,"reason":"synthetic test"}));
+                    }
+                }
+                if ignore_kind >= 2 {
+                    ignores.push(json!({"pattern":".*","reason":"synthetic test"}));
+                }
+                h.write(
+                    ".oneanonymizer-ignore.yaml",
+                    &json!({"schema_version":1,"ignores":ignores}).to_string(),
+                );
+                let mut options = h.options();
+                let (flag, file) = if source == "known" {
+                    options.known_values.push("known.txt".into());
+                    ("--known-values", "known.txt")
+                } else {
+                    options.replacement_maps.push("map.json".into());
+                    ("--replacement-map", "map.json")
+                };
+                let result = sdk::scan(
+                    h.root(),
+                    &h.settings(),
+                    &[sdk::Input {
+                        source: "<stdin>".into(),
+                        text: text.into(),
+                        line: None,
+                    }],
+                    &options,
+                )
+                .unwrap();
+                assert_eq!(result.exit_code(), 1);
+                let hits: Vec<_> = result
+                    .findings
+                    .iter()
+                    .filter(|f| f.plugin == "known-values")
+                    .collect();
+                assert_eq!(
+                    hits.len(),
+                    5,
+                    "named={named} ignore={ignore_kind} source={source}"
+                );
+                assert!(hits.iter().all(|f| !f.value.contains("Synthetic")
+                    && !f.value.contains("1979")
+                    && !f.value.contains("987")));
+                let output = h.cli(
+                    &[
+                        "scan",
+                        "--workflow",
+                        "workflow.yaml",
+                        flag,
+                        file,
+                        "--format",
+                        "json",
+                    ],
+                    text,
+                );
+                assert_exit(&output, 1);
+                let hits: Vec<Value> = String::from_utf8(output.stdout)
+                    .unwrap()
+                    .lines()
+                    .map(|l| serde_json::from_str(l).unwrap())
+                    .filter(|v: &Value| v["plugin"] == "known-values")
+                    .collect();
+                assert_eq!(hits.len(), 5);
+            }
+        }
+    }
+    h.write(
+        ".oneanonymizer-ignore.yaml",
+        "schema_version: 1\nignores: []\n",
+    );
+    for _ in 0..2 {
+        sdk::ignores_sync(h.root(), &h.settings(), &["map.json".into()]).unwrap();
+        assert_exit(
+            &h.cli(&["ignores", "sync", "--replacement-map", "map.json"], ""),
+            0,
+        );
+    }
+    let written = std::fs::read_to_string(h.root().join(".oneanonymizer-ignore.yaml")).unwrap();
+    assert!(!written.contains("Jane Canary"));
+    assert!(!written.contains("1980-02-11"));
+    assert_eq!(written.matches("synthetic: replacement map").count(), 4);
+    h.write(
+        "bad-map.json",
+        r#"{"Real Canary":"Other Canary","Other Canary":"Fake Canary"}"#,
+    );
+    assert!(sdk::ignores_sync(h.root(), &h.settings(), &["bad-map.json".into()]).is_err());
+    assert_exit(
+        &h.cli(
+            &["ignores", "sync", "--replacement-map", "bad-map.json"],
+            "",
+        ),
+        2,
+    );
+}
+
+#[test]
+fn input_adapters_preserve_sources_unicode_offsets_and_diff_lines() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    h.write("file.txt", "é CANARY");
+    let input = sdk::read_inputs(
+        h.root(),
+        &sdk::InputOptions {
+            paths: vec!["file.txt".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(input[0].source, "file.txt");
+    let findings = sdk::scan(h.root(), &h.settings(), &input, &h.options())
+        .unwrap()
+        .findings;
+    assert_eq!((findings[0].start, findings[0].end), (2, 8));
+    let output = h.cli(
+        &[
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "--format",
+            "json",
+            "file.txt",
+        ],
+        "",
+    );
+    assert_exit(&output, 1);
+    h.write("doc.json", r#"{"a/b":["é CANARY",42,{"~":"CANARY"}]}"#);
+    let input = sdk::read_inputs(
+        h.root(),
+        &sdk::InputOptions {
+            json: Some("doc.json".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        input.iter().map(|i| i.source.as_str()).collect::<Vec<_>>(),
+        ["/a~1b/0", "/a~1b/2/~0"]
+    );
+    let output = h.cli(
+        &[
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "--json",
+            "-",
+            "--format",
+            "json",
+        ],
+        r#"{"leaf":"é CANARY"}"#,
+    );
+    assert_exit(&output, 1);
+    let first: Value = serde_json::from_str(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first["source"], "/leaf");
+    assert_eq!(first["start"], 2);
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(h.root())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    git(&["add", "file.txt"]);
+    git(&["commit", "-qm", "initial"]);
+    h.write("file.txt", "safe\né CANARY\n");
+    let input = sdk::read_inputs(
+        h.root(),
+        &sdk::InputOptions {
+            git_diff: Some("HEAD".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(input[1].source, "file.txt");
+    assert_eq!(input[1].line, Some(2));
+    let result = sdk::scan(h.root(), &h.settings(), &input, &h.options()).unwrap();
+    assert_eq!(result.findings[0].line, Some(2));
+    assert_eq!(result.findings[0].start, 2);
+    let output = h.cli(
+        &["scan", "--workflow", "workflow.yaml", "--git-diff", "HEAD"],
+        "",
+    );
+    assert_exit(&output, 1);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("file.txt:2:3"));
+    std::fs::create_dir(h.root().join("walk")).unwrap();
+    h.write(".gitignore", "walk/ignored.txt\n");
+    h.write("walk/ignored.txt", "CANARY");
+    h.write("walk/included.txt", "CANARY");
+    let input = sdk::read_inputs(
+        h.root(),
+        &sdk::InputOptions {
+            paths: vec!["walk".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(input.len(), 1);
+    assert_eq!(input[0].source, "walk/included.txt");
+    assert_exit(
+        &h.cli(&["scan", "--workflow", "workflow.yaml", "missing.txt"], ""),
+        2,
+    );
+}
+
+#[test]
+fn private_terms_layers_patterns_exemptions_and_environment_level() {
+    let h = Harness::new();
+    let checkout = h.root().join("checkout");
+    std::fs::create_dir(&checkout).unwrap();
+    std::fs::create_dir(h.root().join("fallback")).unwrap();
+    h.write(
+        "private-terms.yaml",
+        "schema_version: 3\nterms: [AncestorCanary]\npatterns: ['ANC-\\d+']\n",
+    );
+    h.write(
+        "fallback/private-terms.yaml",
+        "schema_version: 3\nterms: [FallbackCanary]\npatterns: ['FB-\\d+']\n",
+    );
+    h.write("checkout/private-terms.yaml","schema_version: 3\nterms: [RootCanary, DroppedCanary]\nexceptions: [{term: DroppedCanary, action: drop}]\nphrases: ['public RootCanary phrase']\npatterns: ['ROOT-\\d+']\npublic_patterns: ['PUBLIC ROOT-\\d+']\n");
+    h.write(
+        "outside.yaml",
+        "schema_version: 3\nterms: [OutsideCanary]\npatterns: ['OUT-\\d+']\n",
+    );
+    h.write(
+        "checkout/workflow.yaml",
+        r#"{"schema_version":1,"steps":{"private":{"uses":"privateterms"}}}"#,
+    );
+    let text = "RootCanary AncestorCanary FallbackCanary OutsideCanary DroppedCanary public RootCanary phrase ROOT-123 ANC-123 FB-123 OUT-123 PUBLIC ROOT-456";
+    let mut flags = h.flags.clone();
+    flags.insert(
+        "privateterms.levels".into(),
+        json!([h.root().join("outside.yaml")]),
+    );
+    let options = sdk::ScanOptions {
+        workflow: Some("workflow.yaml".into()),
+        ..Default::default()
+    };
+    let inputs = [sdk::Input {
+        source: "<stdin>".into(),
+        text: text.into(),
+        line: None,
+    }];
+    let result = sdk::scan(
+        &checkout,
+        &sdk::config_show(&checkout, &flags).unwrap(),
+        &inputs,
+        &options,
+    )
+    .unwrap();
+    assert_eq!(result.findings.len(), 8);
+    assert!(
+        !result
+            .findings
+            .iter()
+            .any(|f| f.value == "DroppedCanary" || f.value == "ROOT-456")
+    );
+    let output = raw_cli(
+        &checkout,
+        &[
+            "--privateterms-fallback-dir",
+            h.root().join("fallback").to_str().unwrap(),
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "--format",
+            "json",
+        ],
+        text,
+        &[(
+            "ONEANONYMIZER_PRIVATETERMS_LEVELS",
+            h.root().join("outside.yaml").to_str().unwrap(),
+        )],
+    );
+    assert_exit(&output, 1);
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 9);
+    h.write("outside.yaml", "schema_version: 3\npatterns: ['[']\n");
+    assert!(
+        sdk::scan(
+            &checkout,
+            &sdk::config_show(&checkout, &flags).unwrap(),
+            &inputs,
+            &options
+        )
+        .is_err()
+    );
+    assert_exit(
+        &raw_cli(
+            &checkout,
+            &["scan", "--workflow", "workflow.yaml"],
+            text,
+            &[(
+                "ONEANONYMIZER_PRIVATETERMS_LEVELS",
+                h.root().join("outside.yaml").to_str().unwrap(),
+            )],
+        ),
+        2,
+    );
+    std::fs::remove_file(h.root().join("outside.yaml")).unwrap();
+    assert!(
+        sdk::scan(
+            &checkout,
+            &sdk::config_show(&checkout, &flags).unwrap(),
+            &inputs,
+            &options
+        )
+        .is_err()
+    );
+    assert_exit(
+        &raw_cli(
+            &checkout,
+            &["scan", "--workflow", "workflow.yaml"],
+            text,
+            &[(
+                "ONEANONYMIZER_PRIVATETERMS_LEVELS",
+                h.root().join("outside.yaml").to_str().unwrap(),
+            )],
+        ),
+        2,
+    );
+}
+fn binary() -> PathBuf {
+    std::env::var_os("ONEANONYMIZER_TEST_BINARY")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/oneanonymizer")
+        })
+}
+fn raw_cli(root: &Path, args: &[&str], text: &str, env: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new(binary());
+    cmd.current_dir(root)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for key in sdk::SETTING_KEYS {
+        cmd.env_remove(format!(
+            "ONEANONYMIZER_{}",
+            key.replace('.', "_").to_uppercase()
+        ));
+    }
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    let mut child = cmd.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn isolated_plugins_have_incompatible_packages_and_independent_sentinels() {
+    let h = Harness::new();
+    for (name, version) in [("fixture_one", "1.0.0"), ("fixture_two", "2.0.0")] {
+        let directory = h.root().join("plugins").join(name);
+        fs_copy(&h.root().join("plugins/fixture"), &directory);
+        std::fs::write(directory.join("sentinel"), name).unwrap();
+        let wheel = format!("fixture_package-{version}-py3-none-any.whl");
+        let output=Command::new("python3").arg("-c").arg(r#"
+import sys, zipfile
+from pathlib import Path
+root, version, wheel = sys.argv[1:]
+dist = 'fixture_package-' + version + '.dist-info/'
+with zipfile.ZipFile(Path(root) / wheel, 'w') as archive:
+    archive.writestr('fixture_package/__init__.py', '__version__ = ' + repr(version))
+    archive.writestr(dist + 'METADATA', 'Metadata-Version: 2.1\nName: fixture-package\nVersion: '+version+'\n')
+    archive.writestr(dist + 'WHEEL', 'Wheel-Version: 1.0\nGenerator: fixture\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
+    archive.writestr(dist + 'RECORD', '')
+"#).arg(&directory).arg(version).arg(&wheel).output().unwrap();
+        assert!(output.status.success());
+        std::fs::write(directory.join("oneanonymizer-plugin.toml"),format!("name = \"{name}\"\nversion = \"1.0.0\"\nprotocols = [1]\nlabels = [\"MARKER\", \"LOW\", \"DROP\"]\ncommand = [\"python\", \"adapter.py\"]\n[install]\npython = \"3.12\"\nrequirements = [\"./{wheel}\"]\nindex_urls = []\npost_install = [[\"python\", \"-c\", \"import fixture_package; assert fixture_package.__version__ == '{version}'\"]]\n")).unwrap();
+    }
+    assert_exit(
+        &h.cli(&["plugins", "install", "fixture_one", "fixture_two"], ""),
+        0,
+    );
+    sdk::plugins_install(
+        h.root(),
+        &h.settings(),
+        &["fixture_one".into(), "fixture_two".into()],
+    )
+    .unwrap();
+    assert_exit(&h.cli(&["plugins", "check"], ""), 0);
+    assert_eq!(
+        sdk::plugins_check(h.root(), &h.settings()).unwrap().len(),
+        3
+    );
+    for interface in ["sdk", "cli"] {
+        let one = h.root().join(format!("{interface}-one"));
+        let two = h.root().join(format!("{interface}-two"));
+        h.workflow(json!({"one":{"uses":"fixture_one","with":{"record":one}},"two":{"uses":"fixture_two","with":{"record":two}}}));
+        if interface == "sdk" {
+            assert_eq!(h.sdk("CANARY").unwrap().findings.len(), 2);
+        } else {
+            assert_exit(
+                &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+                1,
+            );
+        }
+        let a: Value = serde_json::from_slice(&std::fs::read(one).unwrap()).unwrap();
+        let b: Value = serde_json::from_slice(&std::fs::read(two).unwrap()).unwrap();
+        assert_eq!(a["package_version"], "1.0.0");
+        assert_eq!(b["package_version"], "2.0.0");
+        assert_eq!(a["sentinel"], "fixture_one");
+        assert_eq!(b["sentinel"], "fixture_two");
+        assert_eq!(
+            a["prefix"],
+            json!(h.root().join("data/plugins/fixture_one/1.0.0"))
+        );
+        assert_eq!(
+            b["prefix"],
+            json!(h.root().join("data/plugins/fixture_two/1.0.0"))
+        );
+        assert_ne!(a["prefix"], b["prefix"]);
+        assert!(
+            a["proxies"]
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|v| v == "http://127.0.0.1:9")
+        );
+    }
+}
+
+#[test]
+fn config_sdk_probe() {
+    let Some(root) = std::env::var_os("ONEANONYMIZER_CONFIG_PROBE") else {
+        return;
+    };
+    let flags: BTreeMap<String, Value> =
+        serde_json::from_str(&std::env::var("ONEANONYMIZER_PROBE_FLAGS").unwrap()).unwrap();
+    let settings = sdk::config_show(Path::new(&root), &flags).unwrap();
+    std::fs::write(
+        Path::new(&root).join("probe.json"),
+        serde_json::to_vec(&settings).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn every_setting_precedence_and_provenance() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let user = root.join("user/oneanonymizer");
+    std::fs::create_dir_all(&user).unwrap();
+    let keys = sdk::SETTING_KEYS;
+    let values = |layer: &str| -> BTreeMap<String, Value> {
+        keys.iter()
+            .map(|key| {
+                (
+                    (*key).into(),
+                    if key.ends_with(".levels") || key.ends_with(".paths") {
+                        json!([format!("/{layer}")])
+                    } else if key.ends_with("timeout_secs") {
+                        json!(match layer {
+                            "user" => 11,
+                            "project" => 22,
+                            "env" => 33,
+                            _ => 44,
+                        })
+                    } else {
+                        json!(format!("/{layer}"))
+                    },
+                )
+            })
+            .collect()
+    };
+    let nested = |flat: &BTreeMap<String, Value>| {
+        let mut value = json!({});
+        for (key, v) in flat {
+            let (section, field) = key.split_once('.').unwrap();
+            if value.get(section).is_none() {
+                value[section] = json!({});
+            }
+            value[section][field] = v.clone();
+        }
+        value
+    };
+    for stage in 0..5 {
+        if stage == 1 {
+            std::fs::write(
+                user.join("config.yaml"),
+                nested(&values("user")).to_string(),
+            )
+            .unwrap();
+        }
+        if stage == 2 {
+            std::fs::write(
+                root.join("oneanonymizer.yaml"),
+                nested(&values("project")).to_string(),
+            )
+            .unwrap();
+        }
+        let expected = match stage {
+            0 => None,
+            1 => Some(values("user")),
+            2 => Some(values("project")),
+            3 => Some(values("env")),
+            _ => Some(values("flag")),
+        };
+        let flags = if stage == 4 {
+            values("flag")
+        } else {
+            BTreeMap::new()
+        };
+        let mut env = vec![(
+            "XDG_CONFIG_HOME".to_owned(),
+            root.join("user").to_string_lossy().into_owned(),
+        )];
+        if stage >= 3 {
+            for (key, value) in values("env") {
+                let text = if let Some(items) = value.as_array() {
+                    items[0].as_str().unwrap().to_owned()
+                } else if let Some(text) = value.as_str() {
+                    text.into()
+                } else {
+                    value.to_string()
+                };
+                env.push((
+                    format!("ONEANONYMIZER_{}", key.replace('.', "_").to_uppercase()),
+                    text,
+                ));
+            }
+        }
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "config_sdk_probe"]);
+        for key in keys {
+            command.env_remove(format!(
+                "ONEANONYMIZER_{}",
+                key.replace('.', "_").to_uppercase()
+            ));
+        }
+        command.env("ONEANONYMIZER_CONFIG_PROBE", root).env(
+            "ONEANONYMIZER_PROBE_FLAGS",
+            serde_json::to_string(&flags).unwrap(),
+        );
+        for (key, value) in &env {
+            command.env(key, value);
+        }
+        let out = command.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let sdk: Value =
+            serde_json::from_slice(&std::fs::read(root.join("probe.json")).unwrap()).unwrap();
+        let mut args = vec!["config".to_owned(), "show".to_owned()];
+        for (key, value) in &flags {
+            args.push(format!("--{}", key.replace(['.', '_'], "-")));
+            args.push(if let Some(array) = value.as_array() {
+                array[0].as_str().unwrap().into()
+            } else if let Some(text) = value.as_str() {
+                text.into()
+            } else {
+                value.to_string()
+            });
+        }
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        let env: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let out = raw_cli(root, &args, "", &env);
+        assert_exit(&out, 0);
+        let cli: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(sdk, cli);
+        for key in keys {
+            let setting = &sdk["values"][key];
+            if let Some(values) = &expected {
+                assert_eq!(setting["value"], values[*key]);
+            }
+            let source = setting["source"].as_str().unwrap();
+            match stage {
+                0 => assert_eq!(source, "default"),
+                1 => assert_eq!(source, user.join("config.yaml").to_str().unwrap()),
+                2 => assert_eq!(source, root.join("oneanonymizer.yaml").to_str().unwrap()),
+                3 => assert_eq!(
+                    source,
+                    format!("ONEANONYMIZER_{}", key.replace('.', "_").to_uppercase())
+                ),
+                _ => assert_eq!(source, "flag"),
+            };
+        }
+    }
+}
+
+#[test]
+fn sdk_cli_verbs_and_generated_contract_cannot_drift() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut actual = Vec::new();
+    for entry in std::fs::read_dir(root.join("crates/oneanonymizer/src")).unwrap() {
+        let source = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        for line in source.lines().filter_map(|l| l.strip_prefix("pub fn ")) {
+            let name = line.split('(').next().unwrap();
+            if !["read_inputs", "repository_root"].contains(&name) {
+                actual.push(name.replace('_', " "));
+            }
+        }
+    }
+    actual.sort();
+    let mut expected: Vec<_> = sdk::OPERATIONS.iter().map(|s| s.to_string()).collect();
+    expected.sort();
+    assert_eq!(
+        actual, expected,
+        "new public SDK operation needs a CLI verb"
+    );
+    fn verbs(root: &Path, prefix: Vec<String>, found: &mut Vec<String>) {
+        let mut args = prefix.clone();
+        args.push("--help".into());
+        let borrowed: Vec<_> = args.iter().map(String::as_str).collect();
+        let out = raw_cli(root, &borrowed, "", &[]);
+        assert_exit(&out, 0);
+        let help = String::from_utf8(out.stdout).unwrap();
+        if let Some(commands) = help.split("Commands:\n").nth(1) {
+            for line in commands.lines().take_while(|l| !l.is_empty()) {
+                let command = line.split_whitespace().next().unwrap();
+                if command == "help" {
+                    continue;
+                }
+                let mut next = prefix.clone();
+                next.push(command.into());
+                verbs(root, next, found);
+            }
+        } else {
+            found.push(prefix.join(" "));
+        }
+    }
+    let mut cli = Vec::new();
+    verbs(&root, vec![], &mut cli);
+    cli.sort();
+    assert_eq!(cli, expected);
+    let out = raw_cli(&root, &["schema"], "", &[]);
+    assert_exit(&out, 0);
+    let schemas: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(schemas, sdk::schema());
+    let docs = std::fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let golden = docs
+        .split("<!-- generated schemas -->\n```json\n")
+        .nth(1)
+        .unwrap()
+        .split("\n```\n<!-- end schemas -->")
+        .next()
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(golden).unwrap(), schemas);
+}

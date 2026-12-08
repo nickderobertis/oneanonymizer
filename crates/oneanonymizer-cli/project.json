@@ -1,0 +1,35 @@
+{
+  "name": "cli",
+  "implicitDependencies": [
+    "sdk"
+  ],
+  "targets": {
+    "build": {
+      "command": "cargo build -p oneanonymizer-cli --locked"
+    },
+    "format": {
+      "command": "cargo fmt -p oneanonymizer-cli --check"
+    },
+    "lint": {
+      "command": "cargo clippy -p oneanonymizer-cli --all-targets --locked -- -D warnings"
+    },
+    "typecheck": {
+      "command": "cargo check -p oneanonymizer-cli --all-targets --locked"
+    },
+    "test": {
+      "command": "bash scripts/coverage-unit.sh cli -- -p oneanonymizer-cli",
+      "outputs": [
+        "{workspaceRoot}/target/coverage-units/cli.lcov"
+      ]
+    },
+    "test-compile": {
+      "command": "bash scripts/coverage-unit.sh --cargo -- test -p oneanonymizer-cli --no-run"
+    },
+    "coverage-build": {
+      "command": "bash scripts/coverage-unit.sh --cargo -- build -p oneanonymizer-cli",
+      "outputs": [
+        "{workspaceRoot}/target/llvm-cov-target/debug/oneanonymizer"
+      ]
+    }
+  }
+}
