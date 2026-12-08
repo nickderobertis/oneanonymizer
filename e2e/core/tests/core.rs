@@ -2978,3 +2978,62 @@ fn duplicate_json_members_maps_and_ignore_fields_are_errors_then_recover() {
 }
 
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
+
+#[test]
+fn plugins_bundled_beside_the_executable_are_discovered_and_yield_to_configured_ones() {
+    let temp = tempfile::tempdir().unwrap();
+    let prefix = temp.path().join("prefix");
+    let bin = prefix.join(if cfg!(windows) { "Scripts" } else { "bin" });
+    std::fs::create_dir_all(&bin).unwrap();
+    let installed = bin.join(binary().file_name().unwrap());
+    std::fs::copy(binary(), &installed).unwrap();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/fixture");
+    let work = temp.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let data = temp.path().join("data");
+    let run = |args: &[&str]| {
+        Command::new(&installed)
+            .current_dir(&work)
+            .args(["--plugins-data-dir", data.to_str().unwrap()])
+            .args(args)
+            .env_remove("ONEANONYMIZER_PLUGINS_PATHS")
+            .output()
+            .unwrap()
+    };
+
+    // A bare executable with nothing beside it knows no plugin.
+    let out = run(&["plugins", "list"]);
+    assert_exit(&out, 0);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+
+    fs_copy(
+        &fixture,
+        &prefix.join("share/oneanonymizer/plugins/fixture"),
+    );
+    let out = run(&["plugins", "install", "fixture"]);
+    assert_exit(&out, 0);
+    let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status["name"], "fixture");
+    assert_eq!(status["version"], "1.0.0");
+    assert_eq!(status["installed"], true);
+    assert_exit(&run(&["plugins", "check"]), 0);
+
+    // The same name in a configured directory replaces the bundled plugin, version and all.
+    let configured = temp.path().join("configured");
+    fs_copy(&fixture, &configured.join("fixture"));
+    let manifest = configured.join("fixture/oneanonymizer-plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text.replace("1.0.0", "1.2.0")).unwrap();
+    let out = run(&[
+        "--plugins-paths",
+        configured.to_str().unwrap(),
+        "plugins",
+        "list",
+    ]);
+    assert_exit(&out, 0);
+    let listed = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(listed.lines().count(), 1, "{listed}");
+    let status: Value = serde_json::from_str(listed.trim()).unwrap();
+    assert_eq!(status["version"], "1.2.0");
+    assert_eq!(status["installed"], false);
+}
