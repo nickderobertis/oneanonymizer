@@ -1,4 +1,3 @@
-# oneanonymizer-plugin.toml
 name = "presidio"
 version = "1.0.0"
 protocols = [1]                    # protocol versions the plugin speaks

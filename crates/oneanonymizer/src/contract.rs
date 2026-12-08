@@ -94,12 +94,6 @@ impl<'de> Deserialize<'de> for Ignore {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error;
         let mut fields = std::collections::BTreeMap::<String, Value>::deserialize(deserializer)?;
-        const FIELDS: &[&str] = &["value", "pattern", "labels", "plugins", "paths", "reason"];
-        for key in fields.keys() {
-            if !FIELDS.contains(&key.as_str()) {
-                return Err(D::Error::unknown_field(key, FIELDS));
-            }
-        }
         let value = fields.remove("value");
         let pattern = fields.remove("pattern");
         let matcher = match (value, pattern) {
@@ -118,7 +112,7 @@ impl<'de> Deserialize<'de> for Ignore {
         let reason = fields
             .remove("reason")
             .ok_or_else(|| D::Error::missing_field("reason"))?;
-        Ok(Self {
+        let result = Self {
             matcher,
             labels: fields
                 .remove("labels")
@@ -139,7 +133,11 @@ impl<'de> Deserialize<'de> for Ignore {
                 .map_err(D::Error::custom)?
                 .unwrap_or_default(),
             reason: serde_json::from_value(reason).map_err(D::Error::custom)?,
-        })
+        };
+        if let Some(key) = fields.keys().next() {
+            return Err(D::Error::custom(format!("unknown ignore field {key}")));
+        }
+        Ok(result)
     }
 }
 

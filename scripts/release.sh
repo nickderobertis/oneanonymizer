@@ -20,7 +20,7 @@ quiet() {
 case "$job:$phase" in
 build-*:build)
 	quiet cargo build --release --locked -p oneanonymizer-cli
-	quiet uvx --from 'maturin>=1.7,<2' maturin build --release --locked --out dist
+	quiet uvx --from 'maturin>=1.7,<2.0' maturin build --release --locked --out dist
 	quiet uv venv --clear dist/smoke
 	quiet uv pip install --python dist/smoke --no-index dist/*.whl
 	;;

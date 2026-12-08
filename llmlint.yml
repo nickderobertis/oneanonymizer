@@ -7,7 +7,6 @@
 # `override: true`. Bump a plugin's `@version` pin to pull new rules.
 files:
   # No `include`: llmlint lints the whole tree (exclude + .gitignore honored).
-  # List committed files that shouldn't be judged (lock files, generated output).
   exclude:
     - "**/.git/**"
     - "Cargo.lock"

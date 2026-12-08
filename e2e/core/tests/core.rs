@@ -1493,6 +1493,19 @@ fn manifests_and_config_reject_invalid_boundary_inputs_before_execution() {
             2,
         );
     }
+    for (reference, exit) in [("fixture@1.0", 1), ("fixture@1.1", 2)] {
+        h.workflow(json!({"a":{"uses":reference}}));
+        let result = h.sdk("CANARY");
+        if exit == 1 {
+            assert_eq!(result.unwrap().exit_code(), 1);
+        } else {
+            assert!(result.is_err());
+        }
+        assert_exit(
+            &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+            exit,
+        );
+    }
     h.workflow(json!({"a":{"uses":"fixture@1.0.0"}}));
     assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
     assert_exit(
@@ -1505,13 +1518,26 @@ fn manifests_and_config_reject_invalid_boundary_inputs_before_execution() {
         &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
         2,
     );
-    for invalid in ["unknown: {}\n", "plugins: {}\n"] {
+    for (invalid, message) in [
+        ("unknown: {}\n", "configuration section"),
+        ("plugins: {}\n", "configuration section"),
+        ("[]\n", "configuration must be a mapping"),
+        ("plugins: []\n", "configuration sections must be mappings"),
+        ("plugins: {paths: nope}\n", "must be a list of paths"),
+        ("plugins: {paths: [1]}\n", "must be a list of paths"),
+        ("privateterms: {levels: false}\n", "must be a list of paths"),
+        ("ignores: {path: 1}\n", "must be a path"),
+        (
+            "plugins: {timeout_secs: 1.5}\n",
+            "must be a positive integer",
+        ),
+    ] {
         h.write("oneanonymizer.yaml", invalid);
         let error = sdk::config_show(h.root(), &BTreeMap::new()).unwrap_err();
-        assert!(error.to_string().contains("configuration section"));
+        assert!(error.to_string().contains(message), "{error}");
         let out = raw_cli(h.root(), &["config", "show"], "", &[]);
         assert_exit(&out, 2);
-        assert!(String::from_utf8_lossy(&out.stderr).contains("configuration section"));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(message));
     }
     h.write("oneanonymizer.yaml", "{}\n");
     assert!(sdk::config_show(h.root(), &BTreeMap::new()).is_ok());
@@ -2244,6 +2270,74 @@ fn pinned_package_installs_from_configured_local_index_offline() {
             &[("UV_OFFLINE", "true")],
         ),
         0,
+    );
+}
+
+#[test]
+fn root_json_string_and_environment_creation_failure_recover() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    let inputs = sdk::read_inputs(
+        h.root(),
+        &sdk::InputOptions {
+            json: Some("-".into()),
+            stdin: Some("\"CANARY\"".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let result = sdk::scan(h.root(), &h.settings(), &inputs, &h.options()).unwrap();
+    assert_eq!(result.exit_code(), 1);
+    assert_eq!(result.findings[0].source, "");
+    let out = h.cli(
+        &[
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "--json",
+            "-",
+            "--format",
+            "json",
+        ],
+        "\"CANARY\"",
+    );
+    assert_exit(&out, 1);
+    let first: Value =
+        serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap()).unwrap();
+    assert_eq!(first["source"], "");
+    let directory = h.root().join("plugins/broken_python");
+    fs_copy(&h.root().join("plugins/fixture"), &directory);
+    let path = directory.join("oneanonymizer-plugin.toml");
+    let valid = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"fixture\"", "\"broken_python\"");
+    std::fs::write(
+        &path,
+        valid.replace("python = \"3.12\"", "python = \"0.0.0\""),
+    )
+    .unwrap();
+    let error =
+        sdk::plugins_install(h.root(), &h.settings(), &["broken_python".into()]).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("uv environment for broken_python"),
+        "{error}"
+    );
+    let out = h.cli_with_env(
+        &["plugins", "install", "broken_python"],
+        "",
+        &[("UV_OFFLINE", "true")],
+    );
+    assert_exit(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("uv environment for broken_python"));
+    std::fs::write(&path, valid).unwrap();
+    assert_exit(&h.cli(&["plugins", "install", "broken_python"], ""), 0);
+    h.workflow(json!({"a":{"uses":"broken_python"}}));
+    assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
+    assert_exit(
+        &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+        1,
     );
 }
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]

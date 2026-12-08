@@ -11,6 +11,7 @@
   "targets": {
     "coverage": {
       "$comment": "llmlint: ignore-block[coverage_combined_across_crates] Packaging and tooling tests own no product implementation; product coverage is the SDK, CLI and core union. Both suites remain in the ordinary test gate.",
+      "$comment-coverage-edge": "llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The product-wide coverage union must run every product unit to enforce the global floor; the composed create-repo layout fixes that union (c58).",
       "dependsOn": [
         {
           "projects": [

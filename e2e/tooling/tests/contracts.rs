@@ -235,3 +235,19 @@ fn packaging_selection_tracks_release_helper_without_unrelated_tooling() {
         );
     }
 }
+
+#[test]
+fn release_builder_uses_the_declared_maturin_requirement() {
+    let root = root();
+    let project: toml::Value =
+        toml::from_str(&std::fs::read_to_string(root.join("pyproject.toml")).unwrap()).unwrap();
+    let requirement = project["build-system"]["requires"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap())
+        .find(|value| value.starts_with("maturin"))
+        .unwrap();
+    let script = std::fs::read_to_string(root.join("scripts/release.sh")).unwrap();
+    assert!(script.contains(&format!("--from '{requirement}'")));
+}

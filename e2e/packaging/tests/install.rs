@@ -18,7 +18,7 @@ fn copy(from: &Path, to: &Path) {
 }
 
 #[test]
-fn release_wheel_installs_and_both_crates_package_from_a_fresh_clone() {
+fn release_wheel_installs_and_both_crates_package_from_a_copied_source_tree() {
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
