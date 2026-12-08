@@ -371,6 +371,9 @@ if _log:
         if event in ("socket.connect", "socket.getaddrinfo", "socket.gethostbyname"):
             _record(f"{{event}} {{args!r}}")
     sys.addaudithook(_hook)
+    # macOS's default, so a helper interpreter multiprocessing starts there starts everywhere.
+    import multiprocessing
+    multiprocessing.set_start_method("spawn")
     _record("started with HTTPS_PROXY=" + os.environ.get("HTTPS_PROXY", ""))
 "#
         ),

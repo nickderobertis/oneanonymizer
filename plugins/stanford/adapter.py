@@ -24,7 +24,11 @@ def build_pipeline():
         raise ValueError(f"model revision {revision} under {MODEL} is not the pinned {REVISION}; "
                          "reinstall with oneanonymizer plugins install stanford")
     from transformers import AutoModelForTokenClassification, AutoTokenizer, pipeline
+    from transformers.utils import logging
 
+    # A progress bar's lock starts Python's resource tracker, a second interpreter, where
+    # multiprocessing spawns (macOS).
+    logging.disable_progress_bar()
     tokenizer = AutoTokenizer.from_pretrained(MODEL, local_files_only=True)
     tokenizer.model_max_length = 512
     model = AutoModelForTokenClassification.from_pretrained(MODEL, local_files_only=True)
