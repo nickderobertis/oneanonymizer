@@ -12,3 +12,4 @@ dynamic = ["version"]
 bindings = "bin"
 manifest-path = "crates/oneanonymizer-cli/Cargo.toml"
 strip = true
+data = "target/wheel-data"

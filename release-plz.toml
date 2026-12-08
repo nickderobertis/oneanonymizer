@@ -29,3 +29,19 @@ release = false
 [[package]]
 name = "oneanonymizer-tooling-e2e"
 release = false
+
+[[package]]
+name = "oneanonymizer-presidio-e2e"
+release = false
+
+[[package]]
+name = "oneanonymizer-stanford-e2e"
+release = false
+
+[[package]]
+name = "oneanonymizer-workflows-e2e"
+release = false
+
+[[package]]
+name = "oneanonymizer-wheel-e2e"
+release = false

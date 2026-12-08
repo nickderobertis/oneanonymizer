@@ -105,7 +105,7 @@ fn publishing_is_dormant_and_release_jobs_match_the_real_helper() {
     let declared: BTreeSet<_> = dispatch
         .split('|')
         .map(str::trim)
-        .filter(|name| *name != "build-ci" && *name != "publish")
+        .filter(|name| !["build-ci", "wheel-data", "publish"].contains(name))
         .collect();
     assert_eq!(declared, builds);
     for job in builds {

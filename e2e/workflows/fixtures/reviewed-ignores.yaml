@@ -1,0 +1,44 @@
+# Reviewed ignores for the anonymized fixture export (testdata/generate_hc.py, `fixtures`).
+# `ignores sync` appends the fixtures' fakes below these. None of them silences a known
+# real value: known-values findings are never ignored.
+schema_version: 1
+ignores:
+  # Harmless codes the detector comparison found flagged.
+  - value: "1730188542"
+    reason: "the facility's NPI, a public provider identifier, not a patient's"
+  - value: "841627395"
+    reason: "the facility's EIN under REF*TJ, a public tax identifier, not a patient's SSN"
+  - pattern: '^\d{4,5}-\d{3,4}(-\d{2})?$'
+    reason: "NDC drug codes (labeler-product-package) are not identifiers"
+  # X12 envelope and payment numbers, nine digits by format.
+  - pattern: '^\d{9}$'
+    labels: [SSN]
+    plugins: [presidio]
+    paths: ["tests/data/x12/**"]
+    reason: "X12 interchange control numbers and the 835's bank routing numbers; no SSN is written in these fixtures"
+  # What the clinical model flags in anonymized fixtures besides a whole fake.
+  - pattern: '^\d{3,8}$'
+    labels: [DATE]
+    plugins: [stanford]
+    paths: ["fixtures/patients/**", "tests/data/x12/**"]
+    reason: "service dates, years and their fragments; every birth date here is a fake"
+  - pattern: '^["-]?[A-Za-z0-9-]{1,12}$'
+    labels: [ID, PHONE]
+    plugins: [stanford]
+    paths: ["fixtures/patients/**", "tests/data/x12/**"]
+    reason: "billing and drug codes, claim and control numbers, and fragments of the fixtures' fake numbers"
+  - pattern: '^[A-Z]+( [A-Z]+)*(\*[A-Z]+)?$'
+    labels: [HCW, HOSPITAL, PATIENT]
+    plugins: [stanford]
+    paths: ["tests/data/x12/**"]
+    reason: "the facility and payer city in upper case, and name components of the fixtures' fake patients"
+  - pattern: '^[a-z]+[._][a-z]+$'
+    labels: [PATIENT]
+    plugins: [stanford]
+    paths: ["fixtures/patients/**"]
+    reason: "the local part of a fake e-mail address"
+  - pattern: '^(Acme|Macon|GA|outlook\.com)$'
+    labels: [HOSPITAL, VENDOR]
+    plugins: [stanford]
+    paths: ["fixtures/patients/**"]
+    reason: "the payer's name, a city and state, and a public mail domain"

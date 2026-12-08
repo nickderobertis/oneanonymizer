@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/oneanonymizer", "crates/oneanonymizer-cli", "e2e/core", "e2e/packaging", "e2e/tooling"]
+members = ["crates/oneanonymizer", "crates/oneanonymizer-cli", "e2e/core", "e2e/packaging", "e2e/presidio", "e2e/stanford", "e2e/tooling", "e2e/wheel", "e2e/workflows"]
 resolver = "2"
 
 [workspace.package]

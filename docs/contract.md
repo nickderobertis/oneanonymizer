@@ -16,7 +16,9 @@ by a summary; JSON output is findings as JSON lines followed by a summary object
 `--emit values` emits each distinct value once. Exits: 0 clean, 1 findings, 2 error.
 
 Plugins use `oneanonymizer-plugin.toml`, with one uv environment per name and
-version under `<data dir>/plugins/<name>/<version>/`. Each workflow step starts
+version under `<data dir>/plugins/<name>/<version>/`. They are discovered under
+`plugins.paths`, then under `share/oneanonymizer/plugins` of the installed prefix,
+where a configured plugin of the same name replaces a shipped one. Each workflow step starts
 one process, handshakes protocol 1, sends detect requests, then shuts down.
 Proxy variables point at a closed port during scans. The subprocess boundary is
 not an operating system network sandbox. The manifest, workflow and protocol are
