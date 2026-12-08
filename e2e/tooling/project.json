@@ -21,6 +21,7 @@
         "{workspaceRoot}/project.json",
         "{workspaceRoot}/crates/*/project.json",
         "{workspaceRoot}/e2e/*/project.json",
+        "{workspaceRoot}/e2e/workflows/budgets/measurement-run.mjs",
         "{workspaceRoot}/.github/reporting/project.json"
       ],
       "outputs": [],

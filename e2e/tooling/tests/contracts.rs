@@ -442,6 +442,82 @@ fn recipes_preserve_arguments_without_evaluating_shell_syntax() {
 }
 
 #[cfg(unix)]
+#[test]
+fn one_check_shares_its_run_identity_and_any_other_run_gets_its_own() {
+    let root = root();
+    let found = bash::command()
+        .unwrap()
+        .args(["-c", "command -v just"])
+        .output()
+        .unwrap();
+    assert!(found.status.success());
+    let just = String::from_utf8(found.stdout).unwrap();
+    let identity = |program: &str, arguments: &[&str], given: Option<&str>| {
+        let mut command = Command::new(program);
+        command
+            .current_dir(&root)
+            .args(arguments)
+            .env_remove("ONEANONYMIZER_CHECK_RUN");
+        if let Some(given) = given {
+            command.env("ONEANONYMIZER_CHECK_RUN", given);
+        }
+        let out = command.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let script = "e2e/workflows/budgets/measurement-run.mjs";
+
+    // A recipe exports one identity to every Nx invocation it makes, and a nested `just`
+    // (`ci-test` running `check`) keeps its parent's.
+    let exported = identity(
+        just.trim(),
+        &["--evaluate", "ONEANONYMIZER_CHECK_RUN"],
+        None,
+    );
+    assert!(!exported.is_empty());
+    assert_ne!(
+        exported,
+        identity(
+            just.trim(),
+            &["--evaluate", "ONEANONYMIZER_CHECK_RUN"],
+            None
+        )
+    );
+    assert_eq!(
+        identity(
+            just.trim(),
+            &["--evaluate", "ONEANONYMIZER_CHECK_RUN"],
+            Some("outer")
+        ),
+        "outer"
+    );
+
+    // The scan's cache key is that identity where a check gave one, and otherwise new on
+    // every invocation, so a bare `nx run` never replays an earlier measurement.
+    assert_eq!(identity("node", &[script], Some(&exported)), exported);
+    let alone = identity("node", &[script], None);
+    assert!(!alone.is_empty());
+    assert_ne!(alone, identity("node", &[script], None));
+
+    let project: Value =
+        serde_json::from_slice(&std::fs::read(root.join("e2e/workflows/project.json")).unwrap())
+            .unwrap();
+    let scan = &project["targets"]["test"];
+    assert_eq!(scan["cache"], true);
+    assert!(
+        scan["inputs"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!({ "runtime": format!("node {script}") }))
+    );
+    assert_eq!(project["targets"]["budgets-host"]["dependsOn"][0], "test");
+}
+
+#[cfg(unix)]
 fn run_scripts(value: &Value, found: &mut Vec<String>) {
     match value {
         Value::Object(map) => {

@@ -56,7 +56,7 @@
         "{workspaceRoot}/dist/telemetry/clinical-scan.json"
       ],
       "$comment-end": "llmlint: ignore-end[coverage_combined_across_crates]",
-      "$comment-cache": "Cached on the run's identity alone: one check's Nx invocations share a single scan, and its wall clock is never replayed from another moment."
+      "$comment-cache": "Cached on the run's identity alone: one check's Nx invocations share a single scan, and its wall clock is never replayed from another moment. The identity is tested in e2e/tooling; Nx's own reuse across invocations costs two more scans of about two minutes to test, and was shown once by a second invocation under the same identity reading the first one's cached recording."
     },
     "build": {
       "command": "cargo test -p oneanonymizer-workflows-e2e --no-run --locked"
