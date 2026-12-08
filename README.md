@@ -99,8 +99,25 @@ carrying both plugins and `workflows/clinical.yaml`, which the wheel installs at
 `<environment prefix>/share/oneanonymizer/workflows/clinical.yaml`. Versions change only
 through release-plz's release pull requests. Every push to `main` publishes any crate
 version not yet on its registry (`release_always = true` in `release-plz.toml`), so the
-first release and a retry after a partly failed publish need no release pull request. A
-person sets these three repository secrets before the first release:
+first release and a retry after a partly failed publish need no release pull request.
+
+Publishing a GitHub release starts `release.yml`: each platform's job builds its wheel
+from the release's tag, uploads it to the release and installs it back from there, then
+`publish-pypi` uploads every wheel to PyPI, skipping files PyPI already has. The
+release-tail budgets report after PyPI publication, on Linux, in the `release-tail` job;
+nothing waits on that report, so a budget over its line never holds a publication back.
+
+To publish an existing release again, for example when its run failed before PyPI, dispatch
+the workflow with the release's tag:
+
+```sh
+gh workflow run release.yml --ref main -f tag=v0.1.0
+```
+
+Every job then builds and uploads from that tag's commit with the workflow on `main`, and
+the budgets are not reported, a republication being no release cycle to measure.
+
+A person sets these three repository secrets before the first release:
 
 1. Set the `PYPI_TOKEN` secret, a PyPI API token that can upload `oneanonymizer-cli`; the
    `publish-pypi` job of `release.yml` uploads the wheels with it.

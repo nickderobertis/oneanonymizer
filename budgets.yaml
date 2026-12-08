@@ -25,9 +25,9 @@ budgets:
     labels: [release-tail, not-measured-on-pr]
     description: >-
       The longest counted job of one release's CD runs — release-plz's run at the release
-      commit and the Release run, publish included up to the tail's moment. It protects
-      the time a release takes, a slow job being the actionable unit inside the release
-      cycle.
+      commit and the Release run, its builds and publish finished and the `release-tail`
+      job timed up to its own moment. It protects the time a release takes, a slow job
+      being the actionable unit inside the release cycle.
   # llmlint: ignore[budgets_track_product_owner_outcomes] The brief requires a 30-minute line per CI check and per CD job beside the 90-minute release cycle that contains them, job counts per PR push and per release, and GitHub reads per release and per pull request; the skill ships these constraints plus the requested shared-cache replay figure.
   - id: oneanonymizer-release-cycle-time
     measure: reported
@@ -61,9 +61,10 @@ budgets:
     threshold: 6
     labels: [release-tail, not-measured-on-pr]
     description: >-
-      The counted jobs of one release's CD runs, publish included as the job running the
-      tail. It protects this repository's CD share of the account-wide 20-job concurrency
-      limit: `release`, `release-pr`, `build-linux`, `build-linux-arm64`, `build-macos` and `build-windows`.
+      The counted jobs of one release's CD runs, publish and the job running the tail
+      included. It protects this repository's CD share of the account-wide 20-job concurrency
+      limit: `release`, `release-pr`, `build-linux`, `build-linux-arm64`, `build-macos`,
+      `build-windows`, `publish-pypi` and `release-tail`.
   # llmlint: ignore[budgets_track_product_owner_outcomes] The brief requires a 30-minute line per CI check and per CD job beside the 90-minute release cycle that contains them, job counts per PR push and per release, and GitHub reads per release and per pull request; the skill ships these constraints plus the requested shared-cache replay figure.
   - id: oneanonymizer-release-read-requests
     measure: reported
