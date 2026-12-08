@@ -23,7 +23,7 @@ struct Cli {
 struct SettingFlags {
     #[arg(long, global = true)]
     ignores_path: Option<PathBuf>,
-    #[arg(long, global = true, value_delimiter = ':')]
+    #[arg(long, global = true, value_delimiter = if cfg!(windows) { ';' } else { ':' })]
     plugins_paths: Option<Vec<PathBuf>>,
     #[arg(long, global = true)]
     plugins_timeout_secs: Option<u64>,
@@ -31,7 +31,7 @@ struct SettingFlags {
     plugins_data_dir: Option<PathBuf>,
     #[arg(long, global = true)]
     privateterms_fallback_dir: Option<PathBuf>,
-    #[arg(long, global = true, value_delimiter = ':')]
+    #[arg(long, global = true, value_delimiter = if cfg!(windows) { ';' } else { ':' })]
     privateterms_levels: Option<Vec<PathBuf>>,
 }
 impl SettingFlags {

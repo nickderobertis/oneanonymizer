@@ -69,6 +69,7 @@ impl Harness {
         ]);
         cmd.args(args)
             .env_remove("ONEANONYMIZER_PRIVATETERMS_LEVELS")
+            .env("PYTHONIOENCODING", "ascii")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -796,7 +797,7 @@ fn config_sdk_probe() {
 fn every_setting_precedence_and_provenance() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let user = root.join("user/oneanonymizer");
+    let user = root.join("user").join("oneanonymizer");
     std::fs::create_dir_all(&user).unwrap();
     let keys = sdk::SETTING_KEYS;
     let values = |layer: &str| -> BTreeMap<String, Value> {

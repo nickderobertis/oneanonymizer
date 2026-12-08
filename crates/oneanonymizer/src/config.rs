@@ -126,7 +126,7 @@ pub fn config_show(root: &Path, flags: &BTreeMap<String, Value>) -> Result<Setti
     let user_dir = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".config"));
-    let user_path = user_dir.join("oneanonymizer/config.yaml");
+    let user_path = user_dir.join("oneanonymizer").join("config.yaml");
     let project_path = root.join("oneanonymizer.yaml");
     let user = from_file(&user_path)?;
     let project = from_file(&project_path)?;
@@ -137,7 +137,7 @@ pub fn config_show(root: &Path, flags: &BTreeMap<String, Value>) -> Result<Setti
         json!(
             std::env::var_os("XDG_DATA_HOME")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| home().join(".local/share"))
+                .unwrap_or_else(|| home().join(".local").join("share"))
                 .join("oneanonymizer")
         ),
         json!(user_dir.join("privateterms")),

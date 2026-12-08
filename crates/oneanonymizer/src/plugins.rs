@@ -142,7 +142,9 @@ fn plugin_command(plugin: &DiscoveredPlugin, env: &Path, argv: &[String]) -> Res
     cmd.env("PATH", std::env::join_paths(paths)?);
     cmd.env_remove("PYTHONPATH")
         .env_remove("PYTHONHOME")
-        .env("PYTHONNOUSERSITE", "1");
+        .env("PYTHONNOUSERSITE", "1")
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8");
     Ok(cmd)
 }
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {

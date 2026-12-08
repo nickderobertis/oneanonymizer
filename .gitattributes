@@ -10,3 +10,5 @@ scripts/gate-time-budget.mjs text eol=lf
 scripts/nx-remote-cache.mjs text eol=lf
 scripts/nx-version-free-inputs.mjs text eol=lf
 llmlint.yml text eol=lf
+
+docs/contract.md text eol=lf
