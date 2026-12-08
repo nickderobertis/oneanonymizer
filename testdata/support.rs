@@ -34,6 +34,21 @@ pub fn python() -> &'static str {
     if cfg!(windows) { "python" } else { "python3" }
 }
 
+/// The (format, identifier type) pairs the model is measured not to flag in full: names
+/// written as separate components (FHIR, HL7, C-CDA, X12) or as `Last, First` (CSV), and
+/// HL7's subscriber and policy numbers. Known real values cover them in a workflow,
+/// which the combined suite shows for every seed of these cells.
+/// Code is no gap: every named type seeded in it is flagged.
+pub const STANFORD_GAPS: [(&str, &str); 7] = [
+    ("fhir", "PERSON"),
+    ("hl7", "PERSON"),
+    ("ccda", "PERSON"),
+    ("x12", "PERSON"),
+    ("csv", "PERSON"),
+    ("hl7", "SUBSCRIBER_ID"),
+    ("hl7", "INSURANCE_ID"),
+];
+
 /// Write the named exports of `testdata/generate_hc.py` under `out`.
 pub fn generate(out: &Path, exports: &[&str]) {
     let mut command = Command::new(python());

@@ -261,6 +261,60 @@ fn clinical_workflow_combines_both_plugins_known_values_and_reviewed_ignores() {
         );
     }
 
+    // The cells the model alone is measured to miss in part are covered once their values
+    // are known: every seed of each such cell is flagged by known-values, at least one of
+    // them a seed the model, run in the same workflow, leaves unflagged.
+    let mut gap_formats: Vec<&str> = support::STANFORD_GAPS.iter().map(|(f, _)| *f).collect();
+    gap_formats.sort_unstable();
+    gap_formats.dedup();
+    let gap_exports: Vec<String> = gap_formats.iter().map(|f| format!("{f}/300")).collect();
+    support::generate(
+        &exports,
+        &gap_exports.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let gap_seeds: Vec<(String, support::Seed)> = support::STANFORD_GAPS
+        .iter()
+        .flat_map(|(format, kind)| {
+            support::seeds(&exports.join(format).join("300"))
+                .into_iter()
+                .filter(move |s| s.kind == *kind)
+                .map(move |s| (format!("{format}/300/seeded/"), s))
+        })
+        .collect();
+    let mut gap_values: Vec<&str> = gap_seeds.iter().map(|(_, s)| s.text.as_str()).collect();
+    gap_values.sort_unstable();
+    gap_values.dedup();
+    let gap_known = temp.path().join("gap-known-values.txt");
+    std::fs::write(&gap_known, gap_values.join("\n") + "\n").unwrap();
+    let directories: Vec<String> = gap_formats
+        .iter()
+        .map(|f| format!("{f}/300/seeded"))
+        .collect();
+    let mut args: Vec<&str> = directories.iter().map(String::as_str).collect();
+    args.extend(["--workflow", workflow, "--known-values"]);
+    args.push(gap_known.to_str().unwrap());
+    let gaps = cli.scan(&exports, &args);
+    assert_eq!(gaps.code, Some(1), "{}", gaps.stderr);
+    for (format, kind) in support::STANFORD_GAPS {
+        let prefix = format!("{format}/300/seeded/");
+        let cell: Vec<_> = gap_seeds
+            .iter()
+            .filter(|(p, s)| *p == prefix && s.kind == kind)
+            .collect();
+        for (_, seed) in &cell {
+            assert!(
+                !flagged(seed, &gaps.findings, &prefix, "known-values").is_empty(),
+                "{format} {kind} {:?} not flagged by known-values",
+                seed.text
+            );
+        }
+        assert!(
+            cell.iter()
+                .any(|(_, s)| flagged(s, &gaps.findings, &prefix, "stanford").is_empty()),
+            "{format} {kind}: the model flags every seed, so it is no gap"
+        );
+    }
+
     // The scan-time budget's workload: the same export, clean, with the 40 known values.
     let facts = support::read_json(&export.join("export.json"));
     assert_eq!(

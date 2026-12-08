@@ -1,7 +1,7 @@
 //! The stanford plugin, installed and run through the built CLI on generated exports.
 #[path = "../../../testdata/support.rs"]
 mod support;
-use support::{Cli, assert_success, flagged, seeds};
+use support::{Cli, STANFORD_GAPS as GAPS, assert_success, flagged, seeds};
 
 const REVISION: &str = "661b9c1c717d3165512d440abc3700c386aefab6";
 const KINDS: [&str; 4] = ["PERSON", "MEMBER_ID", "SUBSCRIBER_ID", "INSURANCE_ID"];
@@ -16,20 +16,6 @@ const FORMATS: [&str; 9] = [
     "lab",
     "notes",
 ];
-/// The (format, identifier type) pairs the model is measured not to flag in full: names
-/// written as separate components (FHIR, HL7, C-CDA, X12) or as `Last, First` (CSV), and
-/// HL7's subscriber and policy numbers. Known real values cover them in a workflow.
-/// Code is no gap: every named type seeded in it is flagged.
-const GAPS: [(&str, &str); 7] = [
-    ("fhir", "PERSON"),
-    ("hl7", "PERSON"),
-    ("ccda", "PERSON"),
-    ("x12", "PERSON"),
-    ("csv", "PERSON"),
-    ("hl7", "SUBSCRIBER_ID"),
-    ("hl7", "INSURANCE_ID"),
-];
-
 #[test]
 fn stanford_flags_seeded_clinical_identifiers_in_every_format_from_the_pinned_revision_offline() {
     let temp = tempfile::tempdir().unwrap();
