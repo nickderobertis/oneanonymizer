@@ -5,7 +5,9 @@ semver_check = true
 git_tag_name = "v{{ version }}"
 git_release_name = "v{{ version }}"
 features_always_increment_minor = true
-release_always = false
+# Every main push publishes any version not yet on its registry, so a first release and a
+# fix after a partly failed publish both go out; versions change only through release PRs.
+release_always = true
 release_commits = "(?s)^(feat|fix|perf)(\\([^)]+\\))?!?:|BREAKING CHANGE:"
 
 [[package]]
