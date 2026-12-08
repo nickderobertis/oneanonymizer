@@ -40,13 +40,30 @@ fn required_checks_match_the_ci_jobs() {
 }
 
 #[test]
-fn publishing_is_dormant_and_release_jobs_match_the_real_helper() {
+fn publishing_uses_the_pypi_token_and_release_jobs_match_the_real_helper() {
     let root = root();
     let release = yaml(&root.join(".github/workflows/release.yml"));
     let jobs = release["jobs"].as_object().unwrap();
     let publish = &jobs["publish-pypi"];
-    assert_eq!(publish["if"], "vars.PYPI_TRUSTED_PUBLISHER_READY == 'true'");
+    assert!(publish.get("if").is_none());
     assert_eq!(publish["environment"], "pypi");
+    assert_eq!(
+        publish["permissions"],
+        serde_json::json!({"contents": "read"})
+    );
+    let uploads: Vec<_> = publish["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|step| {
+            step["uses"]
+                .as_str()
+                .is_some_and(|action| action.starts_with("pypa/gh-action-pypi-publish@"))
+        })
+        .collect();
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0]["with"]["password"], "${{ secrets.PYPI_TOKEN }}");
+    assert_eq!(uploads[0]["with"]["skip-existing"], true);
     let builds: BTreeSet<_> = jobs
         .keys()
         .filter(|name| name.starts_with("build-"))
@@ -75,7 +92,7 @@ fn publishing_is_dormant_and_release_jobs_match_the_real_helper() {
             }
         }
     }
-    assert_eq!(oidc, [("release.yml".into(), "publish-pypi".into())]);
+    assert_eq!(oidc, Vec::<(String, String)>::new());
     let release_pr = yaml(&root.join(".github/workflows/release-plz.yml"));
     let steps = release_pr["jobs"]["release-pr"]["steps"]
         .as_array()
@@ -314,11 +331,12 @@ fn msrv_and_release_declarations_match_their_sources() {
             );
             assert_eq!(cli_manifest["package"]["name"].as_str(), Some(name));
             let publish = &workflow["jobs"]["publish-pypi"];
-            assert_eq!(publish["if"], "vars.PYPI_TRUSTED_PUBLISHER_READY == 'true'");
+            assert!(publisher.contains("PYPI_TOKEN"));
             assert!(publish["steps"].as_array().unwrap().iter().any(|step| {
                 step["uses"]
                     .as_str()
                     .is_some_and(|action| action.starts_with("pypa/gh-action-pypi-publish@"))
+                    && step["with"]["password"] == "${{ secrets.PYPI_TOKEN }}"
             }));
         }
     }

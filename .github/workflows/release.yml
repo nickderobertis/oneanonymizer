@@ -215,14 +215,12 @@ jobs:
 
 
   publish-pypi:
-    if: vars.PYPI_TRUSTED_PUBLISHER_READY == 'true'
     needs: [build-linux, build-linux-arm64, build-macos, build-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: pypi
     permissions:
       contents: read
-      id-token: write
     steps:
       - name: Download release wheels
         env:
@@ -230,7 +228,8 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
           REPOSITORY: ${{ github.repository }}
         run: gh release download "$TAG" --repo "$REPOSITORY" --pattern '*.whl' --dir dist
-      # llmlint: ignore[changed_behavior_has_e2e] Live publication belongs to the upstream action and cannot be replayed safely; parsed workflow tests hold the dormant gate and permissions (command envelope 52, c53).
+      # llmlint: ignore[changed_behavior_has_e2e] Live publication belongs to the upstream action and cannot be replayed safely; parsed workflow tests hold the token form and permissions (command envelope 52, c53).
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
+          password: ${{ secrets.PYPI_TOKEN }}
           skip-existing: true
