@@ -421,3 +421,61 @@ fn recipes_preserve_arguments_without_evaluating_shell_syntax() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("tier must be affected or all"));
     assert!(!marker.exists());
 }
+
+fn run_scripts(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                match child {
+                    Value::String(script) if key == "run" => found.push(script.clone()),
+                    _ => run_scripts(child, found),
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| run_scripts(item, found)),
+        _ => {}
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn every_workflow_just_invocation_resolves_against_the_justfile() {
+    let root = root();
+    let mut invocations = BTreeSet::new();
+    for entry in std::fs::read_dir(root.join(".github/workflows")).unwrap() {
+        let mut scripts = Vec::new();
+        run_scripts(&yaml(&entry.unwrap().path()), &mut scripts);
+        for script in scripts {
+            for line in script.lines().map(str::trim) {
+                if let Some(arguments) = line.strip_prefix("just ") {
+                    invocations.insert(arguments.to_owned());
+                }
+            }
+        }
+    }
+    for expected in ["lint", "lint-llm-diff", "ci-test"] {
+        assert!(
+            invocations
+                .iter()
+                .any(|arguments| arguments.split_whitespace().next() == Some(expected)),
+            "CI no longer runs {expected}"
+        );
+    }
+    let resolves = |arguments: &str| {
+        Command::new("just")
+            .current_dir(&root)
+            .arg("--dry-run")
+            .args(arguments.split_whitespace())
+            .env_remove("NX_BASE")
+            .output()
+            .unwrap()
+    };
+    for arguments in &invocations {
+        let out = resolves(arguments);
+        assert!(
+            out.status.success(),
+            "workflow runs `just {arguments}`, which the justfile refuses: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
