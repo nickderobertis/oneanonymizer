@@ -777,6 +777,14 @@ fn config_sdk_probe() {
     let flags: BTreeMap<String, Value> =
         serde_json::from_str(&std::env::var("ONEANONYMIZER_PROBE_FLAGS").unwrap()).unwrap();
     let settings = sdk::config_show(Path::new(&root), &flags).unwrap();
+    if std::env::var_os("ONEANONYMIZER_PROBE_PLUGINS").is_some() {
+        std::fs::write(
+            Path::new(&root).join("plugins-probe.json"),
+            serde_json::to_vec(&sdk::plugins_list(Path::new(&root), &settings).unwrap()).unwrap(),
+        )
+        .unwrap();
+    }
+
     std::fs::write(
         Path::new(&root).join("probe.json"),
         serde_json::to_vec(&settings).unwrap(),
@@ -1080,6 +1088,13 @@ fn ready_dependents_start_without_waiting_for_unrelated_steps() {
 
 #[test]
 fn operational_verbs_validate_list_check_and_recover_from_invalid_files() {
+    for name in ["", "UPPER", "../escape"] {
+        assert!(name.parse::<sdk::PluginName>().is_err());
+    }
+    for base in ["", "-main", "bad\0base"] {
+        assert!(base.parse::<sdk::DiffBase>().is_err());
+    }
+
     let h = Harness::new();
     h.workflow(json!({"a":{"uses":"fixture@1"}}));
     assert_eq!(
@@ -1098,6 +1113,14 @@ fn operational_verbs_validate_list_check_and_recover_from_invalid_files() {
     let status: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(status["name"], "fixture");
     assert_eq!(status["installed"], true);
+    let invalid_name = h.cli(&["plugins", "install", "../escape"], "");
+    assert_exit(&invalid_name, 2);
+    assert!(String::from_utf8_lossy(&invalid_name.stderr).contains("invalid plugin name"));
+    for base in ["--git-diff=", "--git-diff=-main"] {
+        let invalid = h.cli(&["scan", base], "");
+        assert_exit(&invalid, 2);
+        assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid diff base"));
+    }
     let directory = h.root().join("plugins/recovering");
     fs_copy(&h.root().join("plugins/fixture"), &directory);
     let manifest = std::fs::read_to_string(directory.join("oneanonymizer-plugin.toml"))
@@ -1156,4 +1179,48 @@ fn operational_verbs_validate_list_check_and_recover_from_invalid_files() {
     h.write("oneanonymizer.yaml", "unknown: {key: value}\n");
     assert!(sdk::config_show(h.root(), &BTreeMap::new()).is_err());
     assert_exit(&raw_cli(h.root(), &["config", "show"], "", &[]), 2);
+}
+
+#[test]
+fn home_directory_plugin_paths_resolve_through_sdk_and_cli() {
+    let h = Harness::new();
+    let plugin_home = h.root().join("plugins");
+    let flags = BTreeMap::from([("plugins.paths", json!(["~"]))]);
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "config_sdk_probe"])
+        .env("ONEANONYMIZER_CONFIG_PROBE", h.root())
+        .env(
+            "ONEANONYMIZER_PROBE_FLAGS",
+            serde_json::to_string(&flags).unwrap(),
+        )
+        .env("ONEANONYMIZER_PROBE_PLUGINS", "1")
+        .env("HOME", &plugin_home)
+        .env("USERPROFILE", &plugin_home)
+        .output()
+        .unwrap();
+    assert_exit(&out, 0);
+    let statuses: Value =
+        serde_json::from_slice(&std::fs::read(h.root().join("plugins-probe.json")).unwrap())
+            .unwrap();
+    assert_eq!(statuses[0]["name"], "fixture");
+    let out = raw_cli(
+        h.root(),
+        &["--plugins-paths", "~", "plugins", "list"],
+        "",
+        &[
+            ("HOME", plugin_home.to_str().unwrap()),
+            ("USERPROFILE", plugin_home.to_str().unwrap()),
+        ],
+    );
+    assert_exit(&out, 0);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("fixture"));
+    assert_exit(
+        &raw_cli(
+            h.root(),
+            &["--plugins-paths", "~/missing", "plugins", "list"],
+            "",
+            &[("HOME", plugin_home.to_str().unwrap())],
+        ),
+        2,
+    );
 }

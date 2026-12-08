@@ -47,6 +47,28 @@ fn copied_bootstrap_assets_match_the_pinned_provenance_manifest() {
                 .starts_with("skills/bootstrap/create-repo/")
         );
     }
+    let config = std::fs::read_to_string(root.join("llmlint.yml")).unwrap();
+    for rule in manifest["rules"].as_array().unwrap() {
+        let fixture =
+            std::fs::read_to_string(root.join(rule["fixture"].as_str().unwrap())).unwrap();
+        assert_eq!(
+            Sha256::digest(fixture.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            rule["sha256"]
+        );
+        let name = rule["name"].as_str().unwrap();
+        let start = config.find(&format!("  - name: {name}\n")).unwrap();
+        let end = config[start..].find("  # llmlint: ignore-end").unwrap() + start;
+        let copied = config[start..end].replace("    override: true\n", "");
+        assert_eq!(
+            copied.trim_end(),
+            fixture.trim_end(),
+            "{name} must remain identical to {}",
+            rule["source"]
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

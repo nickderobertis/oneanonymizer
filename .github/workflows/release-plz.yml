@@ -37,14 +37,13 @@ jobs:
         if: github.ref == 'refs/heads/main' && steps.guard.outputs.enabled == 'true'
         with:
           tool: release-plz@${{ steps.pins.outputs.release-plz }}
-      # llmlint: ignore[versioning_decoupled_from_building] Manager ruling a54 delegates tagging and publishing to release-plz, as onevcs and privateterms do; release-plz release performs both together by design.
       # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream release-plz owns transport, and committed local wheel-install and crate-package checks prove the artifacts.
       - name: Publish crates and tag the release
         if: github.ref == 'refs/heads/main' && steps.guard.outputs.enabled == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: release-plz release --git-token "$GITHUB_TOKEN"
+        run: release-plz release --git-token "$GITHUB_TOKEN" # llmlint: ignore[versioning_decoupled_from_building, changed_behavior_has_e2e] Manager ruling a54 delegates tagging and publication to release-plz, as onevcs and privateterms do; release-plz performs both by design. No registry or release write is authorized in dispatch; upstream transport and committed local wheel-install and package tests prove artifacts.
   release-pr:
     needs: release
     runs-on: ubuntu-latest

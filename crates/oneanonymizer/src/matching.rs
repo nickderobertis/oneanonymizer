@@ -178,78 +178,55 @@ pub(crate) fn literal_hits(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawPatterns {
+pub(crate) struct Patterns {
     #[serde(default)]
-    values: Vec<RawLiteral>,
+    values: Vec<Literal>,
     #[serde(default)]
-    regexes: Vec<RawPattern>,
+    regexes: Vec<Pattern>,
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawLiteral {
-    value: String,
-    label: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawPattern {
-    regex: String,
-    label: String,
-}
-
+#[serde(try_from = "String")]
 struct LiteralValue(String);
-impl LiteralValue {
-    fn parse(value: String) -> Result<Self> {
+impl TryFrom<String> for LiteralValue {
+    type Error = anyhow::Error;
+    fn try_from(value: String) -> Result<Self> {
         ensure!(!normalized(&value).is_empty(), "empty literal");
         Ok(Self(value))
     }
 }
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
 struct Label(String);
-impl Label {
-    fn parse(label: String) -> Result<Self> {
+impl TryFrom<String> for Label {
+    type Error = anyhow::Error;
+    fn try_from(label: String) -> Result<Self> {
         ensure!(!label.is_empty(), "empty pattern label");
         Ok(Self(label))
     }
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Literal {
     value: LiteralValue,
     label: Label,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Pattern {
+    #[serde(deserialize_with = "read_regex")]
     regex: Regex,
     label: Label,
 }
-pub(crate) struct Patterns {
-    values: Vec<Literal>,
-    regexes: Vec<Pattern>,
+fn read_regex<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Regex, D::Error> {
+    Regex::new(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
 }
 impl Patterns {
     pub(crate) fn parse(
         settings: &std::collections::BTreeMap<String, serde_json::Value>,
     ) -> Result<Self> {
-        let raw: RawPatterns = serde_json::from_value(serde_json::to_value(settings)?)?;
-        Ok(Self {
-            values: raw
-                .values
-                .into_iter()
-                .map(|v| {
-                    Ok(Literal {
-                        value: LiteralValue::parse(v.value)?,
-                        label: Label::parse(v.label)?,
-                    })
-                })
-                .collect::<Result<_>>()?,
-            regexes: raw
-                .regexes
-                .into_iter()
-                .map(|v| {
-                    Ok(Pattern {
-                        regex: Regex::new(&v.regex)?,
-                        label: Label::parse(v.label)?,
-                    })
-                })
-                .collect::<Result<_>>()?,
-        })
+        Ok(serde_json::from_value(serde_json::to_value(settings)?)?)
     }
     pub(crate) fn detect(&self, input: &Input) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();

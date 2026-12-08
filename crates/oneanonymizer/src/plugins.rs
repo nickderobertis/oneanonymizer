@@ -55,13 +55,6 @@ impl From<InstallationState> for bool {
     }
 }
 
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-}
-
 pub(crate) fn discover(
     root: &Path,
     settings: &Settings,
@@ -77,7 +70,7 @@ pub(crate) fn discover(
                 continue;
             }
             let manifest: PluginManifest = toml::from_str(&std::fs::read_to_string(&file)?)?;
-            ensure!(valid_name(&manifest.name), "invalid plugin name");
+            let _: crate::PluginName = manifest.name.parse()?;
             semver::Version::parse(&manifest.version)?;
             ensure!(
                 !manifest.command.is_empty() && manifest.command.iter().all(|v| !v.is_empty()),

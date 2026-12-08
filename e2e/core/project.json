@@ -1,9 +1,7 @@
 {
   "name": "core-e2e",
-  "implicitDependencies": [
-    "sdk",
-    "cli"
-  ],
+  "$comment": "llmlint: ignore[binary_e2e_is_its_own_crate] The acceptance criterion requires this same core fixture suite through both SDK and CLI, so a library change must select it.",
+  "implicitDependencies": ["sdk", "cli"],
   "targets": {
     "build": {
       "command": "cargo build -p oneanonymizer-core-e2e --locked"

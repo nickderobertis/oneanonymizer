@@ -55,5 +55,28 @@
       "template": "e2e/tooling/fixtures/create-repo/gate-time.sh.template",
       "template_sha256": "546f5eb0819a89678b7ecd6fc9dc413b15daad27bd7d54a790fed444e557d378"
     }
+  ],
+  "rules": [
+    {
+      "name": "versioning_decoupled_from_building",
+      "source": "skills/bootstrap/create-repo/assets/llmlint/buildout/releasing.llmlint.yml",
+      "source_sha256": "ff5b155d1747b06b028dbaa8d1cdd777b4186f0741e12fb672bff697ee9b9f99",
+      "fixture": "e2e/tooling/fixtures/create-repo/versioning_decoupled_from_building.txt",
+      "sha256": "784d5452fd0a85fda95ab06636a6173147bd1f470b1935ac5198ec5749204307"
+    },
+    {
+      "name": "coverage_combined_across_crates",
+      "source": "skills/bootstrap/create-repo/assets/llmlint/buildout/languages/rust.llmlint.yml",
+      "source_sha256": "2869418e4fb938ec18235b5f408ca20aaa228f60f82501f8039f286bffeef8f9",
+      "fixture": "e2e/tooling/fixtures/create-repo/coverage_combined_across_crates.txt",
+      "sha256": "4d372d339626065c79027252276575417b2d37e770c27db71f6ad6cab27e2fe0"
+    },
+    {
+      "name": "binary_e2e_is_its_own_crate",
+      "source": "skills/bootstrap/create-repo/assets/llmlint/buildout/intersections/rust-cli.llmlint.yml",
+      "source_sha256": "647886170653c32416f15323af9fb80b5d14910f020586eefc4fbd4ce9ff68ca",
+      "fixture": "e2e/tooling/fixtures/create-repo/binary_e2e_is_its_own_crate.txt",
+      "sha256": "b14db1576f071bdc31f4c8f22b251dc00223ab46d46af86b2ca281674a4502d4"
+    }
   ]
 }

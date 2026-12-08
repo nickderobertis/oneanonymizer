@@ -149,10 +149,13 @@ jobs:
         run: just release build-macos verify
 
   build-windows:
+    needs: [build-linux, build-linux-arm64, build-macos]
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
-      contents: write # upload this platform's archive to the GitHub Release
+      contents: write # upload this platform's wheel
+      actions: read
+      pull-requests: read
     env:
       TAG: ${{ github.event.release.tag_name }}
       GH_TOKEN: ${{ github.token }}
@@ -193,41 +196,6 @@ jobs:
       - name: Install and run the Windows artifacts from the registries
         run: just release build-windows verify
 
-  publish:
-    needs: [build-linux, build-linux-arm64, build-macos, build-windows]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-    env:
-      TAG: ${{ github.event.release.tag_name }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: astral-sh/setup-uv@v6
-      - name: Read the pinned tool versions
-        id: pins
-        shell: bash
-        run: |
-          tr -d '\r' < .github/ci-tool-versions | awk '
-            /^#/ || !NF { next }
-            /^[a-z0-9-]+=[A-Za-z0-9._+-]+$/ { print; next }
-            { print "malformed pin: " $0 > "/dev/stderr"; exit 1 }
-          ' >> "$GITHUB_OUTPUT"
-      - uses: extractions/setup-just@v2
-        with:
-          just-version: ${{ steps.pins.outputs.just }}
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ steps.pins.outputs.bun }}
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          cache-shared-key: test-linux
-          cache-save-if: false
       - name: Verify the publishable crate packages
         run: just release publish build
       - name: Install onevcs and onebudgetspec for the release tail
@@ -244,6 +212,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: onebudgetspec check budgets.yaml --label release-tail
+
 
   publish-pypi:
     if: vars.PYPI_TRUSTED_PUBLISHER_READY == 'true'

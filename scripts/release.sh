@@ -33,11 +33,11 @@ publish:build)
 	;;
 publish:verify) refuse 'crate verification belongs to release-plz; use publish build to verify packages' ;;
 esac
-expected=$(cargo metadata --no-deps --format-version 1 | bun -e 'const data = JSON.parse(await Bun.stdin.text()); const pkg = data.packages.find(p => p.name === "oneanonymizer-cli"); if (!pkg) throw new Error("CLI package missing"); console.log(pkg.version)') || refuse 'cannot resolve the CLI manifest version'
+expected=$(cargo metadata --no-deps --format-version 1 | bun -e 'const data = JSON.parse(await Bun.stdin.text()); const pkg = data.packages.find(p => p.name === "oneanonymizer-cli"); if (!pkg) throw new Error("CLI package missing"); console.log(pkg.version)') || refuse 'cannot resolve the CLI manifest version; repair Cargo.toml and rerun cargo metadata'
 binary=dist/smoke/bin/oneanonymizer
 [ -f "$binary" ] || binary=dist/smoke/Scripts/oneanonymizer.exe
 if ! actual=$("$binary" --version 2>&1); then
-	refuse "installed CLI failed: $actual"
+	refuse "installed CLI failed: $actual; rebuild the wheel and recreate dist/smoke"
 fi
-[ "$actual" = "oneanonymizer-cli $expected" ] || refuse "installed CLI version $actual differs from expected $expected"
+[ "$actual" = "oneanonymizer-cli $expected" ] || refuse "installed CLI version $actual differs from expected $expected; rebuild and download the wheel matching Cargo.toml"
 printf '%s\n' "$actual"
