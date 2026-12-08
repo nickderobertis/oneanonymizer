@@ -371,3 +371,53 @@ fn cache_headroom_families_match_warm_pruning_and_ci_cache_keys() {
         .collect();
     assert_eq!(warm_keys, ci_keys);
 }
+
+#[cfg(unix)]
+#[test]
+fn recipes_preserve_arguments_without_evaluating_shell_syntax() {
+    let root = root();
+    let found = bash::command()
+        .unwrap()
+        .args(["-c", "command -v just"])
+        .output()
+        .unwrap();
+    assert!(found.status.success());
+    let just = String::from_utf8(found.stdout).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let marker = temp.path().join("unexpected");
+    let injection = format!("$(touch {})", marker.display());
+    for recipe in ["lint-llm", "lint-llm-validate"] {
+        let out = Command::new(just.trim())
+            .current_dir(&root)
+            .args([recipe, "--help", &injection])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!marker.exists(), "{recipe} evaluated its argument");
+    }
+    let out = Command::new(just.trim())
+        .current_dir(&root)
+        .args([
+            "release",
+            &format!("invalid{injection}"),
+            &format!("invalid{injection}"),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown job"));
+    assert!(!marker.exists());
+    let out = Command::new(just.trim())
+        .current_dir(root)
+        .arg("ci-test")
+        .env("ONEANONYMIZER_CHECK_TIER", format!("--help {injection}"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("tier must be affected or all"));
+    assert!(!marker.exists());
+}

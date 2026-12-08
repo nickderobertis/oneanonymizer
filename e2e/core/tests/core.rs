@@ -2715,4 +2715,101 @@ fn maximum_timeout_scans_and_plugin_failures_do_not_overflow() {
     }
 }
 
+#[test]
+fn hidden_inputs_git_metadata_and_subdirectory_paths_use_their_real_sources() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    assert!(
+        Command::new("git")
+            .current_dir(h.root())
+            .args(["init", "--quiet"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::create_dir_all(h.root().join("samples/.git")).unwrap();
+    h.write("samples/.hidden", "CANARY");
+    h.write("samples/.git/synthetic", "CANARY");
+    let inputs = sdk::read_inputs(
+        h.root(),
+        &sdk::InputOptions {
+            paths: vec!["samples".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0].source, "samples/.hidden");
+    assert_eq!(
+        sdk::scan(h.root(), &h.settings(), &inputs, &h.options())
+            .unwrap()
+            .exit_code(),
+        1
+    );
+    let out = h.cli(
+        &[
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "--format",
+            "json",
+            "samples",
+        ],
+        "",
+    );
+    assert_exit(&out, 1);
+    let rows: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["source"], "samples/.hidden");
+    h.write("samples/note.txt", "CANARY");
+    h.write("samples/note.json", "{\"leaf\":\"CANARY\"}");
+    h.write("oneanonymizer.yaml", &json!({"plugins":{"paths":[h.root().join("plugins")],"data_dir":h.root().join("data"),"timeout_secs":1},"privateterms":{"fallback_dir":h.root().join("fallback")}}).to_string());
+    let cwd = h.root().join("samples");
+    for args in [
+        vec![
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "--format",
+            "json",
+            "note.txt",
+        ],
+        vec![
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "--format",
+            "json",
+            "--json",
+            "note.json",
+        ],
+    ] {
+        let out = raw_cli(&cwd, &args, "", &[]);
+        assert_exit(&out, 1);
+        let finding: Value =
+            serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap())
+                .unwrap();
+        if args.contains(&"--json") {
+            assert_eq!(finding["source"], "/leaf");
+        } else {
+            assert_eq!(
+                Path::new(finding["source"].as_str().unwrap()),
+                cwd.join("note.txt")
+            );
+        }
+    }
+    assert_exit(
+        &raw_cli(
+            &cwd,
+            &["scan", "--workflow", "workflow.yaml", "missing.txt"],
+            "",
+            &[],
+        ),
+        2,
+    );
+}
+
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]

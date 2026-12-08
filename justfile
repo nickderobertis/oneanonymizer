@@ -13,7 +13,7 @@ bootstrap-shell-tools:
 check tier="affected": && (test-e2e tier) (budgets tier)
     {{ if tier == "all" { "bunx nx run-many" } else { "bunx nx affected --base=" + base } }} -t format lint typecheck test build coverage
 ci-test tier=env_var_or_default("ONEANONYMIZER_CHECK_TIER", "affected"):
-    just check {{tier}}
+    just check {{if tier == "all" { "all" } else if tier == "affected" { "affected" } else { error("tier must be affected or all") }}}
 ci-warm:
     bunx nx run-many --skip-nx-cache -t build test-compile coverage-build
 test:
@@ -35,7 +35,7 @@ supply-chain:
 msrv:
     cargo +1.89 check --workspace --locked --all-targets
 release job phase:
-    bash scripts/release.sh {{job}} {{phase}}
+    bash scripts/release.sh {{quote(job)}} {{quote(phase)}}
 budgets tier="affected":
     bunx onebudgetspec check budgets.yaml --exclude-label release-tail --exclude-label host-variable
     {{ if tier == "all" { "bunx nx run-many" } else { "bunx nx affected --base=" + base } }} -t budgets budgets-host
@@ -46,9 +46,11 @@ setup-llmlint:
     bash scripts/setup-llmlint.sh
 session-setup:
     bash scripts/session-setup.sh
+[positional-arguments]
 lint-llm *paths:
-    llmlint {{paths}}
+    llmlint "$@"
 lint-llm-diff:
     llmlint --diff --diff-base origin/main
+[positional-arguments]
 lint-llm-validate *args:
-    llmlint validate {{args}}
+    llmlint validate "$@"
