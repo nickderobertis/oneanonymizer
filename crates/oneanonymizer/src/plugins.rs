@@ -427,7 +427,9 @@ impl Session {
     }
     fn receive(&self) -> Result<Value> {
         match self.lines.recv_timeout(self.timeout) {
-            Ok(line) => Ok(serde_json::from_str(&line?).context("malformed JSON plugin response")?),
+            Ok(line) => {
+                Ok(crate::strict_json::parse(&line?).context("malformed JSON plugin response")?)
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => bail!("plugin {} timed out", self.name),
             Err(_) => bail!("plugin {} crashed or closed stdout", self.name),
         }

@@ -153,7 +153,8 @@ fn validate(root: &Path, settings: &Settings, wire: &Workflow) -> Result<Validat
 }
 
 fn read_map(path: &Path) -> Result<ReplacementMap> {
-    let map: ReplacementMap = serde_json::from_slice(&std::fs::read(path)?)?;
+    let map: ReplacementMap =
+        serde_json::from_value(crate::strict_json::parse(&std::fs::read_to_string(path)?)?)?;
     for (real, fake) in &map {
         ensure!(
             !normalized(real).is_empty() && !normalized(fake).is_empty(),

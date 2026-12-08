@@ -177,7 +177,11 @@ pub fn read_inputs(root: &Path, options: &InputOptions) -> Result<Vec<Input>> {
                 _ => {}
             }
         }
-        leaves(&serde_json::from_str(&text)?, String::new(), &mut inputs);
+        leaves(
+            &crate::strict_json::parse(&text)?,
+            String::new(),
+            &mut inputs,
+        );
     }
     for path in &options.paths {
         let full = root.join(path);

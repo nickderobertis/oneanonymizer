@@ -115,7 +115,7 @@ fn exclusive_ignore_schema(schema: &mut schemars::Schema) {
 impl<'de> Deserialize<'de> for Ignore {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error;
-        let mut fields = std::collections::BTreeMap::<String, Value>::deserialize(deserializer)?;
+        let mut fields = crate::strict_json::unique_object::<D, Value>(deserializer)?;
         let value = fields.remove("value");
         let pattern = fields.remove("pattern");
         let matcher = match (value, pattern) {

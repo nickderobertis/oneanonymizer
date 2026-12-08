@@ -1820,7 +1820,7 @@ fn plugin_protocol_rejects_bad_identity_responses_and_shutdowns() {
             .replace("\"fixture\"", "\"fixture_handshake\""),
     )
     .unwrap();
-    for mode in ["name", "version", "labels", "structure"] {
+    for mode in ["name", "version", "labels", "structure", "duplicate"] {
         std::fs::write(directory.join("handshake-mode"), mode).unwrap();
         let env = h.root().join("data/plugins/fixture_handshake/1.0.0");
         if env.exists() {
@@ -1830,7 +1830,9 @@ fn plugin_protocol_rejects_bad_identity_responses_and_shutdowns() {
         h.workflow(json!({"a":{"uses":"fixture_handshake"}}));
         let error = h.sdk("CANARY").unwrap_err().to_string();
         assert!(
-            error.contains(if mode == "structure" {
+            error.contains(if mode == "duplicate" {
+                "malformed JSON plugin response"
+            } else if mode == "structure" {
                 "malformed plugin handshake"
             } else {
                 "handshake does not match manifest"
@@ -1844,6 +1846,7 @@ fn plugin_protocol_rejects_bad_identity_responses_and_shutdowns() {
     }
     for mode in [
         "wrong-id",
+        "duplicate-response",
         "invalid-structure",
         "empty-span",
         "reversed-span",
@@ -1857,6 +1860,7 @@ fn plugin_protocol_rejects_bad_identity_responses_and_shutdowns() {
         h.workflow(json!({"a":{"uses":"fixture","with":{"mode":mode}}}));
         let expected = match mode {
             "wrong-id" => "response id mismatch",
+            "duplicate-response" => "malformed JSON plugin response",
             "invalid-structure" => "malformed detect response",
             "shutdown-crash" => "crashed on shutdown",
             "shutdown-timeout" => "timed out during shutdown",
@@ -2809,6 +2813,117 @@ fn hidden_inputs_git_metadata_and_subdirectory_paths_use_their_real_sources() {
             &[],
         ),
         2,
+    );
+}
+
+#[test]
+fn duplicate_json_members_maps_and_ignore_fields_are_errors_then_recover() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    for text in [
+        r#"{"leaf":"CANARY","leaf":"safe"}"#,
+        r#"{"nested":[{"leaf":"CANARY","leaf":"safe"}]}"#,
+    ] {
+        let error = sdk::read_inputs(
+            h.root(),
+            &sdk::InputOptions {
+                json: Some("-".into()),
+                stdin: Some(text.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("duplicate object key"));
+        let out = h.cli(
+            &["scan", "--workflow", "workflow.yaml", "--json", "-"],
+            text,
+        );
+        assert_exit(&out, 2);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("duplicate object key"));
+    }
+    h.write(
+        "map.json",
+        r#"{"Jane Canary":"Ava Synthetic","Jane Canary":"Bea Synthetic"}"#,
+    );
+    let options = sdk::ScanOptions {
+        replacement_maps: vec!["map.json".into()],
+        ..h.options()
+    };
+    let inputs = [sdk::Input {
+        source: "<stdin>".into(),
+        text: "Jane Canary".into(),
+        line: None,
+    }];
+    assert!(
+        sdk::scan(h.root(), &h.settings(), &inputs, &options)
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate object key")
+    );
+    assert!(sdk::ignores_sync(h.root(), &h.settings(), &["map.json".into()]).is_err());
+    assert_exit(
+        &h.cli(
+            &[
+                "scan",
+                "--workflow",
+                "workflow.yaml",
+                "--replacement-map",
+                "map.json",
+            ],
+            "Jane Canary",
+        ),
+        2,
+    );
+    assert_exit(
+        &h.cli(&["ignores", "sync", "--replacement-map", "map.json"], ""),
+        2,
+    );
+    for entry in [
+        r#"{"value":"CANARY","value":"safe","reason":"synthetic"}"#,
+        r#"{"value":"CANARY","reason":"first","reason":"second"}"#,
+        r#"{"value":"CANARY","labels":["MARKER"],"labels":["OTHER"],"reason":"synthetic"}"#,
+    ] {
+        assert!(serde_json::from_str::<sdk::Ignore>(entry).is_err());
+        h.write(
+            ".oneanonymizer-ignore.yaml",
+            &format!("{{\"schema_version\":1,\"ignores\":[{entry}]}}"),
+        );
+        assert!(h.sdk("CANARY").is_err());
+        assert_exit(
+            &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+            2,
+        );
+    }
+    h.write(
+        ".oneanonymizer-ignore.yaml",
+        "schema_version: 1\nignores: []\n",
+    );
+    h.write("map.json", r#"{"Jane Canary":"Ava Synthetic"}"#);
+    assert_eq!(
+        sdk::scan(h.root(), &h.settings(), &inputs, &options)
+            .unwrap()
+            .exit_code(),
+        1
+    );
+    assert_exit(
+        &h.cli(
+            &[
+                "scan",
+                "--workflow",
+                "workflow.yaml",
+                "--replacement-map",
+                "map.json",
+            ],
+            "Jane Canary",
+        ),
+        1,
+    );
+    assert_exit(
+        &h.cli(
+            &["scan", "--workflow", "workflow.yaml", "--json", "-"],
+            r#"{"leaf":"CANARY","number":1.5,"flag":true,"nil":null,"array":[1,-2,3.5]}"#,
+        ),
+        1,
     );
 }
 

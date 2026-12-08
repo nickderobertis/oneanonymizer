@@ -24,7 +24,10 @@ for line in sys.stdin:
             hello["labels"] = ["UNDECLARED"]
         elif handshake_mode == "structure":
             hello = {"protocol": 1}
-        print(json.dumps(hello), flush=True)
+        if handshake_mode == "duplicate":
+            print(json.dumps(hello)[:-1] + ", \"protocol\": 1}", flush=True)
+        else:
+            print(json.dumps(hello), flush=True)
     elif request["op"] == "shutdown":
         if mode == "shutdown-crash":
             sys.exit(3)
@@ -64,6 +67,9 @@ for line in sys.stdin:
             for match in re.finditer(re.escape(marker), request["text"]):
                 findings.append(dict(start=match.start(), end=match.end(), label=settings.get("label", "MARKER"), score=settings.get("score", 0.9)))
         response = dict(id=request["id"], findings=findings)
+        if mode == "duplicate-response":
+            print(json.dumps(response)[:-1] + ", \"findings\": []}", flush=True)
+            continue
         if mode == "wrong-id":
             response["id"] = "different"
         elif mode == "invalid-structure":

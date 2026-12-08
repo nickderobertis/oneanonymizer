@@ -5,6 +5,7 @@ mod domain;
 mod inputs;
 mod matching;
 mod plugins;
+mod strict_json;
 mod workflow;
 
 pub use config::{
