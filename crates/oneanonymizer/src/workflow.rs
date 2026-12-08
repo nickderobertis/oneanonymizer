@@ -1,6 +1,7 @@
 //! Validate the complete graph before opening subprocesses, then execute ready steps.
 use crate::{
     Finding, Ignore, IgnoreFile, IgnoreMatcher, Input, ReplacementMap, Settings, Step, Workflow,
+    domain::{DetectorReference, Label, RequestId, StepId},
     matching::{Patterns, literal_hits, normalized},
     plugins::{self, Session},
 };
@@ -28,11 +29,46 @@ impl ScanResult {
     }
 }
 
-struct ValidatedWorkflow(Workflow);
-impl std::ops::Deref for ValidatedWorkflow {
-    type Target = Workflow;
-    fn deref(&self) -> &Self::Target {
-        &self.0
+struct ValidatedWorkflow {
+    steps: BTreeMap<StepId, GraphStep>,
+}
+struct GraphStep {
+    step: Step,
+    detector: DetectorReference,
+    needs: Vec<StepId>,
+}
+impl std::ops::Deref for GraphStep {
+    type Target = Step;
+    fn deref(&self) -> &Step {
+        &self.step
+    }
+}
+impl ValidatedWorkflow {
+    fn from_wire(workflow: &Workflow) -> Result<Self> {
+        ensure!(
+            workflow.schema_version == 1,
+            "unsupported workflow schema version {}",
+            workflow.schema_version
+        );
+        let mut steps = BTreeMap::new();
+        for (id, step) in &workflow.steps {
+            let id: StepId = id.parse()?;
+            let needs = step
+                .needs
+                .iter()
+                .map(|id| id.parse())
+                .collect::<Result<Vec<_>>>()?;
+            let detector = step.uses.parse()?;
+            steps.insert(
+                id,
+                GraphStep {
+                    step: step.clone(),
+                    detector,
+                    needs,
+                },
+            );
+        }
+        Ok(Self { steps })
     }
 }
 
@@ -49,22 +85,10 @@ fn load_workflow(root: &Path, path: Option<&Path>) -> Result<Workflow> {
     }
 }
 
-fn layers(workflow: &Workflow) -> Result<Vec<Vec<String>>> {
-    ensure!(
-        workflow.schema_version == 1,
-        "unsupported workflow schema version {}",
-        workflow.schema_version
-    );
+fn layers(workflow: &ValidatedWorkflow) -> Result<Vec<Vec<StepId>>> {
     let mut done = BTreeSet::new();
     let mut result = Vec::new();
-    for (id, step) in &workflow.steps {
-        ensure!(
-            !id.is_empty()
-                && id
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'),
-            "invalid step id {id}"
-        );
+    for step in workflow.steps.values() {
         for need in &step.needs {
             ensure!(workflow.steps.contains_key(need), "unknown needs id {need}");
         }
@@ -92,12 +116,14 @@ pub fn workflow_validate(root: &Path, settings: &Settings, path: &Path) -> Resul
     Ok(workflow)
 }
 
-fn validate(root: &Path, settings: &Settings, workflow: &Workflow) -> Result<()> {
-    layers(workflow)?;
+fn validate(root: &Path, settings: &Settings, wire: &Workflow) -> Result<ValidatedWorkflow> {
+    let workflow = ValidatedWorkflow::from_wire(wire)?;
+    layers(&workflow)?;
     let available = plugins::discover(root, settings)?;
     for step in workflow.steps.values() {
-        let (name, range) = split_uses(&step.uses);
-        match name {
+        let name = &step.detector.name;
+        let range = step.detector.range.as_ref();
+        match name.as_ref() {
             "patterns" => {
                 Patterns::parse(&step.settings)?;
                 ensure!(range.is_none(), "built-ins are not versioned plugins");
@@ -119,11 +145,7 @@ fn validate(root: &Path, settings: &Settings, workflow: &Workflow) -> Result<()>
             }
         }
     }
-    Ok(())
-}
-fn split_uses(uses: &str) -> (&str, Option<&str>) {
-    uses.split_once('@')
-        .map_or((uses, None), |(name, range)| (name, Some(range)))
+    Ok(workflow)
 }
 
 fn read_map(path: &Path) -> Result<ReplacementMap> {
@@ -255,17 +277,22 @@ fn private_matcher(root: &Path, settings: &Settings) -> Result<privateterms::Mat
 fn run_step(
     root: &Path,
     settings: &Settings,
-    step: &Step,
+    step: &GraphStep,
     inputs: &[Input],
     values: &[String],
 ) -> Result<Vec<Finding>> {
-    let name = split_uses(&step.uses).0;
+    let name = &step.detector.name;
     let mut findings = Vec::new();
-    match name {
+    match name.as_ref() {
         "known-values" => {
             for input in inputs {
                 for value in values {
-                    findings.extend(literal_hits(input, value, "KNOWN_VALUE", name)?);
+                    findings.extend(literal_hits(
+                        input,
+                        value,
+                        &Label::try_from("KNOWN_VALUE".to_owned())?,
+                        name,
+                    )?);
                 }
             }
         }
@@ -283,7 +310,7 @@ fn run_step(
                         input,
                         input.text[..hit.span.start].chars().count(),
                         input.text[..hit.span.end].chars().count(),
-                        "PRIVATE_TERM",
+                        &Label::try_from("PRIVATE_TERM".to_owned())?,
                         name,
                         1.0,
                     ));
@@ -296,18 +323,25 @@ fn run_step(
                 .get(name)
                 .context("plugin disappeared after validation")?;
             let mut session = Session::start(root, settings, plugin)?;
+            let labels = plugin
+                .manifest
+                .labels
+                .iter()
+                .cloned()
+                .map(Label::try_from)
+                .collect::<Result<Vec<_>>>()?;
             for (index, input) in inputs.iter().enumerate() {
                 findings.extend(session.detect(
                     input,
-                    &index.to_string(),
+                    &RequestId::for_input(index),
                     &step.settings,
-                    &plugin.manifest.labels,
+                    &labels,
                 )?);
             }
             session.shutdown()?;
         }
     }
-    if name != "known-values" {
+    if name.as_ref() != "known-values" {
         findings.retain(|f| {
             step.policy.min_score.is_none_or(|min| f.score >= min)
                 && (step.policy.labels.is_empty() || step.policy.labels.contains(&f.label))
@@ -325,8 +359,7 @@ pub fn scan(
     options: &ScanOptions,
 ) -> Result<ScanResult> {
     let workflow = load_workflow(root, options.workflow.as_deref())?;
-    validate(root, settings, &workflow)?;
-    let workflow = ValidatedWorkflow(workflow);
+    let workflow = validate(root, settings, &workflow)?;
     let ignores = read_ignores(&settings.path(crate::config::SettingKey::IgnoresPath, root))?;
     let mut values = Vec::new();
     for path in &options.known_values {
@@ -340,8 +373,8 @@ pub fn scan(
     for path in &options.replacement_maps {
         values.extend(read_map(&root.join(path))?.into_keys());
     }
-    let mut completed: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
-    let mut ancestors: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut completed: BTreeMap<StepId, Vec<Finding>> = BTreeMap::new();
+    let mut ancestors: BTreeMap<StepId, BTreeSet<StepId>> = BTreeMap::new();
     for layer in layers(&workflow)? {
         for id in layer {
             let mut deps = BTreeSet::new();
@@ -373,7 +406,7 @@ pub fn scan(
                     .iter()
                     .map(|input| {
                         let mut chars: Vec<_> = input.text.chars().collect();
-                        if split_uses(&step.uses).0 != "known-values" {
+                        if step.detector.name.as_ref() != "known-values" {
                             for dep in &ancestors[&id] {
                                 for finding in &completed[dep] {
                                     if finding.source == input.source && finding.line == input.line
@@ -418,7 +451,12 @@ pub fn scan(
     let mut findings: Vec<_> = completed.into_values().flatten().collect();
     for input in inputs {
         for value in &values {
-            findings.extend(literal_hits(input, value, "KNOWN_VALUE", "known-values")?);
+            findings.extend(literal_hits(
+                input,
+                value,
+                &Label::try_from("KNOWN_VALUE".to_owned())?,
+                &"known-values".parse()?,
+            )?);
         }
     }
     findings.sort_by(|a, b| {

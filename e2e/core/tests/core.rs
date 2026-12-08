@@ -1409,6 +1409,25 @@ fn manifests_and_config_reject_invalid_boundary_inputs_before_execution() {
     }
     std::fs::write(&path, original).unwrap();
     assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
+    for steps in [
+        json!({"INVALID":{"uses":"fixture"}}),
+        json!({"a":{"uses":"fixture@1.2.3.4"}}),
+        json!({"a":{"uses":"fixture@x"}}),
+        json!({"a":{"uses":"patterns","with":{"values":[{"value":"CANARY","label":""}]}}}),
+    ] {
+        h.workflow(steps);
+        assert!(h.sdk("CANARY").is_err());
+        assert_exit(
+            &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+            2,
+        );
+    }
+    h.workflow(json!({"a":{"uses":"fixture@1.0.0"}}));
+    assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
+    assert_exit(
+        &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+        1,
+    );
     for invalid in ["unknown: {}\n", "plugins: {}\n"] {
         h.write("oneanonymizer.yaml", invalid);
         let error = sdk::config_show(h.root(), &BTreeMap::new()).unwrap_err();

@@ -1,5 +1,5 @@
 //! Normalized matching keeps original character coordinates through transformations.
-use crate::{Finding, Input};
+use crate::{Finding, Input, PluginName, domain::Label};
 use anyhow::{Result, ensure};
 use jiff::civil::Date;
 use regex::Regex;
@@ -41,23 +41,23 @@ pub(crate) fn finding(
     input: &Input,
     start: usize,
     end: usize,
-    label: &str,
-    plugin: &str,
+    label: &Label,
+    plugin: &PluginName,
     score: f64,
 ) -> Finding {
     Finding {
         source: input.source.as_str().into_owned(),
         start,
         end,
-        label: label.into(),
-        plugin: plugin.into(),
+        label: label.as_ref().into(),
+        plugin: plugin.as_ref().into(),
         score,
         value: input.text.chars().skip(start).take(end - start).collect(),
         line: input.line,
     }
 }
 
-fn regex_hits(input: &Input, regex: &Regex, label: &str, plugin: &str) -> Vec<Finding> {
+fn regex_hits(input: &Input, regex: &Regex, label: &Label, plugin: &PluginName) -> Vec<Finding> {
     regex
         .find_iter(&input.text)
         .map(|m| {
@@ -76,8 +76,8 @@ fn regex_hits(input: &Input, regex: &Regex, label: &str, plugin: &str) -> Vec<Fi
 pub(crate) fn literal_hits(
     input: &Input,
     value: &str,
-    label: &str,
-    plugin: &str,
+    label: &Label,
+    plugin: &PluginName,
 ) -> Result<Vec<Finding>> {
     let key = normalized(value);
     ensure!(!key.is_empty(), "blocked values must not be empty");
@@ -195,16 +195,6 @@ impl TryFrom<String> for LiteralValue {
     }
 }
 #[derive(Deserialize)]
-#[serde(try_from = "String")]
-struct Label(String);
-impl TryFrom<String> for Label {
-    type Error = anyhow::Error;
-    fn try_from(label: String) -> Result<Self> {
-        ensure!(!label.is_empty(), "empty pattern label");
-        Ok(Self(label))
-    }
-}
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Literal {
     value: LiteralValue,
@@ -234,16 +224,16 @@ impl Patterns {
             findings.extend(literal_hits(
                 input,
                 &literal.value.0,
-                &literal.label.0,
-                "patterns",
+                &literal.label,
+                &"patterns".parse()?,
             )?);
         }
         for pattern in &self.regexes {
             findings.extend(regex_hits(
                 input,
                 &pattern.regex,
-                &pattern.label.0,
-                "patterns",
+                &pattern.label,
+                &"patterns".parse()?,
             ));
         }
         Ok(findings)

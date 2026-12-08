@@ -1,6 +1,8 @@
 //! Tool-specific manifests, isolated installs and the protocol v1 subprocess boundary.
 use crate::{
-    DetectResponse, Finding, HelloResponse, Input, PluginManifest, PluginRequest, Settings,
+    DetectResponse, Finding, HelloResponse, Input, PluginManifest, PluginName, PluginRequest,
+    Settings,
+    domain::{Label, RequestId, VersionRange},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -58,7 +60,7 @@ impl From<InstallationState> for bool {
 pub(crate) fn discover(
     root: &Path,
     settings: &Settings,
-) -> Result<BTreeMap<String, DiscoveredPlugin>> {
+) -> Result<BTreeMap<PluginName, DiscoveredPlugin>> {
     let mut plugins = BTreeMap::new();
     for parent in settings.paths(crate::config::SettingKey::PluginsPaths, root) {
         for entry in std::fs::read_dir(&parent)
@@ -70,7 +72,7 @@ pub(crate) fn discover(
                 continue;
             }
             let manifest: PluginManifest = toml::from_str(&std::fs::read_to_string(&file)?)?;
-            let _: crate::PluginName = manifest.name.parse()?;
+            let name: PluginName = manifest.name.parse()?;
             semver::Version::parse(&manifest.version)?;
             ensure!(
                 !manifest.command.is_empty() && manifest.command.iter().all(|v| !v.is_empty()),
@@ -102,7 +104,7 @@ pub(crate) fn discover(
                     "plugin requirements must be pinned: {requirement}"
                 );
             }
-            let name = manifest.name.clone();
+
             ensure!(
                 plugins
                     .insert(
@@ -233,13 +235,14 @@ pub fn plugins_check(root: &Path, settings: &Settings) -> Result<Vec<PluginStatu
 pub fn plugins_install(
     root: &Path,
     settings: &Settings,
+    // llmlint: ignore[invalid_states_unrepresentable] a110 preserves this fixed public SDK signature; each name is immediately converted to PluginName before lookup or execution.
     names: &[String],
 ) -> Result<Vec<PluginStatus>> {
     let available = discover(root, settings)?;
     for name in names {
         let name: crate::PluginName = name.parse()?;
         let plugin = available
-            .get(name.as_ref())
+            .get(&name)
             .with_context(|| format!("unknown plugin {name}"))?;
         let env = environment(root, settings, &plugin.manifest);
         if env.join("installed.json").is_file() {
@@ -303,26 +306,15 @@ pub fn plugins_install(
     plugins_list(root, settings)
 }
 
-pub(crate) fn check_range(plugin: &DiscoveredPlugin, range: Option<&str>) -> Result<()> {
+pub(crate) fn check_range(plugin: &DiscoveredPlugin, range: Option<&VersionRange>) -> Result<()> {
     if let Some(range) = range {
-        let pieces: Vec<_> = range.split('.').collect();
-        ensure!(
-            (1..=3).contains(&pieces.len())
-                && pieces
-                    .iter()
-                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())),
-            "invalid plugin version range @{range}"
-        );
         let version = semver::Version::parse(&plugin.manifest.version)?;
-        let actual = [version.major, version.minor, version.patch];
-        for (expected, actual) in pieces.iter().zip(actual) {
-            ensure!(
-                expected.parse::<u64>()? == actual,
-                "plugin {} version {} does not match @{range}",
-                plugin.manifest.name,
-                version
-            );
-        }
+        ensure!(
+            range.matches(&version),
+            "plugin {} version {} does not match @{range}",
+            plugin.manifest.name,
+            version
+        );
     }
     ensure!(
         plugin.manifest.protocols.contains(&1),
@@ -429,38 +421,34 @@ impl Session {
     pub(crate) fn detect(
         &mut self,
         input: &Input,
-        id: &str,
+        id: &RequestId,
         settings: &BTreeMap<String, Value>,
-        labels: &[String],
+        labels: &[Label],
     ) -> Result<Vec<Finding>> {
         self.send(&PluginRequest::Detect {
             protocol: 1,
-            id: id.into(),
+            id: id.as_str().into(),
             text: input.text.clone(),
             settings: settings.clone(),
         })?;
         let response: DetectResponse =
             serde_json::from_value(self.receive()?).context("malformed detect response")?;
-        ensure!(response.id == id, "plugin response id mismatch");
+        ensure!(response.id == id.as_str(), "plugin response id mismatch");
         response
             .findings
             .into_iter()
             .map(|f| {
+                let label = Label::try_from(f.label)?;
                 ensure!(
                     f.start < f.end
                         && f.end <= input.text.chars().count()
                         && f.score.is_finite()
                         && (0.0..=1.0).contains(&f.score)
-                        && labels.contains(&f.label),
+                        && labels.contains(&label),
                     "invalid plugin finding span, label or score"
                 );
                 Ok(crate::matching::finding(
-                    input,
-                    f.start,
-                    f.end,
-                    &f.label,
-                    self.name.as_ref(),
-                    f.score,
+                    input, f.start, f.end, &label, &self.name, f.score,
                 ))
             })
             .collect()
