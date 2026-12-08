@@ -5,7 +5,11 @@
   ],
   "targets": {
     "build": {
-      "command": "cargo build -p oneanonymizer-cli --locked"
+      "command": "cargo build -p oneanonymizer-cli --locked",
+      "outputs": [
+        "{workspaceRoot}/target/debug/oneanonymizer",
+        "{workspaceRoot}/target/debug/oneanonymizer.exe"
+      ]
     },
     "format": {
       "command": "cargo fmt -p oneanonymizer-cli --check"
