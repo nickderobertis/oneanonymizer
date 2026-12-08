@@ -322,3 +322,52 @@ fn msrv_and_release_declarations_match_their_sources() {
         }
     }
 }
+
+#[test]
+fn cache_headroom_families_match_warm_pruning_and_ci_cache_keys() {
+    let root = root();
+    let warm = yaml(&root.join(".github/workflows/rust-cache-warm.yml"));
+    let mut families = BTreeSet::new();
+    let mut warm_keys = BTreeSet::new();
+    for job in warm["jobs"].as_object().unwrap().values() {
+        let steps = job["steps"].as_array().unwrap();
+        let key = steps
+            .iter()
+            .find_map(|step| step["with"]["cache-shared-key"].as_str())
+            .unwrap();
+        warm_keys.insert(key.to_owned());
+        let family = steps
+            .iter()
+            .filter_map(|step| step["run"].as_str())
+            .find_map(|run| run.strip_prefix("bun scripts/actions-cache-prune.mjs --family "))
+            .unwrap()
+            .trim();
+        assert_eq!(family, format!("v0-rust-{key}-"));
+        families.insert(family.to_owned());
+    }
+    let budgets = yaml(&root.join("budgets.yaml"));
+    let budget = budgets["budgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|budget| budget["id"] == "oneanonymizer-cache-headroom")
+        .unwrap();
+    let arguments = budget["command"].as_array().unwrap();
+    let measured: BTreeSet<_> = arguments
+        .windows(2)
+        .filter(|pair| pair[0] == "--family")
+        .map(|pair| pair[1].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(measured, families);
+    let ci = yaml(&root.join(".github/workflows/ci.yml"));
+    let ci_keys: BTreeSet<_> = ci["jobs"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|job| job["steps"].as_array())
+        .flatten()
+        .filter_map(|step| step["with"]["cache-shared-key"].as_str())
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(warm_keys, ci_keys);
+}

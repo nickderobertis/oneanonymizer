@@ -266,7 +266,7 @@ pub fn ignores_sync(root: &Path, settings: &Settings, maps: &[PathBuf]) -> Resul
     let path = settings.path(crate::config::SettingKey::IgnoresPath, root);
     let mut file = read_ignores(&path)?;
     for fake in fakes {
-        if !file.ignores.iter().any(|ignore| matches!(&ignore.matcher, IgnoreMatcher::Value { value } if normalized(value) == normalized(&fake))) {
+        if !file.ignores.iter().any(|ignore| ignore.labels.is_empty() && ignore.plugins.is_empty() && ignore.paths.is_empty() && matches!(&ignore.matcher, IgnoreMatcher::Value { value } if normalized(value) == normalized(&fake))) {
             file.ignores.push(Ignore { matcher: IgnoreMatcher::Value { value: fake }, labels: vec![], plugins: vec![], paths: vec![], reason: "synthetic: replacement map".into() });
         }
     }

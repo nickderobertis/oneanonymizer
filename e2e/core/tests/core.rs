@@ -2620,4 +2620,64 @@ fn git_diff_literal_paths_and_revision_failure_recover() {
     );
 }
 
+#[test]
+fn plugin_check_rejects_manifest_protocol_mismatch_and_scoped_sync_adds_global_ignore() {
+    let h = Harness::new();
+    let manifest = h.root().join("plugins/fixture/oneanonymizer-plugin.toml");
+    let original = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        original.replace("protocols = [1]", "protocols = [2]"),
+    )
+    .unwrap();
+    let error = sdk::plugins_check(h.root(), &h.settings()).unwrap_err();
+    assert!(error.to_string().contains("no common protocol"), "{error}");
+    let out = h.cli(&["plugins", "check"], "");
+    assert_exit(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no common protocol"));
+    std::fs::write(&manifest, original).unwrap();
+    assert!(sdk::plugins_check(h.root(), &h.settings()).is_ok());
+    assert_exit(&h.cli(&["plugins", "check"], ""), 0);
+    h.write("map.json", "{\"Jane Canary\":\"Ava Synthetic\"}");
+    for selector in [
+        json!({"labels":["OTHER"]}),
+        json!({"plugins":["other"]}),
+        json!({"paths":["other/**"]}),
+    ] {
+        for interface in ["sdk", "cli"] {
+            let mut scoped = json!({"value":"Ava Synthetic","reason":"reviewed scope"});
+            scoped
+                .as_object_mut()
+                .unwrap()
+                .extend(selector.as_object().unwrap().clone());
+            h.write(
+                ".oneanonymizer-ignore.yaml",
+                &json!({"schema_version":1,"ignores":[scoped]}).to_string(),
+            );
+            h.workflow(json!({"a":{"uses":"fixture","with":{"markers":["Ava Synthetic"]}}}));
+            assert_eq!(h.sdk("Ava Synthetic").unwrap().exit_code(), 1);
+            for _ in 0..2 {
+                if interface == "sdk" {
+                    sdk::ignores_sync(h.root(), &h.settings(), &["map.json".into()]).unwrap();
+                } else {
+                    assert_exit(
+                        &h.cli(&["ignores", "sync", "--replacement-map", "map.json"], ""),
+                        0,
+                    );
+                }
+            }
+            let written =
+                std::fs::read_to_string(h.root().join(".oneanonymizer-ignore.yaml")).unwrap();
+            let file: sdk::IgnoreFile = serde_saphyr::from_str(&written).unwrap();
+            assert_eq!(file.ignores.len(), 2);
+            assert!(!written.contains("Jane Canary"));
+            assert_eq!(h.sdk("Ava Synthetic").unwrap().exit_code(), 0);
+            assert_exit(
+                &h.cli(&["scan", "--workflow", "workflow.yaml"], "Ava Synthetic"),
+                0,
+            );
+        }
+    }
+}
+
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]

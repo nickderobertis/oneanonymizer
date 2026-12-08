@@ -403,7 +403,7 @@ impl Session {
         let value = session.receive()?;
         let offered = value.get("protocol").cloned().unwrap_or(Value::Null);
         ensure!(
-            offered == 1,
+            offered == 1 && plugin.manifest.protocols.contains(&1),
             "no common protocol: core [1], plugin {} [{}] (manifest {:?})",
             session.name,
             offered,

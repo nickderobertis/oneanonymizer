@@ -13,3 +13,4 @@ oneanonymizer-cli = { path = "../../crates/oneanonymizer-cli", version = "0.1.0"
 serde_json.workspace = true
 tempfile = "3"
 jsonschema = { version = "0.33", default-features = false }
+serde-saphyr.workspace = true
