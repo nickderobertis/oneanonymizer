@@ -28,6 +28,14 @@ impl ScanResult {
     }
 }
 
+struct ValidatedWorkflow(Workflow);
+impl std::ops::Deref for ValidatedWorkflow {
+    type Target = Workflow;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 fn load_workflow(root: &Path, path: Option<&Path>) -> Result<Workflow> {
     if let Some(path) = path {
         Ok(serde_saphyr::from_str(&std::fs::read_to_string(
@@ -210,7 +218,7 @@ pub fn ignores_sync(root: &Path, settings: &Settings, maps: &[PathBuf]) -> Resul
         fakes.iter().all(|fake| !reals.contains(&normalized(fake))),
         "replacement map fake equals a real value"
     );
-    let path = settings.path("ignores.path", root);
+    let path = settings.path(crate::config::SettingKey::IgnoresPath, root);
     let mut file = read_ignores(&path)?;
     for fake in fakes {
         if !file.ignores.iter().any(|ignore| matches!(&ignore.matcher, IgnoreMatcher::Value { value } if normalized(value) == normalized(&fake))) {
@@ -226,9 +234,9 @@ fn private_matcher(root: &Path, settings: &Settings) -> Result<privateterms::Mat
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| root.to_path_buf());
-    let fallback = settings.path("privateterms.fallback_dir", root);
+    let fallback = settings.path(crate::config::SettingKey::PrivateFallback, root);
     let mut levels = privateterms::discover_levels(root, &home, Some(&fallback))?;
-    for path in settings.paths("privateterms.levels", root) {
+    for path in settings.paths(crate::config::SettingKey::PrivateLevels, root) {
         levels.push(
             privateterms::read_file_level(&path, privateterms::LevelKind::Fallback)?
                 .with_context(|| format!("missing private-terms declaration {}", path.display()))?,
@@ -318,7 +326,8 @@ pub fn scan(
 ) -> Result<ScanResult> {
     let workflow = load_workflow(root, options.workflow.as_deref())?;
     validate(root, settings, &workflow)?;
-    let ignores = read_ignores(&settings.path("ignores.path", root))?;
+    let workflow = ValidatedWorkflow(workflow);
+    let ignores = read_ignores(&settings.path(crate::config::SettingKey::IgnoresPath, root))?;
     let mut values = Vec::new();
     for path in &options.known_values {
         values.extend(

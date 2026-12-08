@@ -33,8 +33,8 @@ supply-chain:
     just msrv
 msrv:
     cargo +1.89 check --workspace --locked --all-targets
-release job phase *args:
-    bash scripts/release.sh {{job}} {{phase}} {{args}}
+release job phase:
+    bash scripts/release.sh {{job}} {{phase}}
 budgets tier="affected":
     bunx onebudgetspec check budgets.yaml --exclude-label release-tail --exclude-label host-variable
     {{ if tier == "all" { "bunx nx run-many" } else { "bunx nx affected --base=" + base } }} -t budgets budgets-host

@@ -16,16 +16,43 @@ use std::{
 
 #[derive(Debug, Clone)]
 pub(crate) struct DiscoveredPlugin {
-    pub manifest: PluginManifest,
+    pub manifest: ValidatedManifest,
     pub directory: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(transparent)]
+pub(crate) struct ValidatedManifest(PluginManifest);
+impl std::ops::Deref for ValidatedManifest {
+    type Target = PluginManifest;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginStatus {
-    pub name: String,
-    pub version: String,
+    pub name: crate::PluginName,
+    pub version: semver::Version,
     pub environment: PathBuf,
-    pub installed: bool,
+    pub installed: InstallationState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum InstallationState {
+    Ready,
+    Missing,
+}
+impl From<bool> for InstallationState {
+    fn from(value: bool) -> Self {
+        if value { Self::Ready } else { Self::Missing }
+    }
+}
+impl From<InstallationState> for bool {
+    fn from(value: InstallationState) -> Self {
+        value == InstallationState::Ready
+    }
 }
 
 fn valid_name(name: &str) -> bool {
@@ -40,7 +67,7 @@ pub(crate) fn discover(
     settings: &Settings,
 ) -> Result<BTreeMap<String, DiscoveredPlugin>> {
     let mut plugins = BTreeMap::new();
-    for parent in settings.paths("plugins.paths", root) {
+    for parent in settings.paths(crate::config::SettingKey::PluginsPaths, root) {
         for entry in std::fs::read_dir(&parent)
             .with_context(|| format!("reading plugin directory {}", parent.display()))?
         {
@@ -73,7 +100,7 @@ pub(crate) fn discover(
                     .insert(
                         name.clone(),
                         DiscoveredPlugin {
-                            manifest,
+                            manifest: ValidatedManifest(manifest),
                             directory
                         }
                     )
@@ -87,7 +114,7 @@ pub(crate) fn discover(
 
 pub(crate) fn environment(root: &Path, settings: &Settings, manifest: &PluginManifest) -> PathBuf {
     settings
-        .path("plugins.data_dir", root)
+        .path(crate::config::SettingKey::PluginsData, root)
         .join("plugins")
         .join(&manifest.name)
         .join(&manifest.version)
@@ -149,9 +176,10 @@ pub fn plugins_list(root: &Path, settings: &Settings) -> Result<Vec<PluginStatus
         .map(|p| {
             let environment = environment(root, settings, &p.manifest);
             PluginStatus {
-                name: p.manifest.name.clone(),
-                version: p.manifest.version.clone(),
-                installed: environment.join("installed.json").is_file(),
+                name: p.manifest.name.parse().expect("discovery validates names"),
+                version: semver::Version::parse(&p.manifest.version)
+                    .expect("discovery validates versions"),
+                installed: environment.join("installed.json").is_file().into(),
                 environment,
             }
         })
@@ -162,7 +190,7 @@ pub fn plugins_check(root: &Path, settings: &Settings) -> Result<Vec<PluginStatu
     let statuses = plugins_list(root, settings)?;
     for status in &statuses {
         ensure!(
-            status.installed,
+            status.installed == InstallationState::Ready,
             "plugin {} environment missing; run oneanonymizer plugins install {}",
             status.name,
             status.name
@@ -281,7 +309,7 @@ pub(crate) struct Session {
     stdin: ChildStdin,
     lines: Receiver<std::io::Result<String>>,
     timeout: Duration,
-    name: String,
+    name: crate::PluginName,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -334,7 +362,7 @@ impl Session {
             stdin,
             lines,
             timeout: Duration::from_secs(settings.timeout()),
-            name: plugin.manifest.name.clone(),
+            name: plugin.manifest.name.parse()?,
         };
         session.send(&PluginRequest::Hello { protocols: vec![1] })?;
         let value = session.receive()?;
@@ -398,7 +426,12 @@ impl Session {
                     "invalid plugin finding span, label or score"
                 );
                 Ok(crate::matching::finding(
-                    input, f.start, f.end, &f.label, &self.name, f.score,
+                    input,
+                    f.start,
+                    f.end,
+                    &f.label,
+                    self.name.as_ref(),
+                    f.score,
                 ))
             })
             .collect()

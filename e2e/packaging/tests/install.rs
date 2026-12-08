@@ -42,6 +42,8 @@ fn release_wheel_installs_and_both_crates_package_from_a_fresh_clone() {
         let mut cmd = Command::new(program);
         cmd.current_dir(root).args(args);
         for key in [
+            "CARGO_MANIFEST_PATH",
+            "CARGO_MANIFEST_DIR",
             "CARGO_TARGET_DIR",
             "RUSTFLAGS",
             "RUSTDOCFLAGS",
@@ -71,10 +73,7 @@ fn release_wheel_installs_and_both_crates_package_from_a_fresh_clone() {
             .as_str()
             .unwrap()
     };
-    let out = run(
-        "bash",
-        &["scripts/release.sh", "build-ci", "build", "--tag", "local"],
-    );
+    let out = run("bash", &["scripts/release.sh", "build-ci", "build"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains(&format!(
         "oneanonymizer-cli {}",
         version("oneanonymizer-cli")
@@ -86,18 +85,120 @@ fn release_wheel_installs_and_both_crates_package_from_a_fresh_clone() {
     });
     let out = run(installed.to_str().unwrap(), &["scan", "--format", "json"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("summary"));
+    std::fs::create_dir(root.join("dist/downloaded")).unwrap();
+    for file in std::fs::read_dir(root.join("dist")).unwrap() {
+        let file = file.unwrap();
+        if file.path().extension().is_some_and(|e| e == "whl") {
+            std::fs::copy(
+                file.path(),
+                root.join("dist/downloaded").join(file.file_name()),
+            )
+            .unwrap();
+        }
+    }
     run(
-        "cargo",
+        "python3",
         &[
-            "package",
-            "--workspace",
-            "--exclude",
-            "oneanonymizer-core-e2e",
-            "--exclude",
-            "oneanonymizer-packaging-e2e",
-            "--locked",
+            "-c",
+            r#"
+from pathlib import Path
+import zipfile, sys
+wheels = Path('dist/downloaded')
+wheel = next(wheels.glob('*.whl'))
+platform = 'manylinux_2_39_aarch64' if sys.platform == 'win32' else 'win_amd64'
+other = wheels / (wheel.name.rsplit('-', 1)[0] + '-' + platform + '.whl')
+with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(other, 'w') as dst:
+    for name in src.namelist():
+        data = src.read(name)
+        if name.endswith('/WHEEL'):
+            data = b'\n'.join((b'Tag: py3-none-' + platform.encode()) if line.startswith(b'Tag:') else line for line in data.split(b'\n'))
+        dst.writestr(name, data)
+"#,
         ],
     );
+    run("bash", &["scripts/release.sh", "build-ci", "verify"]);
+    let wheel = std::fs::read_dir(root.join("dist"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "whl"))
+        .unwrap();
+    let downloaded = root
+        .join("dist/downloaded")
+        .join(wheel.file_name().unwrap());
+    run(
+        "python3",
+        &[
+            "-c",
+            r#"
+from pathlib import Path
+import zipfile
+wheel = next(Path('dist').glob('*.whl'))
+target = Path('dist/downloaded') / wheel.name
+with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(target, 'w') as dst:
+    for info in src.infolist():
+        data = src.read(info.filename)
+        if '.data/scripts/' in info.filename:
+            data = b'#!/bin/sh\necho broken-fixture >&2\nexit 7\n'
+        dst.writestr(info, data)
+"#,
+        ],
+    );
+    let failed = Command::new("bash")
+        .current_dir(root)
+        .args(["scripts/release.sh", "build-ci", "verify"])
+        .env_remove("CARGO_MANIFEST_PATH")
+        .env_remove("CARGO_MANIFEST_DIR")
+        .output()
+        .unwrap();
+    assert_eq!(
+        failed.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("installed CLI failed"));
+    std::fs::copy(wheel, downloaded).unwrap();
+    run("bash", &["scripts/release.sh", "build-ci", "verify"]);
+    std::fs::rename(root.join("Cargo.toml"), root.join("Cargo.toml.saved")).unwrap();
+    let missing = Command::new("bash")
+        .current_dir(root)
+        .args(["scripts/release.sh", "build-ci", "verify"])
+        .env_remove("CARGO_MANIFEST_PATH")
+        .env_remove("CARGO_MANIFEST_DIR")
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("cannot resolve the CLI manifest version")
+    );
+    std::fs::rename(root.join("Cargo.toml.saved"), root.join("Cargo.toml")).unwrap();
+    let cli_manifest = root.join("crates/oneanonymizer-cli/Cargo.toml");
+    let manifest = std::fs::read_to_string(&cli_manifest).unwrap();
+    let changed = manifest.replacen("\nversion.workspace = true", "\nversion = \"99.0.0\"", 1);
+    assert_ne!(changed, manifest);
+    std::fs::write(&cli_manifest, changed).unwrap();
+    run("cargo", &["metadata", "--no-deps", "--format-version", "1"]);
+    let out = Command::new("bash")
+        .current_dir(root)
+        .args(["scripts/release.sh", "build-ci", "verify"])
+        .env_remove("CARGO_MANIFEST_PATH")
+        .env_remove("CARGO_MANIFEST_DIR")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("differs from expected"));
+    std::fs::write(&cli_manifest, manifest).unwrap();
+    run("cargo", &["metadata", "--no-deps", "--format-version", "1"]);
+
+    run("bash", &["scripts/release.sh", "publish", "build"]);
+
     assert!(
         root.join(format!(
             "target/package/oneanonymizer-{}.crate",

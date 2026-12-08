@@ -1,22 +1,74 @@
 //! Input adapters retain independent source coordinate systems.
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
     process::Command,
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Input {
-    pub source: String,
+    pub source: Source,
     pub text: String,
     pub line: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Path(PathBuf),
+    JsonPointer(Vec<String>),
+    Stdin,
+}
+impl Source {
+    pub fn as_str(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Path(path) => path.to_string_lossy(),
+            Self::Stdin => "<stdin>".into(),
+            Self::JsonPointer(parts) => parts
+                .iter()
+                .map(|p| format!("/{}", p.replace('~', "~0").replace('/', "~1")))
+                .collect::<String>()
+                .into(),
+        }
+    }
+}
+impl From<&str> for Source {
+    fn from(value: &str) -> Self {
+        if value == "<stdin>" {
+            Self::Stdin
+        } else {
+            Self::Path(value.into())
+        }
+    }
+}
+impl PartialEq<str> for Source {
+    fn eq(&self, value: &str) -> bool {
+        self.as_str() == value
+    }
+}
+impl PartialEq<&str> for Source {
+    fn eq(&self, value: &&str) -> bool {
+        self.as_str() == *value
+    }
+}
+impl PartialEq<Source> for String {
+    fn eq(&self, value: &Source) -> bool {
+        *self == value.as_str()
+    }
+}
+impl Serialize for Source {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.as_str())
+    }
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct InputOptions {
     pub paths: Vec<PathBuf>,
-    pub git_diff: Option<String>,
+    pub git_diff: Option<crate::DiffBase>,
     pub json: Option<PathBuf>,
     pub stdin: Option<String>,
 }
@@ -36,17 +88,13 @@ pub fn repository_root(directory: &Path) -> Result<PathBuf> {
 pub fn read_inputs(root: &Path, options: &InputOptions) -> Result<Vec<Input>> {
     let mut inputs = Vec::new();
     if let Some(base) = &options.git_diff {
-        ensure!(
-            !base.starts_with('-') && !base.contains('\0'),
-            "invalid diff base"
-        );
         let output = Command::new("git")
             .args([
                 "diff",
                 "--no-ext-diff",
                 "--no-textconv",
                 "--unified=0",
-                base,
+                base.as_ref(),
                 "--",
             ])
             .current_dir(root)
@@ -67,7 +115,7 @@ pub fn read_inputs(root: &Path, options: &InputOptions) -> Result<Vec<Input>> {
                 line_number = c[1].parse()?;
             } else if let Some(text) = line.strip_prefix('+') {
                 inputs.push(Input {
-                    source: source.clone(),
+                    source: Source::Path(source.clone().into()),
                     text: text.into(),
                     line: Some(line_number),
                 });
@@ -86,7 +134,13 @@ pub fn read_inputs(root: &Path, options: &InputOptions) -> Result<Vec<Input>> {
         fn leaves(value: &serde_json::Value, pointer: String, inputs: &mut Vec<Input>) {
             match value {
                 serde_json::Value::String(text) => inputs.push(Input {
-                    source: pointer,
+                    source: Source::JsonPointer(
+                        pointer
+                            .split('/')
+                            .skip(1)
+                            .map(|s| s.replace("~1", "/").replace("~0", "~"))
+                            .collect(),
+                    ),
                     text: text.clone(),
                     line: None,
                 }),
@@ -113,7 +167,7 @@ pub fn read_inputs(root: &Path, options: &InputOptions) -> Result<Vec<Input>> {
         let full = root.join(path);
         if full.is_file() {
             inputs.push(Input {
-                source: path.to_string_lossy().into_owned(),
+                source: Source::Path(path.clone()),
                 text: std::fs::read_to_string(&full)
                     .with_context(|| format!("reading {}", full.display()))?,
                 line: None,
@@ -126,12 +180,13 @@ pub fn read_inputs(root: &Path, options: &InputOptions) -> Result<Vec<Input>> {
                     && !entry.path().components().any(|c| c.as_os_str() == ".git")
                 {
                     inputs.push(Input {
-                        source: entry
-                            .path()
-                            .strip_prefix(root)
-                            .unwrap_or(entry.path())
-                            .to_string_lossy()
-                            .into_owned(),
+                        source: Source::Path(
+                            entry
+                                .path()
+                                .strip_prefix(root)
+                                .unwrap_or(entry.path())
+                                .to_path_buf(),
+                        ),
                         text: std::fs::read_to_string(entry.path())?,
                         line: None,
                     });

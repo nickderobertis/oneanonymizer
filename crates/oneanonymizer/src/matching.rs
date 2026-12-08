@@ -46,7 +46,7 @@ pub(crate) fn finding(
     score: f64,
 ) -> Finding {
     Finding {
-        source: input.source.clone(),
+        source: input.source.as_str().into_owned(),
         start,
         end,
         label: label.into(),
@@ -178,57 +178,94 @@ pub(crate) fn literal_hits(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Patterns {
+struct RawPatterns {
     #[serde(default)]
-    values: Vec<Literal>,
+    values: Vec<RawLiteral>,
     #[serde(default)]
-    regexes: Vec<Pattern>,
+    regexes: Vec<RawPattern>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Literal {
+struct RawLiteral {
     value: String,
     label: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Pattern {
+struct RawPattern {
     regex: String,
     label: String,
 }
 
+struct LiteralValue(String);
+impl LiteralValue {
+    fn parse(value: String) -> Result<Self> {
+        ensure!(!normalized(&value).is_empty(), "empty literal");
+        Ok(Self(value))
+    }
+}
+struct Label(String);
+impl Label {
+    fn parse(label: String) -> Result<Self> {
+        ensure!(!label.is_empty(), "empty pattern label");
+        Ok(Self(label))
+    }
+}
+struct Literal {
+    value: LiteralValue,
+    label: Label,
+}
+struct Pattern {
+    regex: Regex,
+    label: Label,
+}
+pub(crate) struct Patterns {
+    values: Vec<Literal>,
+    regexes: Vec<Pattern>,
+}
 impl Patterns {
     pub(crate) fn parse(
         settings: &std::collections::BTreeMap<String, serde_json::Value>,
     ) -> Result<Self> {
-        let patterns: Self = serde_json::from_value(serde_json::to_value(settings)?)?;
-        for pattern in &patterns.regexes {
-            Regex::new(&pattern.regex)?;
-            ensure!(!pattern.label.is_empty(), "empty pattern label");
-        }
-        for literal in &patterns.values {
-            ensure!(
-                !normalized(&literal.value).is_empty() && !literal.label.is_empty(),
-                "empty literal or label"
-            );
-        }
-        Ok(patterns)
+        let raw: RawPatterns = serde_json::from_value(serde_json::to_value(settings)?)?;
+        Ok(Self {
+            values: raw
+                .values
+                .into_iter()
+                .map(|v| {
+                    Ok(Literal {
+                        value: LiteralValue::parse(v.value)?,
+                        label: Label::parse(v.label)?,
+                    })
+                })
+                .collect::<Result<_>>()?,
+            regexes: raw
+                .regexes
+                .into_iter()
+                .map(|v| {
+                    Ok(Pattern {
+                        regex: Regex::new(&v.regex)?,
+                        label: Label::parse(v.label)?,
+                    })
+                })
+                .collect::<Result<_>>()?,
+        })
     }
     pub(crate) fn detect(&self, input: &Input) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
         for literal in &self.values {
             findings.extend(literal_hits(
                 input,
-                &literal.value,
-                &literal.label,
+                &literal.value.0,
+                &literal.label.0,
                 "patterns",
             )?);
         }
         for pattern in &self.regexes {
             findings.extend(regex_hits(
                 input,
-                &Regex::new(&pattern.regex)?,
-                &pattern.label,
+                &pattern.regex,
+                &pattern.label.0,
                 "patterns",
             ));
         }

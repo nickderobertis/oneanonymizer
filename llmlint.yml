@@ -39,3 +39,19 @@ plugins:
   - "https://raw.githubusercontent.com/nickderobertis/dero-skills/main/skills/bootstrap/create-repo/assets/llmlint/ci.llmlint.yml@1"
   - "https://raw.githubusercontent.com/nickderobertis/dero-skills/main/skills/bootstrap/create-repo/assets/llmlint/releasing.llmlint.yml@1"
   - "https://raw.githubusercontent.com/nickderobertis/dero-skills/main/skills/bootstrap/create-repo/assets/llmlint/tools/onebudgetspec.llmlint.yml@1"
+
+# Copied verbatim from create-repo v1.61.3 assets/llmlint/buildout/releasing.llmlint.yml
+# only so buildout-tier suppressions resolve in the ongoing tier.
+rules:
+  - name: versioning_decoupled_from_building
+    description: |
+      true when the version job only computes the version and writes the changelog,
+      manifests, lockfiles, and tag, and a separate workflow builds and publishes on
+      the tag. false when the version job also builds or publishes artifacts itself.
+    files:
+      include:
+        - ".github/workflows/**"
+        - "release-plz.toml"
+        - ".releaserc*"
+        - "release-please*"
+

@@ -5,7 +5,8 @@
     "cli",
     "core-e2e",
     "tooling",
-    "packaging-e2e"
+    "packaging-e2e",
+    "tooling-e2e"
   ],
   "targets": {
     "coverage": {
@@ -17,9 +18,15 @@
             "core-e2e"
           ],
           "target": "test"
+        },
+        {
+          "projects": [
+            "tooling-e2e"
+          ],
+          "target": "test"
         }
       ],
-      "command": "bash scripts/check-coverage.sh scripts/coverage-merge.mjs --fail-under-lines 96 --dir target/coverage-units --unit sdk cli core-e2e"
+      "command": "bash scripts/check-coverage.sh scripts/coverage-merge.mjs --fail-under-lines 96 --dir target/coverage-units --unit sdk cli core-e2e tooling-e2e"
     },
     "budgets": {
       "command": "bunx onebudgetspec check budgets.yaml --exclude-label release-tail --exclude-label host-variable"

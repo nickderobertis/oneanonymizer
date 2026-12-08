@@ -8,14 +8,71 @@ use std::{
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ResolvedSetting {
-    pub value: Value,
-    pub source: String,
+#[serde(untagged)]
+pub enum SettingValue {
+    Path(PathBuf),
+    Paths(Vec<PathBuf>),
+    Seconds(std::num::NonZeroU64),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+pub enum SettingSource {
+    Flag,
+    Environment(String),
+    File(PathBuf),
+    Default,
+}
+impl Serialize for SettingSource {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Flag => serializer.serialize_str("flag"),
+            Self::Default => serializer.serialize_str("default"),
+            Self::Environment(key) => serializer.serialize_str(key),
+            Self::File(path) => serializer.serialize_str(&path.to_string_lossy()),
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SettingKey {
+    #[serde(rename = "ignores.path")]
+    IgnoresPath,
+    #[serde(rename = "plugins.paths")]
+    PluginsPaths,
+    #[serde(rename = "plugins.timeout_secs")]
+    PluginsTimeout,
+    #[serde(rename = "plugins.data_dir")]
+    PluginsData,
+    #[serde(rename = "privateterms.fallback_dir")]
+    PrivateFallback,
+    #[serde(rename = "privateterms.levels")]
+    PrivateLevels,
+}
+impl SettingKey {
+    fn parse(key: &str) -> Result<Self> {
+        Ok(match key {
+            "ignores.path" => Self::IgnoresPath,
+            "plugins.paths" => Self::PluginsPaths,
+            "plugins.timeout_secs" => Self::PluginsTimeout,
+            "plugins.data_dir" => Self::PluginsData,
+            "privateterms.fallback_dir" => Self::PrivateFallback,
+            "privateterms.levels" => Self::PrivateLevels,
+            _ => bail!("unknown setting {key}"),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ResolvedSetting {
+    pub value: SettingValue,
+    pub source: SettingSource,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Settings {
-    pub values: BTreeMap<String, ResolvedSetting>,
+    values: BTreeMap<SettingKey, ResolvedSetting>,
 }
 
 pub const SETTING_KEYS: &[&str] = &[
@@ -106,15 +163,15 @@ pub fn config_show(root: &Path, flags: &BTreeMap<String, Value>) -> Result<Setti
             })
             .transpose()?;
         let (value, source) = if let Some(v) = flags.get(*key) {
-            (v.clone(), "flag".into())
+            (v.clone(), SettingSource::Flag)
         } else if let Some(v) = env_value {
-            (v, env_key)
+            (v, SettingSource::Environment(env_key))
         } else if let Some(v) = project.pointer(&format!("/{}/{}", parts[0], parts[1])) {
-            (v.clone(), project_path.display().to_string())
+            (v.clone(), SettingSource::File(project_path.clone()))
         } else if let Some(v) = user.pointer(&format!("/{}/{}", parts[0], parts[1])) {
-            (v.clone(), user_path.display().to_string())
+            (v.clone(), SettingSource::File(user_path.clone()))
         } else {
-            (default, "default".into())
+            (default, SettingSource::Default)
         };
         if key.ends_with(".paths") || key.ends_with(".levels") {
             anyhow::ensure!(
@@ -131,47 +188,40 @@ pub fn config_show(root: &Path, flags: &BTreeMap<String, Value>) -> Result<Setti
         } else {
             anyhow::ensure!(value.is_string(), "{key} must be a path");
         }
-        values.insert((*key).into(), ResolvedSetting { value, source });
+        let value = serde_json::from_value(value)?;
+        values.insert(SettingKey::parse(key)?, ResolvedSetting { value, source });
     }
     Ok(Settings { values })
 }
 
 impl Settings {
-    pub(crate) fn path(&self, key: &str, root: &Path) -> PathBuf {
-        let raw = self.values[key].value.as_str().unwrap_or_default();
-        let path = if raw == "~" {
+    fn resolve_path(raw: &Path, root: &Path) -> PathBuf {
+        if raw == Path::new("~") {
             home()
-        } else if let Some(tail) = raw.strip_prefix("~/") {
+        } else if let Ok(tail) = raw.strip_prefix("~") {
             home().join(tail)
         } else {
-            PathBuf::from(raw)
-        };
-        if path.is_absolute() {
-            path
-        } else {
-            root.join(path)
+            root.join(raw)
         }
     }
-    pub(crate) fn paths(&self, key: &str, root: &Path) -> Vec<PathBuf> {
-        self.values[key]
-            .value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(|p| {
-                if let Some(tail) = p.strip_prefix("~/") {
-                    home().join(tail)
-                } else {
-                    root.join(p)
-                }
-            })
-            .collect()
+    pub(crate) fn path(&self, key: SettingKey, root: &Path) -> PathBuf {
+        match &self.values[&key].value {
+            SettingValue::Path(path) => Self::resolve_path(path, root),
+            _ => unreachable!("path accessor uses a path setting key"),
+        }
+    }
+    pub(crate) fn paths(&self, key: SettingKey, root: &Path) -> Vec<PathBuf> {
+        match &self.values[&key].value {
+            SettingValue::Paths(paths) => {
+                paths.iter().map(|p| Self::resolve_path(p, root)).collect()
+            }
+            _ => unreachable!("paths accessor uses a list setting key"),
+        }
     }
     pub(crate) fn timeout(&self) -> u64 {
-        self.values["plugins.timeout_secs"]
-            .value
-            .as_u64()
-            .unwrap_or(120)
+        match self.values[&SettingKey::PluginsTimeout].value {
+            SettingValue::Seconds(seconds) => seconds.get(),
+            _ => unreachable!("timeout key resolves to positive seconds"),
+        }
     }
 }

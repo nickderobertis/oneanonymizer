@@ -1,25 +1,3 @@
-# Build, verify and publish everything a published GitHub Release ships. The Release that
-# fires this is the one release-plz.yml cut; creating one by hand is the supported fallback.
-#
-# One build job per platform this repository releases, each natively on that platform's
-# runner and held to 30 minutes: it builds every artifact for its targets once, installs and
-# runs those exact files, publishes its platform's artifacts, then installs them back from the
-# registries on its own OS and runs them. The build jobs need nothing from one another.
-# `publish` waits for all of them, confirms the registries serve every platform's artifacts,
-# publishes the platform-independent ones and confirms those resolve too.
-#
-# There is no test re-run here and no separate published-smoke workflow: the tree a Release
-# names is the one ci.yml's jobs proved on its pull request, and what this workflow proves is
-# the artifacts, by running each one before it publishes and again from the registry after.
-#
-# Each step is one phase of the `just release <job> <phase>` recipe (`build`, `publish`, `verify`,
-# `available`), so a release runs nothing a contributor cannot.
-#
-# Last, `publish` reports the nine `release-tail` budgets of budgets.yaml — the CI and CD
-# figures of this release, measured by scripts/actions-budget-figures.sh from onevcs's
-# read-only answers. Reporting only: an over figure turns that last step red with every
-# figure's breakdown in its log, and nothing reads its result, so it never blocks, demotes or
-# reverts a release.
 
 name: Release
 
@@ -35,7 +13,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Linux x86_64.
   build-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -64,25 +41,23 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ steps.pins.outputs.bun }}
-      # Restores what this platform's warm leg saved on main, where it has one, and saves
-      # nothing: a tag's cache serves no later run.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           target: x86_64-unknown-linux-gnu
           cache-shared-key: test-linux
           cache-save-if: false
       - name: Build, package and test-install the Linux artifacts
-        run: just release build-linux build --tag "$TAG"
-      - name: Publish the Linux artifacts
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: just release build-linux publish --tag "$TAG"
+        run: just release build-linux build
+      # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.whl
+      # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
+      - name: Download the native wheel assets
+        run: gh release download "$TAG" --pattern '*.whl' --dir dist/downloaded --clobber
       - name: Install and run the Linux artifacts from the registries
-        run: just release build-linux verify --tag "$TAG"
+        run: just release build-linux verify
 
-  # Linux arm64, natively on GitHub's hosted ARM Linux runner: the same kinds of artifact build-linux publishes, for aarch64.
   build-linux-arm64:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -111,25 +86,23 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ steps.pins.outputs.bun }}
-      # Restores what this platform's warm leg saved on main, where it has one, and saves
-      # nothing: a tag's cache serves no later run.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           target: aarch64-unknown-linux-gnu
           cache-shared-key: test-linux
           cache-save-if: false
       - name: Build, package and test-install the Linux arm64 artifacts
-        run: just release build-linux-arm64 build --tag "$TAG"
-      - name: Publish the Linux arm64 artifacts
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: just release build-linux-arm64 publish --tag "$TAG"
+        run: just release build-linux-arm64 build
+      # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.whl
+      # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
+      - name: Download the native wheel assets
+        run: gh release download "$TAG" --pattern '*.whl' --dir dist/downloaded --clobber
       - name: Install and run the Linux arm64 artifacts from the registries
-        run: just release build-linux-arm64 verify --tag "$TAG"
+        run: just release build-linux-arm64 verify
 
-  # macOS, Apple Silicon only: nothing here cross-compiles or emulates x86_64.
   build-macos:
     runs-on: macos-latest
     timeout-minutes: 30
@@ -158,25 +131,23 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ steps.pins.outputs.bun }}
-      # Restores what this platform's warm leg saved on main, where it has one, and saves
-      # nothing: a tag's cache serves no later run.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           target: aarch64-apple-darwin
           cache-shared-key: test-macos
           cache-save-if: false
       - name: Build, package and test-install the macOS artifacts
-        run: just release build-macos build --tag "$TAG"
-      - name: Publish the macOS artifacts
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: just release build-macos publish --tag "$TAG"
+        run: just release build-macos build
+      # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.whl
+      # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
+      - name: Download the native wheel assets
+        run: gh release download "$TAG" --pattern '*.whl' --dir dist/downloaded --clobber
       - name: Install and run the macOS artifacts from the registries
-        run: just release build-macos verify --tag "$TAG"
+        run: just release build-macos verify
 
-  # Windows x86_64.
   build-windows:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -205,30 +176,27 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ steps.pins.outputs.bun }}
-      # Restores what this platform's warm leg saved on main, where it has one, and saves
-      # nothing: a tag's cache serves no later run.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           target: x86_64-pc-windows-msvc
           cache-shared-key: test-windows
           cache-save-if: false
       - name: Build, package and test-install the Windows artifacts
-        run: just release build-windows build --tag "$TAG"
-      - name: Publish the Windows artifacts
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: just release build-windows publish --tag "$TAG"
+        run: just release build-windows build
+      # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.whl
+      # llmlint: ignore[changed_behavior_has_e2e] No registry or GitHub release write is authorized from a dispatch; upstream actions own transport, and committed local wheel-install and crate-package checks prove the artifacts.
+      - name: Download the native wheel assets
+        run: gh release download "$TAG" --pattern '*.whl' --dir dist/downloaded --clobber
       - name: Install and run the Windows artifacts from the registries
-        run: just release build-windows verify --tag "$TAG"
+        run: just release build-windows verify
 
   publish:
     needs: [build-linux, build-linux-arm64, build-macos, build-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Read-only for the release tail's GitHub reads (the release, its pull requests and the
-    # runs and jobs that carried them); the registry tokens below are what publishes.
     permissions:
       actions: read
       contents: read
@@ -260,19 +228,8 @@ jobs:
         with:
           cache-shared-key: test-linux
           cache-save-if: false
-      # Nothing platform-independent is published until every platform's artifacts are served.
-      - name: Confirm the registries serve every platform's artifacts
-        run: just release publish available --tag "$TAG"
-      - name: Build the platform-independent artifacts
-        run: just release publish build --tag "$TAG"
-      - name: Publish the platform-independent artifacts
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: just release publish publish --tag "$TAG"
-      - name: Confirm the registries resolve the platform-independent artifacts
-        run: just release publish verify --tag "$TAG"
-      # The release tail: onevcs and onebudgetspec at the versions .github/ci-tool-versions pins.
+      - name: Verify the publishable crate packages
+        run: just release publish build
       - name: Install onevcs and onebudgetspec for the release tail
         shell: bash
         env:

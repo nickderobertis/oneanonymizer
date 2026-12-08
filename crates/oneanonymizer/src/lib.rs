@@ -1,15 +1,19 @@
 //! Identifying-value detection with versioned, isolated workflow plugins.
 mod config;
 mod contract;
+mod domain;
 mod inputs;
 mod matching;
 mod plugins;
 mod workflow;
 
-pub use config::{ResolvedSetting, SETTING_KEYS, Settings, config_show};
+pub use config::{
+    ResolvedSetting, SETTING_KEYS, SettingKey, SettingSource, SettingValue, Settings, config_show,
+};
 pub use contract::*;
-pub use inputs::{Input, InputOptions, read_inputs, repository_root};
-pub use plugins::{PluginStatus, plugins_check, plugins_install, plugins_list};
+pub use domain::{DiffBase, PluginName};
+pub use inputs::{Input, InputOptions, Source, read_inputs, repository_root};
+pub use plugins::{InstallationState, PluginStatus, plugins_check, plugins_install, plugins_list};
 pub use workflow::{ScanOptions, ScanResult, ignores_sync, scan, workflow_validate};
 
 /// Public SDK verbs, held in parity with the CLI's command tree by the e2e suite.

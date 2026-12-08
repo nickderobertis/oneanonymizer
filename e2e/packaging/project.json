@@ -5,19 +5,13 @@
   ],
   "implicitDependencies": [
     "cli",
-    "sdk",
     "tooling"
   ],
   "targets": {
     "e2e": {
-      "command": "cargo test -p oneanonymizer-packaging-e2e --locked",
+      "executor": "nx:noop",
       "dependsOn": [
-        {
-          "projects": [
-            "cli"
-          ],
-          "target": "build"
-        }
+        "test"
       ]
     },
     "format": {
@@ -30,6 +24,31 @@
       "command": "cargo check -p oneanonymizer-packaging-e2e --all-targets --locked"
     },
     "test-compile": {
+      "command": "cargo test -p oneanonymizer-packaging-e2e --no-run --locked"
+    },
+    "test": {
+      "command": "cargo test -p oneanonymizer-packaging-e2e --locked",
+      "dependsOn": [
+        {
+          "projects": [
+            "cli"
+          ],
+          "target": "build"
+        }
+      ],
+      "cache": true,
+      "inputs": [
+        "default",
+        "^production",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/pyproject.toml",
+        "{workspaceRoot}/.github/ci-tool-versions",
+        "{workspaceRoot}/rust-toolchain.toml"
+      ],
+      "outputs": []
+    },
+    "build": {
       "command": "cargo test -p oneanonymizer-packaging-e2e --no-run --locked"
     }
   }

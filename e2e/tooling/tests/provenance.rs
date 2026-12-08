@@ -73,3 +73,38 @@ fn coverage_entry_point_accepts_real_lcov_and_propagates_missing_report_errors()
     .unwrap();
     assert!(run().status.success());
 }
+
+#[test]
+fn artifact_helper_rejects_unknown_jobs_and_phases_before_running_build_tools() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for args in [
+        vec![],
+        vec!["unknown", "build"],
+        vec!["build-ci", "publish"],
+        vec!["publish", "verify"],
+    ] {
+        let out = std::process::Command::new("bash")
+            .arg(root.join("scripts/release.sh"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Next:"));
+    }
+}
+
+#[test]
+fn artifact_install_failure_replays_the_real_tool_diagnostic() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let temp = tempfile::tempdir().unwrap();
+    let out = std::process::Command::new("bash")
+        .arg(root.join("scripts/release.sh"))
+        .args(["build-ci", "verify"])
+        .current_dir(temp.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("dist/smoke"), "{error}");
+    assert!(error.contains("Next: repair"), "{error}");
+}

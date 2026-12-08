@@ -1,7 +1,8 @@
 [package]
 name = "oneanonymizer-core-e2e"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish = false
 license.workspace = true
 
@@ -10,4 +11,3 @@ oneanonymizer = { path = "../../crates/oneanonymizer", version = "0.1.0" }
 oneanonymizer-cli = { path = "../../crates/oneanonymizer-cli", version = "0.1.0" }
 serde_json.workspace = true
 tempfile = "3"
-sha2 = "0.11"

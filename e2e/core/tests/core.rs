@@ -61,7 +61,7 @@ impl Harness {
             "--plugins-paths",
             self.root().join("plugins").to_str().unwrap(),
             "--plugins-data-dir",
-            self.root().join("data").to_str().unwrap(),
+            self.flags["plugins.data_dir"].as_str().unwrap(),
             "--plugins-timeout-secs",
             "1",
             "--privateterms-fallback-dir",
@@ -160,7 +160,7 @@ fn graph_concurrency_settings_and_transitive_masking() {
 
 #[test]
 fn invalid_graphs_start_no_plugin_and_runtime_failures_are_errors() {
-    let h = Harness::new();
+    let mut h = Harness::new();
     let record = h.root().join("started");
     for steps in [
         json!({"a":{"uses":"fixture","needs":["b"],"with":{"record":record}},"b":{"uses":"fixture","needs":["a"]}}),
@@ -194,16 +194,26 @@ fn invalid_graphs_start_no_plugin_and_runtime_failures_are_errors() {
             2,
         );
     }
-    let env = h.root().join("data/plugins/fixture/1.0.0");
-    std::fs::write(env.join("adapter/bad-protocol"), "").unwrap();
-    h.workflow(json!({"a":{"uses":"fixture"}}));
+    let bad = h.root().join("plugins/fixture_bad");
+    fs_copy(&h.root().join("plugins/fixture"), &bad);
+    let manifest = std::fs::read_to_string(bad.join("oneanonymizer-plugin.toml"))
+        .unwrap()
+        .replace(r#"name = "fixture""#, r#"name = "fixture_bad""#);
+    std::fs::write(bad.join("oneanonymizer-plugin.toml"), manifest).unwrap();
+    std::fs::write(bad.join("bad-protocol"), "").unwrap();
+    sdk::plugins_install(h.root(), &h.settings(), &["fixture_bad".into()]).unwrap();
+    h.workflow(json!({"a":{"uses":"fixture_bad"}}));
     let err = h.sdk("CANARY").unwrap_err().to_string();
     assert!(err.contains("core [1]") && err.contains("[99]"), "{err}");
     let output = h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY");
     assert_exit(&output, 2);
     let err = String::from_utf8_lossy(&output.stderr);
     assert!(err.contains("core [1]") && err.contains("[99]"));
-    std::fs::remove_file(env.join("installed.json")).unwrap();
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    h.flags.insert(
+        "plugins.data_dir".into(),
+        json!(h.root().join("not-installed")),
+    );
     assert!(
         h.sdk("CANARY")
             .unwrap_err()
@@ -493,7 +503,7 @@ fn input_adapters_preserve_sources_unicode_offsets_and_diff_lines() {
     let input = sdk::read_inputs(
         h.root(),
         &sdk::InputOptions {
-            git_diff: Some("HEAD".into()),
+            git_diff: Some("HEAD".parse().unwrap()),
             ..Default::default()
         },
     )
@@ -1082,19 +1092,31 @@ fn operational_verbs_validate_list_check_and_recover_from_invalid_files() {
     assert_exit(&h.cli(&["workflow", "validate", "workflow.yaml"], ""), 0);
     let statuses = sdk::plugins_list(h.root(), &h.settings()).unwrap();
     assert_eq!(statuses.len(), 1);
-    assert!(statuses[0].installed);
+    assert_eq!(statuses[0].installed, sdk::InstallationState::Ready);
     let out = h.cli(&["plugins", "list"], "");
     assert_exit(&out, 0);
     let status: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(status["name"], "fixture");
     assert_eq!(status["installed"], true);
-    let installed = h.root().join("data/plugins/fixture/1.0.0/installed.json");
-    std::fs::remove_file(&installed).unwrap();
+    let directory = h.root().join("plugins/recovering");
+    fs_copy(&h.root().join("plugins/fixture"), &directory);
+    let manifest = std::fs::read_to_string(directory.join("oneanonymizer-plugin.toml"))
+        .unwrap()
+        .replace(r#"name = "fixture""#, r#"name = "recovering""#)
+        .replace(
+            "post_install = []",
+            r#"post_install = [["python", "post_install.py"]]"#,
+        );
+    std::fs::write(directory.join("oneanonymizer-plugin.toml"), manifest).unwrap();
+    std::fs::write(directory.join("post_install.py"), "raise SystemExit(1)\n").unwrap();
+    assert!(sdk::plugins_install(h.root(), &h.settings(), &["recovering".into()]).is_err());
     assert!(sdk::plugins_check(h.root(), &h.settings()).is_err());
     assert_exit(&h.cli(&["plugins", "check"], ""), 2);
+    assert_exit(&h.cli(&["plugins", "install", "recovering"], ""), 2);
     assert!(sdk::plugins_install(h.root(), &h.settings(), &["missing".into()]).is_err());
     assert_exit(&h.cli(&["plugins", "install", "missing"], ""), 2);
-    assert_exit(&h.cli(&["plugins", "install", "fixture"], ""), 0);
+    std::fs::write(directory.join("post_install.py"), "raise SystemExit(0)\n").unwrap();
+    assert_exit(&h.cli(&["plugins", "install", "recovering"], ""), 0);
     assert_exit(&h.cli(&["plugins", "check"], ""), 0);
     h.write("workflow.yaml", "schema_version: 2\nsteps: {}\n");
     assert!(sdk::workflow_validate(h.root(), &h.settings(), Path::new("workflow.yaml")).is_err());

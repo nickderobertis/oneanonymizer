@@ -2,8 +2,7 @@
   "name": "core-e2e",
   "implicitDependencies": [
     "sdk",
-    "cli",
-    "tooling"
+    "cli"
   ],
   "targets": {
     "build": {

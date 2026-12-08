@@ -52,7 +52,7 @@
       "path": "scripts/gate-time.sh",
       "source": "skills/bootstrap/create-repo/assets/budgets/gate-time.sh.template",
       "sha256": "ebc2cc4522cb6d1b7497580130950bf2185a108f02c6d9ba80c2f574c007b921",
-      "template": "e2e/core/fixtures/create-repo/gate-time.sh.template",
+      "template": "e2e/tooling/fixtures/create-repo/gate-time.sh.template",
       "template_sha256": "546f5eb0819a89678b7ecd6fc9dc413b15daad27bd7d54a790fed444e557d378"
     }
   ]

@@ -26,7 +26,7 @@ budgets:
       The longest counted job of each pull request's last-commit CI runs, over the pull
       requests one release carries, from GitHub's job timestamps. It protects every
       contributor's turnaround, because one slow check holds every change behind it;
-      ci.yml's `timeout-minutes: 30` enforces the same line on each pull request.
+      the workflow enforces it for each pull request.
   # llmlint: ignore[budgets_track_product_owner_outcomes] The brief requires a 30-minute line per CI check and per CD job beside the 90-minute release cycle that contains them, job counts per PR push and per release, and GitHub reads per release and per pull request; the skill ships these constraints plus the requested shared-cache replay figure.
   - id: oneanonymizer-cd-job-time
     measure: reported
@@ -138,7 +138,7 @@ budgets:
     threshold: 3.05
     labels: [release-tail]
     description: >-
-      The room left under GitHub's Actions cache line, in gigabytes, counting each named
+      The room left under GitHub's Actions cache line, , counting each named
       family's newest copy and every other entry in full. GitHub removes the least recently
       read entries once a save finds the listing over the line, so it protects the proven
       test results a release reuses from being removed by this repository's own builds.

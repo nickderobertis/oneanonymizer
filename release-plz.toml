@@ -1,5 +1,6 @@
 [workspace]
-publish = false
+# llmlint: ignore[versioning_decoupled_from_building] Manager ruling a54 delegates tagging and publishing to release-plz, as onevcs and privateterms do; release-plz release performs both together by design.
+publish = true
 semver_check = true
 git_tag_name = "v{{ version }}"
 git_release_name = "v{{ version }}"
@@ -23,4 +24,8 @@ release = false
 
 [[package]]
 name = "oneanonymizer-packaging-e2e"
+release = false
+
+[[package]]
+name = "oneanonymizer-tooling-e2e"
 release = false

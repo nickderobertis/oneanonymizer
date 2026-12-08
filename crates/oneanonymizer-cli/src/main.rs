@@ -22,17 +22,17 @@ struct Cli {
 #[derive(Default, Args)]
 struct SettingFlags {
     #[arg(long, global = true)]
-    ignores_path: Option<String>,
+    ignores_path: Option<PathBuf>,
     #[arg(long, global = true, value_delimiter = ':')]
-    plugins_paths: Option<Vec<String>>,
+    plugins_paths: Option<Vec<PathBuf>>,
     #[arg(long, global = true)]
     plugins_timeout_secs: Option<u64>,
     #[arg(long, global = true)]
-    plugins_data_dir: Option<String>,
+    plugins_data_dir: Option<PathBuf>,
     #[arg(long, global = true)]
-    privateterms_fallback_dir: Option<String>,
+    privateterms_fallback_dir: Option<PathBuf>,
     #[arg(long, global = true, value_delimiter = ':')]
-    privateterms_levels: Option<Vec<String>>,
+    privateterms_levels: Option<Vec<PathBuf>>,
 }
 impl SettingFlags {
     fn values(&self) -> BTreeMap<String, Value> {
@@ -103,7 +103,7 @@ enum IgnoresCommand {
 enum PluginsCommand {
     Install {
         #[arg(required = true)]
-        names: Vec<String>,
+        names: Vec<sdk::PluginName>,
     },
     List,
     Check,
@@ -127,7 +127,7 @@ struct Scan {
     #[arg(long)]
     workflow: Option<PathBuf>,
     #[arg(long)]
-    git_diff: Option<String>,
+    git_diff: Option<sdk::DiffBase>,
     #[arg(long)]
     json: Option<PathBuf>,
     #[arg(long)]
@@ -160,9 +160,11 @@ fn run(cli: Cli) -> Result<i32> {
         }
         Command::Plugins { command } => {
             let statuses = match command {
-                PluginsCommand::Install { names } => {
-                    sdk::plugins_install(&root, &settings, &names)?
-                }
+                PluginsCommand::Install { names } => sdk::plugins_install(
+                    &root,
+                    &settings,
+                    &names.into_iter().map(String::from).collect::<Vec<_>>(),
+                )?,
                 PluginsCommand::List => sdk::plugins_list(&root, &settings)?,
                 PluginsCommand::Check => sdk::plugins_check(&root, &settings)?,
             };
@@ -216,7 +218,7 @@ fn run(cli: Cli) -> Result<i32> {
                         Format::Text => {
                             let input = inputs
                                 .iter()
-                                .find(|i| i.source == finding.source && i.line == finding.line);
+                                .find(|i| finding.source == i.source && i.line == finding.line);
                             let prefix: String = input
                                 .map(|i| i.text.chars().take(finding.start).collect())
                                 .unwrap_or_default();

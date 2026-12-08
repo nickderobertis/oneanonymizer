@@ -11,6 +11,7 @@ fn nx_projects_enforce_the_declared_dependency_boundaries() {
         "e2e/core/project.json",
         "scripts/project.json",
         "e2e/packaging/project.json",
+        "e2e/tooling/project.json",
         ".github/reporting/project.json",
     ];
     let projects: Vec<Value> = files
@@ -29,6 +30,7 @@ fn nx_projects_enforce_the_declared_dependency_boundaries() {
             vec!["domain:sdk", "domain:cli", "domain:tooling"],
         ),
         ("domain:tooling", vec![]),
+        ("domain:tooling-e2e", vec!["domain:tooling"]),
         (
             "domain:packaging-e2e",
             vec!["domain:cli", "domain:sdk", "domain:tooling"],
@@ -42,6 +44,7 @@ fn nx_projects_enforce_the_declared_dependency_boundaries() {
                 "domain:core-e2e",
                 "domain:tooling",
                 "domain:packaging-e2e",
+                "domain:tooling-e2e",
             ],
         ),
     ]);
