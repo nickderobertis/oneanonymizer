@@ -57,6 +57,7 @@ fn coverage_entry_point_accepts_real_lcov_and_propagates_missing_report_errors()
     let run = || {
         std::process::Command::new("bash")
             .arg("scripts/check-coverage.sh")
+            .arg("scripts/coverage-merge.mjs")
             .args(["--fail-under-lines", "96", "--dir"])
             .arg(temp.path())
             .args(["--unit", "fixture"])
