@@ -1293,3 +1293,71 @@ fn home_directory_plugin_paths_resolve_through_sdk_and_cli() {
         2,
     );
 }
+
+#[test]
+fn delimited_path_flags_preserve_each_plugin_directory_and_private_level() {
+    let h = Harness::new();
+    let extra = h.root().join("extra");
+    let plugin = extra.join("fixture_two");
+    fs_copy(&h.root().join("plugins/fixture"), &plugin);
+    let manifest = plugin.join("oneanonymizer-plugin.toml");
+    let contents = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        contents.replace("\"fixture\"", "\"fixture_two\""),
+    )
+    .unwrap();
+    h.write("first.yaml", "schema_version: 3\nterms: [FirstCanary]\n");
+    h.write("second.yaml", "schema_version: 3\nterms: [SecondCanary]\n");
+    h.workflow(json!({"private":{"uses":"privateterms"}}));
+    let paths = std::env::join_paths([h.root().join("plugins"), extra]).unwrap();
+    let levels =
+        std::env::join_paths([h.root().join("first.yaml"), h.root().join("second.yaml")]).unwrap();
+    let paths = paths.to_str().unwrap();
+    let levels = levels.to_str().unwrap();
+    let out = raw_cli(
+        h.root(),
+        &["--plugins-paths", paths, "plugins", "list"],
+        "",
+        &[],
+    );
+    assert_exit(&out, 0);
+    let listed: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let names: Vec<_> = listed.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["fixture", "fixture_two"]);
+    let scan = || {
+        raw_cli(
+            h.root(),
+            &[
+                "--plugins-paths",
+                paths,
+                "--privateterms-levels",
+                levels,
+                "--privateterms-fallback-dir",
+                h.root().join("fallback").to_str().unwrap(),
+                "scan",
+                "--workflow",
+                "workflow.yaml",
+                "--format",
+                "json",
+            ],
+            "FirstCanary SecondCanary",
+            &[],
+        )
+    };
+    let out = scan();
+    assert_exit(&out, 1);
+    let findings: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(findings.iter().any(|f| f["value"] == "FirstCanary"));
+    assert!(findings.iter().any(|f| f["value"] == "SecondCanary"));
+    std::fs::remove_file(h.root().join("second.yaml")).unwrap();
+    assert_exit(&scan(), 2);
+}
