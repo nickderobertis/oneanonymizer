@@ -343,6 +343,61 @@ fn msrv_and_release_declarations_match_their_sources() {
 }
 
 #[test]
+fn every_main_push_publishes_unpublished_versions_and_test_packages_stay_unreleased() {
+    let root = root();
+    let toml = |path: &str| -> toml::Value {
+        toml::from_str(&std::fs::read_to_string(root.join(path)).unwrap()).unwrap()
+    };
+    let release_plz = toml("release-plz.toml");
+    assert_eq!(
+        release_plz["workspace"]["release_always"].as_bool(),
+        Some(true),
+        "release-plz release must publish unpublished versions on every main push"
+    );
+    let configured = release_plz["package"].as_array().unwrap();
+    assert!(
+        configured
+            .iter()
+            .all(|package| package.get("release_always").is_none()),
+        "no package overrides the workspace release_always"
+    );
+    let unreleased: BTreeSet<_> = configured
+        .iter()
+        .filter(|package| package.get("release").and_then(toml::Value::as_bool) == Some(false))
+        .map(|package| package["name"].as_str().unwrap().to_owned())
+        .collect();
+    let members = toml("Cargo.toml")["workspace"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|member| toml(&format!("{}/Cargo.toml", member.as_str().unwrap())))
+        .collect::<Vec<_>>();
+    let unpublishable: BTreeSet<_> = members
+        .iter()
+        .filter(|manifest| {
+            manifest["package"]
+                .get("publish")
+                .and_then(toml::Value::as_bool)
+                == Some(false)
+        })
+        .map(|manifest| manifest["package"]["name"].as_str().unwrap().to_owned())
+        .collect();
+    let released: BTreeSet<_> = members
+        .iter()
+        .map(|manifest| manifest["package"]["name"].as_str().unwrap().to_owned())
+        .filter(|name| !unreleased.contains(name))
+        .collect();
+    assert_eq!(
+        unreleased, unpublishable,
+        "every package release-plz leaves unreleased is one cargo refuses to publish, and the reverse"
+    );
+    assert_eq!(
+        released,
+        BTreeSet::from(["oneanonymizer".to_owned(), "oneanonymizer-cli".to_owned()])
+    );
+}
+
+#[test]
 fn cache_headroom_families_match_warm_pruning_and_ci_cache_keys() {
     let root = root();
     let warm = yaml(&root.join(".github/workflows/rust-cache-warm.yml"));

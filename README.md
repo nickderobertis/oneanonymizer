@@ -96,8 +96,11 @@ combines it. `testdata/` generates every export they scan; all identifiers are s
 
 Release-plz versions both crates; maturin packages the CLI as native binary wheels
 carrying both plugins and `workflows/clinical.yaml`, which the wheel installs at
-`<environment prefix>/share/oneanonymizer/workflows/clinical.yaml`. A person sets these
-three repository secrets before the first release:
+`<environment prefix>/share/oneanonymizer/workflows/clinical.yaml`. Versions change only
+through release-plz's release pull requests. Every push to `main` publishes any crate
+version not yet on its registry (`release_always = true` in `release-plz.toml`), so the
+first release and a retry after a partly failed publish need no release pull request. A
+person sets these three repository secrets before the first release:
 
 1. Set the `PYPI_TOKEN` secret, a PyPI API token that can upload `oneanonymizer-cli`; the
    `publish-pypi` job of `release.yml` uploads the wheels with it.
