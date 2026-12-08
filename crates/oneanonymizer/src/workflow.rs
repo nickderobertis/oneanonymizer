@@ -61,10 +61,7 @@ fn layers(workflow: &Workflow) -> Result<Vec<Vec<String>>> {
             ensure!(workflow.steps.contains_key(need), "unknown needs id {need}");
         }
         if let Some(score) = step.policy.min_score {
-            ensure!(
-                score.is_finite() && (0.0..=1.0).contains(&score),
-                "invalid min_score"
-            );
+            ensure!(score.is_finite() && score >= 0.0, "invalid min_score");
         }
     }
     while done.len() < workflow.steps.len() {
@@ -337,73 +334,78 @@ pub fn scan(
     let mut completed: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
     let mut ancestors: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for layer in layers(&workflow)? {
-        for id in &layer {
+        for id in layer {
             let mut deps = BTreeSet::new();
-            for need in &workflow.steps[id].needs {
+            for need in &workflow.steps[&id].needs {
                 deps.insert(need.clone());
                 deps.extend(ancestors[need].clone());
             }
-            ancestors.insert(id.clone(), deps);
+            ancestors.insert(id, deps);
         }
-        let results: Result<Vec<_>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = layer
+    }
+    std::thread::scope(|scope| -> Result<()> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut pending: BTreeSet<_> = workflow.steps.keys().cloned().collect();
+        while completed.len() < workflow.steps.len() {
+            let ready: Vec<_> = pending
                 .iter()
-                .map(|id| {
-                    let step = &workflow.steps[id];
-                    let deps = &ancestors[id];
-                    let masked: Vec<_> = inputs
+                .filter(|id| {
+                    workflow.steps[*id]
+                        .needs
                         .iter()
-                        .map(|input| {
-                            let mut chars: Vec<_> = input.text.chars().collect();
-                            if split_uses(&step.uses).0 != "known-values" {
-                                for dep in deps {
-                                    for finding in &completed[dep] {
-                                        if finding.source == input.source
-                                            && finding.line == input.line
+                        .all(|need| completed.contains_key(need))
+                })
+                .cloned()
+                .collect();
+            for id in ready {
+                pending.remove(&id);
+                let step = &workflow.steps[&id];
+                let masked: Vec<_> = inputs
+                    .iter()
+                    .map(|input| {
+                        let mut chars: Vec<_> = input.text.chars().collect();
+                        if split_uses(&step.uses).0 != "known-values" {
+                            for dep in &ancestors[&id] {
+                                for finding in &completed[dep] {
+                                    if finding.source == input.source && finding.line == input.line
+                                    {
+                                        for c in
+                                            chars.iter_mut().take(finding.end).skip(finding.start)
                                         {
-                                            for c in chars
-                                                .iter_mut()
-                                                .take(finding.end)
-                                                .skip(finding.start)
-                                            {
-                                                *c = '*';
-                                            }
+                                            *c = '*';
                                         }
                                     }
                                 }
                             }
-                            Input {
-                                text: chars.into_iter().collect(),
-                                ..input.clone()
-                            }
-                        })
-                        .collect();
-                    let values = &values;
-                    let ignores = &ignores;
-                    scope.spawn(move || -> Result<_> {
-                        let mut findings = run_step(root, settings, step, &masked, values)?;
-                        findings = findings
+                        }
+                        Input {
+                            text: chars.into_iter().collect(),
+                            ..input.clone()
+                        }
+                    })
+                    .collect();
+                let values = &values;
+                let ignores = &ignores;
+                let sender = sender.clone();
+                scope.spawn(move || {
+                    let result = (|| -> Result<Vec<Finding>> {
+                        run_step(root, settings, step, &masked, values)?
                             .into_iter()
                             .filter_map(|f| match ignored(&f, ignores) {
                                 Ok(true) => None,
                                 Ok(false) => Some(Ok(f)),
-                                Err(e) => Some(Err(e)),
+                                Err(error) => Some(Err(error)),
                             })
-                            .collect::<Result<_>>()?;
-                        Ok((id.clone(), findings))
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join()
-                        .map_err(|_| anyhow::anyhow!("workflow step panicked"))?
-                })
-                .collect()
-        });
-        completed.extend(results?);
-    }
+                            .collect()
+                    })();
+                    let _ = sender.send((id, result));
+                });
+            }
+            let (id, findings) = receiver.recv().context("workflow executor closed")?;
+            completed.insert(id, findings?);
+        }
+        Ok(())
+    })?;
     let mut findings: Vec<_> = completed.into_values().flatten().collect();
     for input in inputs {
         for value in &values {

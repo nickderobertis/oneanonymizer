@@ -18,6 +18,14 @@
       "command": "bash scripts/coverage-unit.sh sdk -- -p oneanonymizer",
       "outputs": [
         "{workspaceRoot}/target/coverage-units/sdk.lcov"
+      ],
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.github/ci-tool-versions",
+        "{workspaceRoot}/rust-toolchain.toml"
       ]
     },
     "test-compile": {

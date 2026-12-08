@@ -293,7 +293,7 @@ fn known_values_cannot_be_filtered_masked_or_ignored_and_sync_only_writes_fakes(
             for source in ["known", "map"] {
                 let mut steps = json!({"fixture":{"uses":"fixture","with":{"markers":["Canary, Jane","02/11/1980","February 11, 1980","123-45 6789","QUILLMOSS CLINIC"]}}});
                 if named {
-                    steps["known"] = json!({"uses":"known-values","needs":["fixture"],"policy":{"min_score":1.0,"labels":["NOT_KNOWN"],"drop_labels":["KNOWN_VALUE"]}});
+                    steps["known"] = json!({"uses":"known-values","needs":["fixture"],"policy":{"min_score":2.0,"labels":["NOT_KNOWN"],"drop_labels":["KNOWN_VALUE"]}});
                 }
                 h.workflow(steps);
                 let mut ignores = vec![];
@@ -639,12 +639,19 @@ fn private_terms_layers_patterns_exemptions_and_environment_level() {
     );
 }
 fn binary() -> PathBuf {
-    std::env::var_os("ONEANONYMIZER_TEST_BINARY")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/oneanonymizer")
+    let executable = std::env::current_exe().unwrap();
+    executable
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join(if cfg!(windows) {
+            "oneanonymizer.exe"
+        } else {
+            "oneanonymizer"
         })
 }
+
 fn raw_cli(root: &Path, args: &[&str], text: &str, env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(binary());
     cmd.current_dir(root)
@@ -963,4 +970,93 @@ fn sdk_cli_verbs_and_generated_contract_cannot_drift() {
         .next()
         .unwrap();
     assert_eq!(serde_json::from_str::<Value>(golden).unwrap(), schemas);
+}
+
+#[test]
+fn known_value_date_and_street_variants_follow_spike_evidence() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture","with":{"markers":["ABSENT"]}}}));
+    h.write(
+        "known.txt",
+        "1980-02-11\n123 Canary Street, Synthetic City, ZZ 00000\n",
+    );
+    let text = "11/02/1980 19800211 123 CANARY STREET";
+    let mut options = h.options();
+    options.known_values.push("known.txt".into());
+    let result = sdk::scan(
+        h.root(),
+        &h.settings(),
+        &[sdk::Input {
+            source: "<stdin>".into(),
+            text: text.into(),
+            line: None,
+        }],
+        &options,
+    )
+    .unwrap();
+    assert_eq!(result.findings.len(), 3);
+    let out = h.cli(
+        &[
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "--known-values",
+            "known.txt",
+            "--format",
+            "json",
+        ],
+        text,
+    );
+    assert_exit(&out, 1);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 4);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn installed_fixture_scan_makes_no_network_connection() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    h.write("input.txt", "CANARY");
+    let trace = h.root().join("network.trace");
+    let out = Command::new("strace")
+        .args(["-f", "-e", "trace=connect", "-o"])
+        .arg(&trace)
+        .arg(binary())
+        .current_dir(h.root())
+        .args([
+            "--plugins-paths",
+            h.root().join("plugins").to_str().unwrap(),
+            "--plugins-data-dir",
+            h.root().join("data").to_str().unwrap(),
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "input.txt",
+        ])
+        .output()
+        .unwrap();
+    assert_exit(&out, 1);
+    let trace = std::fs::read_to_string(trace).unwrap();
+    assert!(
+        !trace.contains("AF_INET"),
+        "unexpected network connection: {trace}"
+    );
+}
+
+#[test]
+fn ready_dependents_start_without_waiting_for_unrelated_steps() {
+    let h = Harness::new();
+    for interface in ["sdk", "cli"] {
+        let rendezvous = h.root().join(interface);
+        std::fs::create_dir(&rendezvous).unwrap();
+        h.workflow(json!({"a":{"uses":"fixture","with":{"markers":["ALPHA"]}},"b":{"uses":"fixture","with":{"rendezvous":rendezvous,"participant":"b"}},"c":{"uses":"fixture","needs":["a"],"with":{"rendezvous":rendezvous,"participant":"c"}}}));
+        if interface == "sdk" {
+            assert_eq!(h.sdk("ALPHA CANARY").unwrap().findings.len(), 2);
+        } else {
+            assert_exit(
+                &h.cli(&["scan", "--workflow", "workflow.yaml"], "ALPHA CANARY"),
+                1,
+            );
+        }
+    }
 }

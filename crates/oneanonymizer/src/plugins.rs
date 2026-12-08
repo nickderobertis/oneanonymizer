@@ -96,12 +96,11 @@ fn bin_dir(environment: &Path) -> PathBuf {
     environment.join(if cfg!(windows) { "Scripts" } else { "bin" })
 }
 fn executable(environment: &Path, name: &str) -> PathBuf {
-    let candidate = bin_dir(environment).join(if cfg!(windows) && !name.ends_with(".exe") {
+    bin_dir(environment).join(if cfg!(windows) && !name.ends_with(".exe") {
         format!("{name}.exe")
     } else {
         name.into()
-    });
-    candidate
+    })
 }
 fn plugin_command(plugin: &DiscoveredPlugin, env: &Path, argv: &[String]) -> Result<Command> {
     let first = argv.first().context("empty plugin command")?;
@@ -207,7 +206,13 @@ pub fn plugins_install(
                 .arg(executable(&env, "python"))
                 .args(&plugin.manifest.install.requirements)
                 .current_dir(&plugin.directory);
-            if plugin.manifest.install.index_urls.is_empty() {
+            if plugin
+                .manifest
+                .install
+                .requirements
+                .iter()
+                .all(|requirement| plugin.directory.join(requirement).exists())
+            {
                 command.arg("--no-index");
             }
             for url in &plugin.manifest.install.index_urls {

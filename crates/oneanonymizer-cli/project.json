@@ -20,6 +20,14 @@
       "command": "bash scripts/coverage-unit.sh cli -- -p oneanonymizer-cli",
       "outputs": [
         "{workspaceRoot}/target/coverage-units/cli.lcov"
+      ],
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.github/ci-tool-versions",
+        "{workspaceRoot}/rust-toolchain.toml"
       ]
     },
     "test-compile": {

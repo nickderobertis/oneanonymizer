@@ -149,6 +149,22 @@ pub(crate) fn literal_hits(
             date.year()
         );
         findings.extend(regex_hits(input, &Regex::new(&pattern)?, label, plugin));
+        for variant in [
+            format!("{:02}/{:02}/{}", date.day(), date.month(), date.year()),
+            date.format("%Y%m%d").to_string(),
+        ] {
+            findings.extend(regex_hits(
+                input,
+                &Regex::new(&regex::escape(&variant))?,
+                label,
+                plugin,
+            ));
+        }
+    }
+    if value.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && let Some((street, _)) = value.split_once(',')
+    {
+        findings.extend(literal_hits(input, street, label, plugin)?);
     }
     if value.lines().count() > 1 {
         findings.extend(literal_hits(
