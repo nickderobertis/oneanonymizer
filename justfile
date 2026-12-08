@@ -5,9 +5,10 @@ _base_input := env_var_or_default("NX_BASE", "origin/main")
 base := if _base_input =~ '^[A-Za-z0-9._/-]+$' { _base_input } else { error("NX_BASE must be a plain git reference. Next: set NX_BASE=origin/main and rerun the recipe") }
 default:
     @just --list
-bootstrap:
+bootstrap: (bootstrap-shell-tools)
     bun install --frozen-lockfile
     cargo fetch --locked
+bootstrap-shell-tools:
     @for tool in shellcheck shfmt; do command -v "$tool" >/dev/null || { echo "Missing required executable: $tool. Next: install $tool for the release helper lint gate" >&2; exit 1; }; done
 check tier="affected": && (test-e2e tier) (budgets tier)
     {{ if tier == "all" { "bunx nx run-many" } else { "bunx nx affected --base=" + base } }} -t format lint typecheck test build coverage

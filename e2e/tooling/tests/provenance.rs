@@ -186,7 +186,7 @@ fn unit_test_targets_dispatch_to_cargo_test_on_uninstrumented_platforms() {
 #[cfg(unix)]
 #[test]
 fn bootstrap_names_each_missing_shell_tool_and_recovers() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out = bash::command()
         .unwrap()
@@ -199,14 +199,9 @@ fn bootstrap_names_each_missing_shell_tool_and_recovers() {
     let bin = temp.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     symlink("/bin/bash", bin.join("bash")).unwrap();
-    for name in ["bun", "cargo"] {
-        let path = bin.join(name);
-        std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
     for tool in ["shellcheck", "shfmt"] {
         let out = std::process::Command::new(just.trim())
-            .args(["bootstrap"])
+            .args(["bootstrap-shell-tools"])
             .current_dir(&root)
             .env("PATH", &bin)
             .output()
@@ -219,12 +214,20 @@ fn bootstrap_names_each_missing_shell_tool_and_recovers() {
             )),
             "{error}"
         );
-        let path = bin.join(tool);
-        std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let found = bash::command()
+            .unwrap()
+            .args(["-c", "command -v \"$1\"", "bootstrap-tool-test", tool])
+            .output()
+            .unwrap();
+        assert!(
+            found.status.success(),
+            "real {tool} must be installed for the tooling gate"
+        );
+        let actual = String::from_utf8(found.stdout).unwrap();
+        symlink(actual.trim(), bin.join(tool)).unwrap();
     }
     let out = std::process::Command::new(just.trim())
-        .args(["bootstrap"])
+        .args(["bootstrap-shell-tools"])
         .current_dir(root)
         .env("PATH", bin)
         .output()
