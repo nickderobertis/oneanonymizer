@@ -44,7 +44,7 @@ class GeneratedExports(unittest.TestCase):
         for path, text in tree(alone).items():
             self.assertEqual(text, everything[path], path)
 
-    def test_every_seed_sits_at_its_recorded_offsets_and_only_in_the_seeded_variant(self) -> None:
+    def test_every_seed_sits_at_its_recorded_offsets_of_the_seeded_variant(self) -> None:
         for name in [*SMALL, "mixed/1500"]:
             export = self.out / name
             seeds = json.loads((export / "export.json").read_text())["seeds"]

@@ -116,26 +116,59 @@ fn presidio_flags_seeded_identifiers_in_every_format_offline_and_nothing_in_clea
         (18, "6145550142")
     );
 
-    // A step's policy replaces a label's default rule; an unknown label is an error.
-    let strict = temp.path().join("strict.yaml");
+    // A step's policy replaces a label's default rule.
+    let with_policy = |policy: &str| {
+        let path = temp.path().join("policy.yaml");
+        std::fs::write(
+            &path,
+            format!(
+                "schema_version: 1\nsteps:\n  presidio:\n    uses: presidio@1\n    with: {policy}\n"
+            ),
+        )
+        .unwrap();
+        path.to_str().unwrap().to_owned()
+    };
     std::fs::write(
-        &strict,
-        "schema_version: 1\nsteps:\n  presidio:\n    uses: presidio@1\n    with: {policy: {PHONE: {min: 1.0}}}\n",
+        x12.join("phones.txt"),
+        "PER*IC*BILLING*TE*6145550142~\ncall 614-555-0143\n",
     )
     .unwrap();
-    let scan = cli.scan(&x12, &["claim.x12", "--workflow", strict.to_str().unwrap()]);
+    let phones = |policy: &str| -> Vec<String> {
+        let scan = cli.scan(&x12, &["phones.txt", "--workflow", &with_policy(policy)]);
+        assert_eq!(scan.code, Some(1), "{policy}: {}", scan.stderr);
+        scan.findings
+            .into_iter()
+            .filter(|f| f.label == "PHONE")
+            .map(|f| f.value)
+            .collect()
+    };
+    assert_eq!(phones("{}"), ["6145550142", "614-555-0143"]);
+    assert_eq!(
+        phones("{policy: {PHONE: {min: 0.7, recognizers: [X12TelephoneRecognizer]}}}"),
+        ["6145550142"]
+    );
+    let strict = with_policy("{policy: {PHONE: {min: 1.0}}}");
+    let scan = cli.scan(&x12, &["claim.x12", "--workflow", &strict]);
     assert!(
         scan.findings.iter().all(|f| f.label != "PHONE"),
         "{:?}",
         scan.findings
     );
-    std::fs::write(
-        &strict,
-        "schema_version: 1\nsteps:\n  presidio:\n    uses: presidio@1\n    with: {policy: {NAME: {min: 0.5}}}\n",
-    )
-    .unwrap();
-    let scan = cli.scan(&x12, &["claim.x12", "--workflow", strict.to_str().unwrap()]);
-    assert_eq!(scan.code, Some(2), "{}", scan.stderr);
+    // Anything the policy cannot mean is an error, never a silent default.
+    for refused in [
+        "{threshold: 0.5}",
+        "{policy: [PHONE]}",
+        "{policy: {NAME: {min: 0.5}}}",
+        "{policy: {PHONE: {}}}",
+        "{policy: {PHONE: {min: high}}}",
+        "{policy: {PHONE: {min: 1.5}}}",
+        "{policy: {PHONE: {min: 0.7, score: 1}}}",
+        "{policy: {PHONE: {min: 0.7, recognizers: X12TelephoneRecognizer}}}",
+        "{policy: {EMAIL: {min: 0.5, allow_list: sometimes}}}",
+    ] {
+        let scan = cli.scan(&x12, &["claim.x12", "--workflow", &with_policy(refused)]);
+        assert_eq!(scan.code, Some(2), "{refused}: {:?}", scan.findings);
+    }
 
     // Reserved-name and automated-sender addresses are allow-listed; a person's is not.
     std::fs::write(
@@ -146,6 +179,23 @@ fn presidio_flags_seeded_identifiers_in_every_format_offline_and_nothing_in_clea
     let scan = cli.scan(&x12, &["mail.txt", "--workflow", workflow]);
     let mail: Vec<_> = scan.findings.iter().map(|f| f.value.as_str()).collect();
     assert_eq!(mail, ["ava.fakename@gmail.com"]);
+    let unlisted = with_policy("{policy: {EMAIL: {min: 0.5, allow_list: false}}}");
+    let scan = cli.scan(&x12, &["mail.txt", "--workflow", &unlisted]);
+    let mail: Vec<_> = scan.findings.iter().map(|f| f.value.as_str()).collect();
+    assert_eq!(
+        mail,
+        [
+            "patient@example.com",
+            "noreply@clinic.org",
+            "ava.fakename@gmail.com"
+        ]
+    );
+
+    support::assert_adapter_holds_its_protocol(
+        &data,
+        "presidio",
+        &["EMAIL", "SSN", "MRN", "PHONE", "DATE", "ADDRESS"],
+    );
 
     // Every scan above ran with the proxy variables at a closed port and opened no socket.
     let log = std::fs::read_to_string(&connections).unwrap();

@@ -25,7 +25,6 @@ from generate import CITIES, FIRST, LAST, MAILDOM, MONTHS, make_value, render
 TYPES = ["PERSON", "DOB", "MRN", "PHONE", "EMAIL", "ADDRESS", "SSN", "MEMBER_ID", "SUBSCRIBER_ID",
          "INSURANCE_ID", "HPBN", "DEVICE_SERIAL", "MEDICAL_DETAIL"]
 
-# ---- clinical vocabulary, kept in both variants ----
 ICD10 = [("E11.9", "Type 2 diabetes mellitus without complications"), ("I10", "Essential (primary) hypertension"),
          ("E78.5", "Hyperlipidemia, unspecified"), ("J45.909", "Unspecified asthma, uncomplicated"),
          ("N18.30", "Chronic kidney disease, stage 3 unspecified"), ("F32.9", "Major depressive disorder, single episode, unspecified"),
@@ -85,7 +84,6 @@ OID = {"icd10": "2.16.840.1.113883.6.90", "loinc": "2.16.840.1.113883.6.1", "cpt
        "rxnorm": "2.16.840.1.113883.6.88", "ndc": "2.16.840.1.113883.6.69", "mrn": "2.16.840.1.113883.19.5.99999.2",
        "ssn": "2.16.840.1.113883.4.1", "npi": "2.16.840.1.113883.4.6"}
 
-# ---- identifier generators beyond generate.make_value ----
 MBI_LETTERS = "ACDEFGHJKMNPQRTUVWXY"  # the Medicare Beneficiary Identifier alphabet: no S L O I B Z
 
 
@@ -254,7 +252,6 @@ def clean_sentence(p: Patient, rng: random.Random) -> str:
     ])
 
 
-# ---- one document per format ----
 
 def yaml_fixture(seeded: bool, rng: random.Random) -> Doc:
     p, d = Patient(rng), Doc(seeded, rng)

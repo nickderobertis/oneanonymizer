@@ -49,10 +49,27 @@ def detect(pipe, text):
     return findings
 
 
+def read_request(line):
+    """One protocol v1 request, refused unless it has the shape the core sends."""
+    try:
+        request = json.loads(line)
+    except ValueError:
+        raise ValueError("a request line is not JSON") from None
+    if not isinstance(request, dict) or request.get("op") not in ("hello", "detect", "shutdown"):
+        raise ValueError("a request names no operation of protocol 1 (hello, detect, shutdown)")
+    if request["op"] == "hello" and (not isinstance(request.get("protocols"), list) or 1 not in request["protocols"]):
+        raise ValueError("the core offers no protocol this plugin speaks; it speaks protocol 1")
+    if request["op"] == "detect" and not (
+            request.get("protocol") == 1 and isinstance(request.get("id"), str)
+            and isinstance(request.get("text"), str) and isinstance(request.get("settings"), dict)):
+        raise ValueError("a detect request needs protocol 1, a string id, a string text and a settings object")
+    return request
+
+
 def main():
     pipe = None
     for line in sys.stdin:
-        request = json.loads(line)
+        request = read_request(line)
         if request["op"] == "hello":
             response = {"protocol": 1, "name": NAME, "version": VERSION, "labels": LABELS}
         elif request["op"] == "shutdown":

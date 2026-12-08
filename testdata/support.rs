@@ -59,6 +59,7 @@ pub fn read_json(path: &Path) -> Value {
 }
 
 /// One identifier the generator wrote at known offsets of one file.
+// llmlint: ignore[invalid_states_unrepresentable] The identifier types and formats are the Python generator's vocabulary, read from its JSON; an enum here would restate that list with nothing holding the two together.
 #[derive(Debug, Clone)]
 pub struct Seed {
     pub kind: String,
@@ -96,6 +97,7 @@ pub fn seeds(export: &Path) -> Vec<Seed> {
         .collect()
 }
 
+// llmlint: ignore[invalid_states_unrepresentable] A finding is read as the CLI printed it; these suites depend on the executable alone, never on the SDK crate whose Label and PluginName types validate it.
 #[derive(Debug, Clone)]
 pub struct Finding {
     pub source: String,
@@ -247,6 +249,69 @@ pub fn plugin_directory(parent: &Path, names: &[&str]) -> PathBuf {
 
 pub fn environment(data: &Path, plugin: &str) -> PathBuf {
     data.join("plugins").join(plugin).join("1.0.0")
+}
+
+/// Hand the installed plugin's adapter `stdin` directly, as the core's protocol does.
+pub fn adapter(data: &Path, plugin: &str, stdin: &str) -> Output {
+    use std::io::Write;
+    let directory = environment(data, plugin);
+    let python = directory.join(if cfg!(windows) {
+        "Scripts/python.exe"
+    } else {
+        "bin/python"
+    });
+    let mut child = Command::new(python)
+        .arg("adapter.py")
+        .current_dir(directory.join("adapter"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// The requests an adapter refuses, each with the words its refusal carries.
+pub const MALFORMED_REQUESTS: [(&str, &str); 4] = [
+    ("not JSON\n", "is not JSON"),
+    ("{\"op\": \"erase\"}\n", "names no operation of protocol 1"),
+    (
+        "{\"op\": \"hello\", \"protocols\": [2]}\n",
+        "it speaks protocol 1",
+    ),
+    (
+        "{\"op\": \"detect\", \"protocol\": 1, \"id\": \"0\", \"text\": 7, \"settings\": {}}\n",
+        "a detect request needs",
+    ),
+];
+
+/// Assert the adapter answers the handshake from its manifest and refuses every
+/// malformed request with a nonzero exit and its reason.
+pub fn assert_adapter_holds_its_protocol(data: &Path, plugin: &str, labels: &[&str]) {
+    let hello = adapter(
+        data,
+        plugin,
+        "{\"op\": \"hello\", \"protocols\": [1]}\n{\"op\": \"shutdown\"}\n",
+    );
+    assert_success(&hello);
+    let answer: Value = serde_json::from_slice(&hello.stdout).unwrap();
+    assert_eq!(
+        answer,
+        serde_json::json!({"protocol": 1, "name": plugin, "version": "1.0.0", "labels": labels})
+    );
+    for (request, reason) in MALFORMED_REQUESTS {
+        let refused = adapter(data, plugin, request);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(1), "{request}: {stderr}");
+        assert!(stderr.contains(reason), "{request}: {stderr}");
+        assert!(refused.stdout.is_empty());
+    }
 }
 
 /// Make the installed plugin's interpreter log every socket connection and name

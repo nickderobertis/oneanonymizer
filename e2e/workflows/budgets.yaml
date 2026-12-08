@@ -1,6 +1,7 @@
 # Wall clocks here come from this machine's run of the suite, so they warn rather than refuse.
 schema_version: 1
 budgets:
+  # llmlint: ignore[budgets_track_product_owner_outcomes] The gate's duration budget tracks a contributor's wait on every check together; this one tracks how long a sealed node's export waits on its detector scan, an outcome the gate's total neither isolates nor bounds.
   - id: phi-export-scan-seconds
     measure: reported
     command: [python3, budgets/measure.py]

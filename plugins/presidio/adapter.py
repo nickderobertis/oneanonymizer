@@ -123,8 +123,16 @@ def resolve_policy(settings):
     for label, rule in overrides.items():
         if label not in DEFAULT_POLICY:
             raise ValueError(f"unknown presidio label {label}; labels are {sorted(DEFAULT_POLICY)}")
-        if not isinstance(rule, dict) or set(rule) - RULE_KEYS or not isinstance(rule.get("min"), (int, float)):
-            raise ValueError(f"presidio policy for {label} needs a numeric min and only {sorted(RULE_KEYS)}")
+        if not isinstance(rule, dict) or set(rule) - RULE_KEYS:
+            raise ValueError(f"presidio policy for {label} takes only {sorted(RULE_KEYS)}")
+        minimum = rule.get("min")
+        if isinstance(minimum, bool) or not isinstance(minimum, (int, float)) or not 0 <= minimum <= 1:
+            raise ValueError(f"presidio policy for {label} needs min, a score from 0 to 1")
+        recognizers = rule.get("recognizers", [])
+        if not isinstance(recognizers, list) or not all(isinstance(name, str) and name for name in recognizers):
+            raise ValueError(f"presidio policy for {label} takes recognizers as a list of recognizer names")
+        if not isinstance(rule.get("allow_list", False), bool):
+            raise ValueError(f"presidio policy for {label} takes allow_list as true or false")
         policy[label] = rule
     return policy
 
@@ -153,10 +161,27 @@ def detect(engine, text, policy):
     return findings
 
 
+def read_request(line):
+    """One protocol v1 request, refused unless it has the shape the core sends."""
+    try:
+        request = json.loads(line)
+    except ValueError:
+        raise ValueError("a request line is not JSON") from None
+    if not isinstance(request, dict) or request.get("op") not in ("hello", "detect", "shutdown"):
+        raise ValueError("a request names no operation of protocol 1 (hello, detect, shutdown)")
+    if request["op"] == "hello" and (not isinstance(request.get("protocols"), list) or 1 not in request["protocols"]):
+        raise ValueError("the core offers no protocol this plugin speaks; it speaks protocol 1")
+    if request["op"] == "detect" and not (
+            request.get("protocol") == 1 and isinstance(request.get("id"), str)
+            and isinstance(request.get("text"), str) and isinstance(request.get("settings"), dict)):
+        raise ValueError("a detect request needs protocol 1, a string id, a string text and a settings object")
+    return request
+
+
 def main():
     engine = None
     for line in sys.stdin:
-        request = json.loads(line)
+        request = read_request(line)
         if request["op"] == "hello":
             response = {"protocol": 1, "name": NAME, "version": VERSION, "labels": list(LABELS.values())}
         elif request["op"] == "shutdown":

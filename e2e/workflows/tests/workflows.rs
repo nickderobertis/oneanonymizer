@@ -238,22 +238,41 @@ fn clinical_workflow_combines_both_plugins_known_values_and_reviewed_ignores() {
     if cfg!(target_os = "linux") {
         assert!(shares.contains_key("presidio") && shares.contains_key("stanford"));
     }
+    let mut breakdown: Vec<String> = shares
+        .iter()
+        .map(|(name, share)| {
+            format!(
+                "{name} {:.2} s ({:.0} MiB)",
+                share.seconds,
+                share.peak_rss_kib as f64 / 1024.0
+            )
+        })
+        .collect();
+    breakdown.push(format!("peak RSS {:.0} MiB", peak as f64 / 1024.0));
+    breakdown.push(format!(
+        "{} files, {} added lines, {} characters, {} known values",
+        facts["clean"]["files"],
+        facts["clean"]["lines"],
+        facts["clean"]["characters"],
+        facts["known_values"]
+    ));
+    breakdown.push(format!(
+        "host load {} on {} cores",
+        load.split_whitespace()
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(" "),
+        std::thread::available_parallelism().map_or(0, usize::from)
+    ));
     let telemetry = checkout.join("dist/telemetry");
     std::fs::create_dir_all(&telemetry).unwrap();
     std::fs::write(
         telemetry.join("clinical-scan.json"),
         serde_json::to_string_pretty(&json!({
-            "schema_version": 1,
-            "wall_seconds": wall,
-            "plugins": shares.iter().map(|(name, share)| (name.clone(), json!({
-                "seconds": share.seconds, "peak_rss_mib": share.peak_rss_kib as f64 / 1024.0,
-            }))).collect::<BTreeMap<_, _>>(),
-            "peak_rss_mib": peak as f64 / 1024.0,
-            "workload": facts["clean"],
-            "changed_lines": facts["changed_lines"],
-            "known_values": facts["known_values"],
-            "cores": std::thread::available_parallelism().map_or(0, usize::from),
-            "load_average": load.split_whitespace().take(3).collect::<Vec<_>>().join(" "),
+            "budget": "phi-export-scan-seconds",
+            "value": wall,
+            "unit": "seconds",
+            "detail": breakdown.join("; "),
         }))
         .unwrap(),
     )
@@ -369,30 +388,46 @@ fn budget_runner_reports_the_recorded_scan_and_fails_without_a_recording() {
 
     let missing = run("phi-export-scan-seconds");
     assert_eq!(missing.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("no recording at"));
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("no recording of phi-export-scan-seconds")
+    );
     assert!(!result.exists());
 
     let telemetry = temp.path().join("dist/telemetry");
     std::fs::create_dir_all(&telemetry).unwrap();
-    std::fs::write(
-        telemetry.join("clinical-scan.json"),
-        "{\"schema_version\": 1}",
-    )
-    .unwrap();
-    let partial = run("phi-export-scan-seconds");
-    assert_eq!(partial.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&partial.stderr).contains("holds no"));
-    assert!(!result.exists());
+    let recording = telemetry.join("clinical-scan.json");
+    for (document, complaint) in [
+        ("not JSON".to_owned(), "is not a readable recording"),
+        (
+            json!({"budget": "phi-export-scan-seconds", "value": -1, "detail": ""}).to_string(),
+            "holds no figure",
+        ),
+        (
+            json!({"budget": "phi-export-scan-seconds", "value": true, "detail": ""}).to_string(),
+            "holds no figure",
+        ),
+        (
+            json!({"budget": "phi-export-scan-seconds", "value": 12.5}).to_string(),
+            "holds no breakdown",
+        ),
+        (
+            json!({"budget": "another-budget", "value": 12.5, "detail": ""}).to_string(),
+            "no recording of phi-export-scan-seconds",
+        ),
+    ] {
+        std::fs::write(&recording, document).unwrap();
+        let refused = run("phi-export-scan-seconds");
+        assert_eq!(refused.status.code(), Some(1), "{complaint}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains(complaint), "{complaint}: {stderr}");
+        assert!(!result.exists());
+    }
 
     std::fs::write(
-        telemetry.join("clinical-scan.json"),
-        json!({
-            "schema_version": 1, "wall_seconds": 12.5, "peak_rss_mib": 970.0, "cores": 14,
-            "known_values": 40, "load_average": "6.10 6.00 5.90",
-            "plugins": {"presidio": {"seconds": 0.9, "peak_rss_mib": 112.0},
-                        "stanford": {"seconds": 10.2, "peak_rss_mib": 960.0}},
-            "workload": {"files": 25, "lines": 1200, "characters": 70272},
-        })
+        &recording,
+        json!({"budget": "phi-export-scan-seconds", "value": 12.5, "unit": "seconds",
+               "detail": "presidio 0.90 s (112 MiB); stanford 10.20 s (960 MiB)"})
         .to_string(),
     )
     .unwrap();
@@ -401,11 +436,10 @@ fn budget_runner_reports_the_recorded_scan_and_fails_without_a_recording() {
     assert_eq!(reported["value"], 12.5);
     assert_eq!(
         reported["detail"],
-        "presidio 0.90 s (112 MiB); stanford 10.20 s (960 MiB); peak RSS 970 MiB; 25 files, \
-         1200 added lines, 70272 characters, 40 known values; host load 6.10 6.00 5.90 on 14 cores"
+        "presidio 0.90 s (112 MiB); stanford 10.20 s (960 MiB)"
     );
 
-    let unknown = run("some-other-budget");
-    assert_eq!(unknown.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&unknown.stderr).contains("names no budget of this file"));
+    let unset = run("");
+    assert_eq!(unset.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&unset.stderr).contains("ONEBUDGETSPEC_BUDGET_ID is not set"));
 }

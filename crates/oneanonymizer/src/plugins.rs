@@ -58,6 +58,13 @@ impl From<InstallationState> for bool {
     }
 }
 
+/// Where a plugin directory was found: named by `plugins.paths`, or shipped beside the executable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Configured,
+    Bundled,
+}
+
 pub(crate) fn discover(
     root: &Path,
     settings: &Settings,
@@ -65,10 +72,10 @@ pub(crate) fn discover(
     let mut plugins = BTreeMap::new();
     let configured = settings.paths(crate::config::SettingKey::PluginsPaths, root);
     let bundled = bundled_directory();
-    for (parent, is_bundled) in configured
+    for (parent, origin) in configured
         .into_iter()
-        .map(|parent| (parent, false))
-        .chain(bundled.into_iter().map(|parent| (parent, true)))
+        .map(|parent| (parent, Origin::Configured))
+        .chain(bundled.into_iter().map(|parent| (parent, Origin::Bundled)))
     {
         for entry in std::fs::read_dir(&parent)
             .with_context(|| format!("reading plugin directory {}", parent.display()))?
@@ -81,7 +88,7 @@ pub(crate) fn discover(
             let manifest: PluginManifest = toml::from_str(&std::fs::read_to_string(&file)?)?;
             let name: PluginName = manifest.name.parse()?;
             // A configured directory's plugin replaces the bundled one of the same name.
-            if is_bundled && plugins.contains_key(&name) {
+            if origin == Origin::Bundled && plugins.contains_key(&name) {
                 continue;
             }
             semver::Version::parse(&manifest.version)?;

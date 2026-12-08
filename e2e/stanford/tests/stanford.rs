@@ -114,6 +114,20 @@ fn stanford_flags_seeded_clinical_identifiers_in_every_format_from_the_pinned_re
     let log = std::fs::read_to_string(&connections).unwrap();
     assert_eq!(log.trim(), "started with HTTPS_PROXY=http://127.0.0.1:9");
 
+    // Text with nothing to read is answered without findings.
+    std::fs::write(exports.join("blank.txt"), " \n\n").unwrap();
+    let scan = cli.scan(&exports, &["blank.txt", "--workflow", workflow]);
+    assert_eq!(scan.code, Some(0), "{}", scan.stderr);
+    assert!(scan.findings.is_empty());
+
+    support::assert_adapter_holds_its_protocol(
+        &data,
+        "stanford",
+        &[
+            "PATIENT", "HCW", "HOSPITAL", "VENDOR", "DATE", "ID", "PHONE",
+        ],
+    );
+
     // A model that is not the pinned revision is refused, naming the repair.
     std::fs::write(model.join("revision"), "0000000\n").unwrap();
     let scan = cli.scan(&exports, &["lab/300/seeded", "--workflow", workflow]);

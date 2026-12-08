@@ -50,17 +50,17 @@ the plugins the installed wheel ships, which a configured plugin of the same nam
 The wheel ships two plugins. `oneanonymizer plugins install presidio stanford` builds
 each one's environment with `uv` under `plugins.data_dir`, and `plugins check` starts both.
 
-- `presidio` (277 MB): presidio-analyzer 2.2.366 with no trained model. It labels
-  `EMAIL`, `SSN`, `MRN`, `PHONE`, `DATE` and `ADDRESS`, keeping a finding at its label's
-  minimum score: `EMAIL` 0.5 (reserved names such as `example.com` and automated senders
-  are allowed), `SSN` 0.05, `MRN` 0.4, `PHONE` 0.7, `ADDRESS` 0.6, and `DATE` 0.95, which
-  only a date beside a birth word reaches. A step replaces a label's rule with
-  `with: {policy: {PHONE: {min: 0.4}}}`.
-- `stanford` (1.7 GB): the StanfordAIMI `stanford-deidentifier-base` token classifier at
-  revision `661b9c1c717d3165512d440abc3700c386aefab6` on CPU torch. It labels `PATIENT`,
-  `HCW`, `HOSPITAL`, `VENDOR`, `DATE`, `ID` and `PHONE` and takes no settings. Installing
-  fetches the weights once per machine through the Hugging Face cache and places them in
-  the environment; a scan loads them from there, offline.
+- `presidio`: presidio-analyzer with no trained model. It labels `EMAIL`, `SSN`, `MRN`,
+  `PHONE`, `DATE` and `ADDRESS`, keeping a finding that reaches its label's minimum
+  score; reserved names such as `example.com` and automated senders are never an `EMAIL`,
+  and only a date beside a birth word is a `DATE`. A step replaces a label's rule with
+  `with: {policy: {PHONE: {min: 0.4}}}`; the defaults are `DEFAULT_POLICY` in the
+  plugin's `adapter.py`.
+- `stanford`: the StanfordAIMI `stanford-deidentifier-base` token classifier, pinned to
+  one revision, on CPU torch. It labels `PATIENT`, `HCW`, `HOSPITAL`, `VENDOR`, `DATE`,
+  `ID` and `PHONE` and takes no settings. Installing fetches the weights once per machine
+  through the Hugging Face cache and places them in the environment, well over a gigabyte
+  in all; a scan loads them from there, offline.
 
 Each catches what the other misses: Presidio street addresses and phones in segment and
 tabular formats, the model names, member, subscriber and policy numbers. The wheel

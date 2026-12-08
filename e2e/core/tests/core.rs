@@ -2979,6 +2979,7 @@ fn duplicate_json_members_maps_and_ignore_fields_are_errors_then_recover() {
 
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
 
+// llmlint: ignore-block[binary_e2e_is_its_own_crate] Discovery beside the executable is reachable only through the built CLI; it stays here because this suite owns the fixture plugin it bundles and is in the coverage union that measures the SDK lines it drives.
 #[test]
 fn plugins_bundled_beside_the_executable_are_discovered_and_yield_to_configured_ones() {
     let temp = tempfile::tempdir().unwrap();
@@ -3037,3 +3038,4 @@ fn plugins_bundled_beside_the_executable_are_discovered_and_yield_to_configured_
     assert_eq!(status["version"], "1.2.0");
     assert_eq!(status["installed"], false);
 }
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]
