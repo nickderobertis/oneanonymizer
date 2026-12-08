@@ -40,7 +40,10 @@
         "{workspaceRoot}/Cargo.toml",
         "{workspaceRoot}/Cargo.lock",
         "{workspaceRoot}/.github/ci-tool-versions",
-        "{workspaceRoot}/rust-toolchain.toml"
+        "{workspaceRoot}/rust-toolchain.toml",
+        {
+          "runtime": "node -p process.platform"
+        }
       ]
     },
     "test-compile": {

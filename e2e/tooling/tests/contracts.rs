@@ -517,6 +517,63 @@ fn one_check_shares_its_run_identity_and_any_other_run_gets_its_own() {
     assert_eq!(project["targets"]["budgets-host"]["dependsOn"][0], "test");
 }
 
+#[test]
+fn every_coverage_unit_is_cached_per_platform() {
+    // Only Linux writes a unit's LCOV report, so a unit keyed alike on every platform lets
+    // Linux restore another platform's run, which holds no report for the coverage merge.
+    let root = root();
+    let read =
+        |path: &Path| -> Value { serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap() };
+    let merge = read(&root.join("project.json"));
+    let merge = merge["targets"]["coverage"]["command"].as_str().unwrap();
+    let merged: BTreeSet<&str> = merge
+        .split_once("--unit ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .collect();
+    assert!(!merged.is_empty());
+
+    let mut units = BTreeSet::new();
+    for group in ["crates", "e2e"] {
+        for entry in std::fs::read_dir(root.join(group)).unwrap() {
+            let path = entry.unwrap().path().join("project.json");
+            if !path.is_file() {
+                continue;
+            }
+            let project = read(&path);
+            let test = &project["targets"]["test"];
+            let Some(unit) = test["command"]
+                .as_str()
+                .and_then(|command| command.strip_prefix("bash scripts/coverage-unit.sh "))
+                .and_then(|arguments| arguments.split_once(" -- "))
+                .map(|(unit, _)| unit.to_owned())
+            else {
+                continue;
+            };
+            assert!(
+                test["inputs"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!({ "runtime": "node -p process.platform" })),
+                "{}: coverage unit {unit} is keyed without the platform",
+                path.display()
+            );
+            assert_eq!(
+                test["outputs"],
+                serde_json::json!([format!(
+                    "{{workspaceRoot}}/target/coverage-units/{unit}.lcov"
+                )])
+            );
+            units.insert(unit);
+        }
+    }
+    assert_eq!(
+        units.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+        merged
+    );
+}
+
 #[cfg(unix)]
 fn run_scripts(value: &Value, found: &mut Vec<String>) {
     match value {
