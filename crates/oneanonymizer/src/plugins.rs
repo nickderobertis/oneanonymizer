@@ -187,23 +187,40 @@ fn validate_executable(name: &str) -> Result<()> {
     );
     Ok(())
 }
-fn executable(environment: &Path, name: &str) -> PathBuf {
-    bin_dir(environment).join(if cfg!(windows) && !name.ends_with(".exe") {
+fn executable_in(bin: &Path, name: &str) -> PathBuf {
+    bin.join(if cfg!(windows) && !name.ends_with(".exe") {
         format!("{name}.exe")
     } else {
         name.into()
     })
 }
+fn executable(environment: &Path, name: &str) -> PathBuf {
+    executable_in(&bin_dir(environment), name)
+}
+/// The resolved path, without Windows' `\\?\` prefix where it is a plain drive path, so a
+/// Python launcher started from it finds its environment as it would from the unresolved one.
+fn resolved(path: &Path) -> Result<PathBuf> {
+    let canonical = path.canonicalize()?;
+    if cfg!(windows)
+        && let Some(plain) = canonical.to_str().and_then(|p| p.strip_prefix(r"\\?\"))
+        && plain.as_bytes().get(1..3) == Some(b":\\")
+    {
+        return Ok(PathBuf::from(plain));
+    }
+    Ok(canonical)
+}
 fn plugin_command(plugin: &DiscoveredPlugin, env: &Path, argv: &[String]) -> Result<Command> {
     let first = argv.first().context("empty plugin command")?;
     validate_executable(first)?;
-    let canonical_env = env.canonicalize()?;
-    let canonical_bin = bin_dir(env).canonicalize()?;
+    // A symlink, or on Windows a junction, in place of the bin directory resolves elsewhere.
+    let canonical_env = resolved(env)?;
+    let canonical_bin = resolved(&bin_dir(env))?;
     ensure!(
         canonical_bin.starts_with(&canonical_env),
         "plugin bin directory escapes environment"
     );
-    let binary = executable(env, first);
+    // Launched through the directory the check approved, so both name the same file.
+    let binary = executable_in(&canonical_bin, first);
     ensure!(
         binary.is_file(),
         "plugin {} command {} missing from environment",
@@ -214,7 +231,7 @@ fn plugin_command(plugin: &DiscoveredPlugin, env: &Path, argv: &[String]) -> Res
     cmd.args(&argv[1..])
         .current_dir(env.join("adapter"))
         .env("VIRTUAL_ENV", env);
-    let mut paths = vec![bin_dir(env)];
+    let mut paths = vec![canonical_bin];
     if let Some(path) = std::env::var_os("PATH") {
         paths.extend(std::env::split_paths(&path));
     }

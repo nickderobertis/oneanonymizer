@@ -1204,6 +1204,70 @@ fn installed_fixture_scan_makes_no_network_connection() {
 }
 
 #[test]
+fn plugin_requests_go_to_the_closed_proxy_port_whatever_proxies_the_caller_sets() {
+    let h = Harness::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let record = h.root().join("record.json");
+    h.workflow(json!({"a":{"uses":"fixture","with":{"record":record,"fetch":url}}}));
+    // The caller's own proxies and exemptions would each carry the request to the listener.
+    let mut env: Vec<(&str, &str)> = [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ]
+    .into_iter()
+    .map(|key| (key, url.as_str()))
+    .collect();
+    env.extend([
+        ("NO_PROXY", "127.0.0.1,localhost"),
+        ("no_proxy", "127.0.0.1,localhost"),
+    ]);
+    let out = raw_cli(
+        h.root(),
+        &[
+            "--plugins-paths",
+            h.root().join("plugins").to_str().unwrap(),
+            "--plugins-data-dir",
+            h.root().join("data").to_str().unwrap(),
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+        ],
+        "CANARY",
+        &env,
+    );
+    assert_exit(&out, 1);
+    let seen: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    let proxies = seen["proxies"].as_object().unwrap();
+    assert_eq!(proxies.len(), 6);
+    assert!(
+        proxies.values().all(|v| v == "http://127.0.0.1:9"),
+        "{proxies:?}"
+    );
+    assert_eq!(seen["no_proxy"], json!({"NO_PROXY": "", "no_proxy": ""}));
+    let fetch = &seen["fetch"];
+    assert_eq!(fetch["proxy"], "http://127.0.0.1:9");
+    assert_eq!(fetch["connects"], json!([["127.0.0.1", 9]]), "{fetch}");
+    assert!(
+        fetch["outcome"]
+            .as_str()
+            .unwrap()
+            .starts_with("no response"),
+        "{fetch}"
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the plugin reached the loopback listener"
+    );
+}
+
+#[test]
 fn ready_dependents_start_without_waiting_for_unrelated_steps() {
     let h = Harness::new();
     for interface in ["sdk", "cli"] {
@@ -1608,6 +1672,47 @@ fn plugin_bin_directory_cannot_link_outside_its_environment() {
     assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
 }
 
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    let out = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn plugin_scripts_directory_cannot_link_outside_its_environment_on_windows() {
+    let h = Harness::new();
+    h.workflow(json!({"a":{"uses":"fixture"}}));
+    assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
+    let environment = h.root().join("data/plugins/fixture/1.0.0");
+    let scripts = environment.join("Scripts");
+    let outside = h.root().join("outside-scripts");
+    std::fs::rename(&scripts, &outside).unwrap();
+    for link in ["junction", "symlink"] {
+        if link == "junction" {
+            junction(&scripts, &outside);
+        } else {
+            std::os::windows::fs::symlink_dir(&outside, &scripts).unwrap();
+        }
+        let error = h.sdk("CANARY").unwrap_err().to_string();
+        assert!(error.contains("bin directory escapes"), "{link}: {error}");
+        let out = h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY");
+        assert_exit(&out, 2);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("bin directory escapes"),
+            "{link}: {out:?}"
+        );
+        std::fs::remove_dir(&scripts).unwrap();
+    }
+    std::fs::rename(outside, &scripts).unwrap();
+    assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
+}
+
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
 
 // llmlint: ignore-block[binary_e2e_is_its_own_crate] The acceptance criteria require SDK and built CLI journeys in the same fixture suite, including settings provenance.
@@ -1955,6 +2060,59 @@ fn plugin_install_rejects_bundle_symlinks_and_recovers() {
         1,
     );
 }
+#[cfg(windows)]
+#[test]
+fn plugin_install_rejects_bundle_links_on_windows_and_recovers() {
+    let h = Harness::new();
+    let directory = h.root().join("plugins/fixture_bundle");
+    fs_copy(&h.root().join("plugins/fixture"), &directory);
+    let manifest = directory.join("oneanonymizer-plugin.toml");
+    std::fs::write(
+        &manifest,
+        std::fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("\"fixture\"", "\"fixture_bundle\""),
+    )
+    .unwrap();
+    h.write("external", "synthetic");
+    std::fs::create_dir(h.root().join("external-directory")).unwrap();
+    let linked = directory.join("linked");
+    for link in ["file symlink", "directory symlink", "junction"] {
+        match link {
+            "file symlink" => {
+                std::os::windows::fs::symlink_file(h.root().join("external"), &linked).unwrap()
+            }
+            "directory symlink" => {
+                std::os::windows::fs::symlink_dir(h.root().join("external-directory"), &linked)
+                    .unwrap()
+            }
+            _ => junction(&linked, &h.root().join("external-directory")),
+        }
+        let error = sdk::plugins_install(h.root(), &h.settings(), &["fixture_bundle".into()])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("links are not allowed"), "{link}: {error}");
+        let out = h.cli(&["plugins", "install", "fixture_bundle"], "");
+        assert_exit(&out, 2);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("links are not allowed"),
+            "{link}: {out:?}"
+        );
+        if link == "file symlink" {
+            std::fs::remove_file(&linked).unwrap();
+        } else {
+            std::fs::remove_dir(&linked).unwrap();
+        }
+    }
+    assert_exit(&h.cli(&["plugins", "install", "fixture_bundle"], ""), 0);
+    h.workflow(json!({"a":{"uses":"fixture_bundle"}}));
+    assert_eq!(h.sdk("CANARY").unwrap().exit_code(), 1);
+    assert_exit(
+        &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
+        1,
+    );
+}
+
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
 
 // llmlint: ignore-block[binary_e2e_is_its_own_crate] Normalization, known values and diff sources are public SDK/CLI journeys required in the shared core fixture suite.

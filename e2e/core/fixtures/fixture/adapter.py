@@ -7,6 +7,21 @@ import sys
 import time
 
 mode = None
+
+
+def fetch(url):
+    """Requests `url` through urllib, which honours the proxy variables, recording each address its sockets connect to."""
+    import urllib.request
+    connects = []
+    sys.addaudithook(lambda event, args: connects.append(list(args[1])) if event == "socket.connect" else None)
+    try:
+        with urllib.request.urlopen(url, timeout=5) as response:
+            outcome = f"response {response.status}"
+    except OSError as error:
+        outcome = "no response: " + type(getattr(error, "reason", error)).__name__
+    return dict(proxy=urllib.request.getproxies().get("http"), connects=connects, outcome=outcome)
+
+
 for line in sys.stdin:
     request = json.loads(line)
     if request["op"] == "hello":
@@ -52,7 +67,7 @@ for line in sys.stdin:
                 version = fixture_package.__version__
             except ImportError:
                 pass
-            Path(settings["record"]).write_text(json.dumps(dict(text=request["text"], settings=settings, pid=os.getpid(), prefix=prefix, package_version=version, python_environment={key: os.environ.get(key) for key in ["PYTHONHOME", "PYTHONPATH", "PYTHONNOUSERSITE"]}, user_site_enabled=__import__("site").ENABLE_USER_SITE, sentinel=Path("sentinel").read_text() if Path("sentinel").exists() else None, proxies={key: os.environ.get(key) for key in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"]})))
+            Path(settings["record"]).write_text(json.dumps(dict(text=request["text"], settings=settings, pid=os.getpid(), prefix=prefix, package_version=version, python_environment={key: os.environ.get(key) for key in ["PYTHONHOME", "PYTHONPATH", "PYTHONNOUSERSITE"]}, user_site_enabled=__import__("site").ENABLE_USER_SITE, sentinel=Path("sentinel").read_text() if Path("sentinel").exists() else None, proxies={key: os.environ.get(key) for key in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"]}, no_proxy={key: os.environ.get(key) for key in ["NO_PROXY", "no_proxy"]}, fetch=fetch(settings["fetch"]) if "fetch" in settings else None)))
         if "rendezvous" in settings:
             directory = Path(settings["rendezvous"])
             directory.mkdir(exist_ok=True)
