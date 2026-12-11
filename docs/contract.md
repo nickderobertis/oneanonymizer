@@ -20,8 +20,9 @@ version under `<data dir>/plugins/<name>/<version>/`. They are discovered under
 `plugins.paths`, then under `share/oneanonymizer/plugins` of the installed prefix,
 where a configured plugin of the same name replaces a shipped one. Each workflow step starts
 one process, handshakes protocol 1, sends detect requests, then shuts down.
-Proxy variables point at a closed port during scans. The subprocess boundary is
-not an operating system network sandbox. The manifest, workflow and protocol are
+Proxy variables point at a closed port during scans, proven on Linux, macOS and
+Windows. The subprocess boundary is not an operating system network sandbox. The
+manifest, workflow and protocol are
 versioned contracts: incompatible changes require a new accepted version.
 
 See the annotated [workflow](workflow.yaml), [ignore file](.oneanonymizer-ignore.yaml),
