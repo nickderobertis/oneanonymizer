@@ -1203,6 +1203,7 @@ fn installed_fixture_scan_makes_no_network_connection() {
     );
 }
 
+// llmlint: ignore-block[binary_e2e_is_its_own_crate] Session::start in the SDK sets these proxies, so an SDK-only change must reach this built-CLI journey in the shared fixture suite.
 #[test]
 fn plugin_requests_go_to_the_closed_proxy_port_whatever_proxies_the_caller_sets() {
     let h = Harness::new();
@@ -1266,6 +1267,7 @@ fn plugin_requests_go_to_the_closed_proxy_port_whatever_proxies_the_caller_sets(
         "the plugin reached the loopback listener"
     );
 }
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]
 
 #[test]
 fn ready_dependents_start_without_waiting_for_unrelated_steps() {
