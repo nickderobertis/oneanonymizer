@@ -129,7 +129,10 @@ fn stanford_flags_seeded_clinical_identifiers_in_every_format_from_the_pinned_re
 
     // The model was read from the environment with the Hugging Face libraries offline in
     // the adapter's own process: no socket opened, no name looked up.
-    let log = std::fs::read_to_string(&connections).unwrap();
+    // Python writes the log in text mode, so Windows ends its lines with CRLF.
+    let log = std::fs::read_to_string(&connections)
+        .unwrap()
+        .replace("\r\n", "\n");
     assert_eq!(
         log.trim(),
         "started with HTTPS_PROXY=http://127.0.0.1:9\n\

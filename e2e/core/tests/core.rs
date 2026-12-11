@@ -1676,10 +1676,13 @@ fn plugin_bin_directory_cannot_link_outside_its_environment() {
 
 #[cfg(windows)]
 fn junction(link: &Path, target: &Path) {
+    // `mklink` reads any `/` in an argument as a switch, and these paths are joined from
+    // `/`-separated relative parts, so hand it backslashes only.
+    let backslashed = |path: &Path| path.to_str().unwrap().replace('/', "\\");
     let out = Command::new("cmd")
         .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
+        .arg(backslashed(link))
+        .arg(backslashed(target))
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
