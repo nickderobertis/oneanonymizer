@@ -127,9 +127,14 @@ fn stanford_flags_seeded_clinical_identifiers_in_every_format_from_the_pinned_re
         );
     }
 
-    // The model was read from the environment: no socket opened, no name looked up.
+    // The model was read from the environment with the Hugging Face libraries offline in
+    // the adapter's own process: no socket opened, no name looked up.
     let log = std::fs::read_to_string(&connections).unwrap();
-    assert_eq!(log.trim(), "started with HTTPS_PROXY=http://127.0.0.1:9");
+    assert_eq!(
+        log.trim(),
+        "started with HTTPS_PROXY=http://127.0.0.1:9\n\
+         loading the model with HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1"
+    );
 
     // Text with nothing to read is answered without findings.
     std::fs::write(exports.join("blank.txt"), " \n\n").unwrap();

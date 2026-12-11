@@ -332,7 +332,9 @@ pub fn assert_adapter_holds_its_protocol(data: &Path, plugin: &str, labels: &[&s
 }
 
 /// Make the installed plugin's interpreter log every socket connection and name
-/// lookup it attempts, with the proxy it was started under, to the returned file.
+/// lookup it attempts, with the proxy it was started under, to the returned file. A
+/// plugin with a `model` directory in its environment also logs the Hugging Face offline
+/// variables its own process holds when it first opens a JSON file there.
 pub fn record_connections(data: &Path, plugin: &str, cli: &mut Cli) -> PathBuf {
     fn site_packages(directory: &Path, depth: usize) -> Option<PathBuf> {
         for entry in std::fs::read_dir(directory).ok()?.flatten() {
@@ -367,9 +369,20 @@ if _log:
     def _record(text):
         with open(_log, "a", encoding="utf-8") as stream:
             stream.write(text + "\n")
+    def _normal(path):
+        return os.path.normcase(os.path.abspath(path))
+    _model = os.path.join(_normal(os.path.join(sys.prefix, "model")), "")
+    _loading = []
     def _hook(event, args):
         if event in ("socket.connect", "socket.getaddrinfo", "socket.gethostbyname"):
             _record(f"{{event}} {{args!r}}")
+        # The model's config and tokenizer files are read with `open`; its weights are not.
+        elif event == "open" and not _loading and isinstance(args[0], (str, os.PathLike)):
+            path = _normal(args[0])
+            if path.startswith(_model) and path.endswith(".json"):
+                _loading.append(path)
+                _record("loading the model with " + " ".join(
+                    f"{{key}}={{os.environ.get(key)}}" for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")))
     sys.addaudithook(_hook)
     # macOS's default, so a helper interpreter multiprocessing starts there starts everywhere.
     import multiprocessing
