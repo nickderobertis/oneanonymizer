@@ -858,7 +858,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oneanonymizer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "globset",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "oneanonymizer-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "oneanonymizer-core-e2e"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "jsonschema",
  "oneanonymizer",
@@ -899,7 +899,7 @@ dependencies = [
 
 [[package]]
 name = "oneanonymizer-packaging-e2e"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "oneanonymizer-presidio-e2e"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "oneanonymizer-stanford-e2e"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "oneanonymizer-tooling-e2e"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde-saphyr 3.0.0",
  "serde_json",
@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "oneanonymizer-wheel-e2e"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -942,7 +942,7 @@ dependencies = [
 
 [[package]]
 name = "oneanonymizer-workflows-e2e"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "tempfile",
