@@ -10,6 +10,6 @@ license = { text = "MIT" }
 dynamic = ["version"]
 [tool.maturin]
 bindings = "bin"
-manifest-path = "crates/oneanonymizer-cli/Cargo.toml"
+manifest-path = "Cargo.toml"
 strip = true
 data = "target/wheel-data"

@@ -3,7 +3,7 @@
 A Rust SDK and CLI for finding identifying values in text with a declared detector graph.
 
 Install with `pip install oneanonymizer-cli` once published. To install a downloaded release wheel offline, run `uv pip install --no-index --find-links path/to/downloaded-wheels oneanonymizer-cli` in a Python environment. Or build from source:
-`cargo install --path crates/oneanonymizer-cli`. The installed command is `oneanonymizer`.
+`cargo install --path .`. The installed command is `oneanonymizer`.
 
 ```sh
 oneanonymizer scan --workflow workflow.yaml file.txt

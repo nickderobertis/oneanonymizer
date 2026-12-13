@@ -12,7 +12,7 @@ id = "crate:oneanonymizer-cli"
 name = "cli-crate"
 what = "The oneanonymizer executable built by cargo install."
 published_by = ".github/workflows/release-plz.yml via release-plz release."
-manifest = "crates/oneanonymizer-cli/Cargo.toml"
+manifest = "Cargo.toml"
 
 [[target]]
 id = "pypi:oneanonymizer-cli"

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/oneanonymizer", "crates/oneanonymizer-cli", "e2e/core", "e2e/packaging", "e2e/presidio", "e2e/stanford", "e2e/tooling", "e2e/wheel", "e2e/workflows"]
+members = ["crates/oneanonymizer", "e2e/core", "e2e/packaging", "e2e/presidio", "e2e/stanford", "e2e/tooling", "e2e/wheel", "e2e/workflows"]
 resolver = "2"
 
 [workspace.package]
@@ -17,3 +17,29 @@ serde-saphyr = "3"
 schemars = "1"
 regex = "1"
 toml = "1"
+
+[package]
+name = "oneanonymizer-cli"
+# Detector-only releases must not advance the SDK's inherited workspace version.
+version = "0.1.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Command line interface for oneanonymizer"
+# Keep the packaged sources and bundled detectors in the same release-plz history.
+# Explicit inclusion prevents unrelated workspace files from releasing the CLI.
+include = ["crates/oneanonymizer-cli/src/**", "plugins/**"]
+
+[lib]
+path = "crates/oneanonymizer-cli/src/lib.rs"
+
+[[bin]]
+name = "oneanonymizer"
+path = "crates/oneanonymizer-cli/src/main.rs"
+
+[dependencies]
+oneanonymizer = { path = "crates/oneanonymizer", version = "0.1.1" }
+anyhow.workspace = true
+serde_json.workspace = true
+clap = { version = "4", features = ["derive"] }

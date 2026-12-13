@@ -366,12 +366,13 @@ fn every_main_push_publishes_unpublished_versions_and_test_packages_stay_unrelea
         .filter(|package| package.get("release").and_then(toml::Value::as_bool) == Some(false))
         .map(|package| package["name"].as_str().unwrap().to_owned())
         .collect();
-    let members = toml("Cargo.toml")["workspace"]["members"]
+    let mut members = toml("Cargo.toml")["workspace"]["members"]
         .as_array()
         .unwrap()
         .iter()
         .map(|member| toml(&format!("{}/Cargo.toml", member.as_str().unwrap())))
         .collect::<Vec<_>>();
+    members.push(toml("Cargo.toml"));
     let unpublishable: BTreeSet<_> = members
         .iter()
         .filter(|manifest| {
