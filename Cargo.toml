@@ -21,7 +21,7 @@ toml = "1"
 [package]
 name = "oneanonymizer-cli"
 # Detector-only releases must not advance the SDK's inherited workspace version.
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
