@@ -89,6 +89,7 @@ def build_engine():
     blank = spacy.blank("en")
 
     class TokensOnly(NlpEngine):
+        max_length = blank.max_length
         def load(self): ...
         def is_loaded(self): return True
         def process_text(self, text, language):
@@ -148,7 +149,47 @@ def keep(label, score, recognizer, text, policy):
     return True
 
 
+def pieces(text, limit, overlap=1024):
+    """Bound spaCy's input, retaining context across whitespace-aligned windows.
+
+    A token longer than a window must be split to keep making progress.
+    """
+    start = 0
+    while start < len(text):
+        end = min(start + limit, len(text))
+        if end < len(text):
+            for boundary in range(end, max(start, end - overlap), -1):
+                if text[boundary - 1].isspace():
+                    end = boundary
+                    break
+        yield start, text[start:end]
+        if end == len(text):
+            break
+        following = max(start + 1, end - overlap)
+        for boundary in range(following, max(start, following - overlap), -1):
+            if text[boundary - 1].isspace():
+                following = boundary
+                break
+        start = following
+
+
 def detect(engine, text, policy):
+    limit = engine.nlp_engine.max_length
+    if len(text) <= limit:
+        return detect_piece(engine, text, policy)
+    findings = {}
+    for offset, piece in pieces(text, limit - 1):
+        for finding in detect_piece(engine, piece, policy):
+            finding["start"] += offset
+            finding["end"] += offset
+            key = (finding["start"], finding["end"], finding["label"])
+            previous = findings.get(key)
+            if previous is None or finding["score"] > previous["score"]:
+                findings[key] = finding
+    return list(findings.values())
+
+
+def detect_piece(engine, text, policy):
     findings = []
     for result in engine.analyze(text=text, language="en", entities=ENTITIES):
         label = LABELS.get(result.entity_type)
