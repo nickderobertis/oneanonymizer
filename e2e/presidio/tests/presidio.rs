@@ -50,7 +50,43 @@ fn presidio_flags_seeded_identifiers_in_every_format_offline_and_nothing_in_clea
         missing.stderr
     );
 
+    // Install the previous manifest and adapter through the public command first.
+    // Its detect call deliberately bypasses the chunker, as 1.0.0 did.
+    let manifest = plugins.join("presidio/oneanonymizer-plugin.toml");
+    let adapter = plugins.join("presidio/adapter.py");
+    let fixed_manifest = std::fs::read_to_string(&manifest).unwrap();
+    let fixed_adapter = std::fs::read_to_string(&adapter).unwrap();
+    std::fs::write(&manifest, fixed_manifest.replace("1.0.1", "1.0.0")).unwrap();
+    std::fs::write(
+        &adapter,
+        fixed_adapter.replace("1.0.1", "1.0.0").replace(
+            "\"findings\": detect(engine,",
+            "\"findings\": detect_piece(engine,",
+        ),
+    )
+    .unwrap();
     assert_success(&cli.run(&exports, &["plugins", "install", "presidio"]));
+    assert_success(&cli.run(&exports, &["plugins", "check"]));
+    let previous = data.join("plugins/presidio/1.0.0");
+    let previous_adapter = std::fs::read(previous.join("adapter/adapter.py")).unwrap();
+
+    std::fs::write(&manifest, fixed_manifest).unwrap();
+    std::fs::write(&adapter, fixed_adapter).unwrap();
+    let missing = cli.run(&exports, &["plugins", "check"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("environment missing"));
+    let listed = cli.run(&exports, &["plugins", "list"]);
+    assert_success(&listed);
+    let status: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(status["version"], "1.0.1");
+    assert_eq!(status["installed"], false);
+    assert_success(&cli.run(&exports, &["plugins", "install", "presidio"]));
+    assert_success(&cli.run(&exports, &["plugins", "check"]));
+    assert_eq!(
+        std::fs::read(previous.join("adapter/adapter.py")).unwrap(),
+        previous_adapter,
+        "the previous install remains intact while the fixed version installs separately"
+    );
     assert!(
         support::environment(&data, "presidio")
             .join("tldextract")

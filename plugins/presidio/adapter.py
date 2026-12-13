@@ -12,7 +12,7 @@ from pathlib import Path
 
 os.environ["TLDEXTRACT_CACHE"] = str(Path(sys.prefix) / "tldextract")
 
-NAME, VERSION = "presidio", "1.0.0"
+NAME, VERSION = "presidio", "1.0.1"
 # Presidio entity -> the label this plugin reports it under.
 LABELS = {
     "EMAIL_ADDRESS": "EMAIL",
