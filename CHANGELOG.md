@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/nickderobertis/oneanonymizer/compare/v0.1.1...v0.1.2) - 2026-12-13
+
+### Fixed
+
+- *(release)* release oneanonymizer-cli when a bundled plugin changes ([#32](https://github.com/nickderobertis/oneanonymizer/pull/32))
+- *(presidio)* scan text longer than the spaCy pipeline limit in overlapping pieces ([#30](https://github.com/nickderobertis/oneanonymizer/pull/30))
+
 ## [0.1.1](https://github.com/nickderobertis/oneanonymizer/compare/v0.1.0...v0.1.1) - 2026-12-11
 
 ### Other
