@@ -50,7 +50,43 @@ fn presidio_flags_seeded_identifiers_in_every_format_offline_and_nothing_in_clea
         missing.stderr
     );
 
+    // Install the previous manifest and adapter through the public command first.
+    // Its detect call deliberately bypasses the chunker, as 1.0.0 did.
+    let manifest = plugins.join("presidio/oneanonymizer-plugin.toml");
+    let adapter = plugins.join("presidio/adapter.py");
+    let fixed_manifest = std::fs::read_to_string(&manifest).unwrap();
+    let fixed_adapter = std::fs::read_to_string(&adapter).unwrap();
+    std::fs::write(&manifest, fixed_manifest.replace("1.0.1", "1.0.0")).unwrap();
+    std::fs::write(
+        &adapter,
+        fixed_adapter.replace("1.0.1", "1.0.0").replace(
+            "\"findings\": detect(engine,",
+            "\"findings\": detect_piece(engine,",
+        ),
+    )
+    .unwrap();
     assert_success(&cli.run(&exports, &["plugins", "install", "presidio"]));
+    assert_success(&cli.run(&exports, &["plugins", "check"]));
+    let previous = data.join("plugins/presidio/1.0.0");
+    let previous_adapter = std::fs::read(previous.join("adapter/adapter.py")).unwrap();
+
+    std::fs::write(&manifest, fixed_manifest).unwrap();
+    std::fs::write(&adapter, fixed_adapter).unwrap();
+    let missing = cli.run(&exports, &["plugins", "check"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("environment missing"));
+    let listed = cli.run(&exports, &["plugins", "list"]);
+    assert_success(&listed);
+    let status: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(status["version"], "1.0.1");
+    assert_eq!(status["installed"], false);
+    assert_success(&cli.run(&exports, &["plugins", "install", "presidio"]));
+    assert_success(&cli.run(&exports, &["plugins", "check"]));
+    assert_eq!(
+        std::fs::read(previous.join("adapter/adapter.py")).unwrap(),
+        previous_adapter,
+        "the previous install remains intact while the fixed version installs separately"
+    );
     assert!(
         support::environment(&data, "presidio")
             .join("tldextract")
@@ -58,6 +94,55 @@ fn presidio_flags_seeded_identifiers_in_every_format_offline_and_nothing_in_clea
         "the public suffix list is seeded into the environment at install"
     );
     let connections = support::record_connections(&data, "presidio", &mut cli);
+
+    // Short input retains the established labels, offsets and exit semantics.
+    let short = "Call (202) 555-0142.\n";
+    std::fs::write(exports.join("short.txt"), short).unwrap();
+    let scan = cli.scan(&exports, &["short.txt", "--workflow", workflow]);
+    assert_eq!(scan.code, Some(1), "{}", scan.stderr);
+    assert_eq!(scan.findings.len(), 1, "{:?}", scan.findings);
+    let phone = &scan.findings[0];
+    assert_eq!(
+        (
+            phone.start,
+            phone.end,
+            phone.label.as_str(),
+            phone.value.as_str()
+        ),
+        (5, 19, "PHONE", "(202) 555-0142")
+    );
+
+    // One phone is wholly in the overlap; another crosses the first window's
+    // maximum end (999,999). A third is beyond spaCy's original million limit.
+    let mut long = " ".repeat(999_500);
+    long.push_str("(202) 555-0142");
+    long.push_str(&" ".repeat(999_990 - long.len()));
+    long.push_str("(303) 555-0143");
+    long.push_str(&" ".repeat(1_005_000 - long.len()));
+    long.push_str("(404) 555-0144");
+    std::fs::write(exports.join("long.txt"), &long).unwrap();
+    let scan = cli.scan(&exports, &["long.txt", "--workflow", workflow]);
+    assert_eq!(scan.code, Some(1), "{}", scan.stderr);
+    assert_eq!(scan.findings.len(), 3, "{:?}", scan.findings);
+    for start in [999_500, 999_990, 1_005_000] {
+        let matches: Vec<_> = scan.findings.iter().filter(|f| f.start == start).collect();
+        assert_eq!(matches.len(), 1, "{:?}", scan.findings);
+        let finding = matches[0];
+        assert_eq!(finding.end, start + 14);
+        assert_eq!(finding.value, long[start..start + 14]);
+        assert_eq!(finding.label, "PHONE");
+        assert_eq!(finding.plugin, "presidio");
+    }
+
+    // With no whitespace available, splitting still advances and recovers the
+    // phone after the oversized token instead of crashing or looping forever.
+    let unbroken = format!("{} Call (202) 555-0142.", "x".repeat(1_000_010));
+    std::fs::write(exports.join("unbroken.txt"), &unbroken).unwrap();
+    let scan = cli.scan(&exports, &["unbroken.txt", "--workflow", workflow]);
+    assert_eq!(scan.code, Some(1), "{}", scan.stderr);
+    assert_eq!(scan.findings.len(), 1, "{:?}", scan.findings);
+    assert_eq!(scan.findings[0].start, 1_000_016);
+    assert_eq!(scan.findings[0].value, "(202) 555-0142");
 
     let clean = cli.scan(&exports, &["code/300/clean", "--workflow", workflow]);
     assert_eq!(clean.code, Some(0), "{}", clean.stderr);

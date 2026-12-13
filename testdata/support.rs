@@ -264,8 +264,17 @@ pub fn plugin_directory(parent: &Path, names: &[&str]) -> PathBuf {
     directory
 }
 
+pub fn plugin_version(plugin: &str) -> &'static str {
+    match plugin {
+        "presidio" => "1.0.1",
+        _ => "1.0.0",
+    }
+}
+
 pub fn environment(data: &Path, plugin: &str) -> PathBuf {
-    data.join("plugins").join(plugin).join("1.0.0")
+    data.join("plugins")
+        .join(plugin)
+        .join(plugin_version(plugin))
 }
 
 /// Hand the installed plugin's adapter `stdin` directly, as the core's protocol does.
@@ -320,7 +329,7 @@ pub fn assert_adapter_holds_its_protocol(data: &Path, plugin: &str, labels: &[&s
     let answer: Value = serde_json::from_slice(&hello.stdout).unwrap();
     assert_eq!(
         answer,
-        serde_json::json!({"protocol": 1, "name": plugin, "version": "1.0.0", "labels": labels})
+        serde_json::json!({"protocol": 1, "name": plugin, "version": plugin_version(plugin), "labels": labels})
     );
     for (request, reason) in MALFORMED_REQUESTS {
         let refused = adapter(data, plugin, request);

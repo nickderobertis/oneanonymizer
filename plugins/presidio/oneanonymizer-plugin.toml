@@ -1,5 +1,5 @@
 name = "presidio"
-version = "1.0.0"
+version = "1.0.1"
 protocols = [1]
 labels = ["EMAIL", "SSN", "MRN", "PHONE", "DATE", "ADDRESS"]
 command = ["python", "adapter.py"]
