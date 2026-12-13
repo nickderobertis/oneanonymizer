@@ -183,10 +183,16 @@ with zipfile.ZipFile(wheel) as src, zipfile.ZipFile(target, 'w') as dst:
             .contains("cannot resolve the CLI manifest version")
     );
     std::fs::rename(root.join("Cargo.toml.saved"), root.join("Cargo.toml")).unwrap();
-    let cli_manifest = root.join("crates/oneanonymizer-cli/Cargo.toml");
+    let cli_manifest = root.join("Cargo.toml");
     let manifest = std::fs::read_to_string(&cli_manifest).unwrap();
     let original_lock = std::fs::read(root.join("Cargo.lock")).unwrap();
-    let changed = manifest.replacen("\nversion.workspace = true", "\nversion = \"0.1.99\"", 1);
+    let (workspace_manifest, package_manifest) = manifest.split_once("\n[package]\n").unwrap();
+    let changed_package = package_manifest.replacen(
+        &format!("\nversion = \"{}\"", version("oneanonymizer-cli")),
+        "\nversion = \"0.1.99\"",
+        1,
+    );
+    let changed = format!("{workspace_manifest}\n[package]\n{changed_package}");
     assert_ne!(changed, manifest);
     std::fs::write(&cli_manifest, changed).unwrap();
     run("cargo", &["metadata", "--no-deps", "--format-version", "1"]);
