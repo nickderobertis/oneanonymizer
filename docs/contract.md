@@ -63,7 +63,9 @@ Built-in steps:
 
 - `fields` labels JSON or YAML scalars by path, as in `with: {fields: [{path:
   patients.*.name, label: PATIENT}]}`. `*` is one key or index, and `**` is any number of
-  them. A path also covers everything beneath it.
+  them. A path also covers everything beneath it. It reads whole `.json`, `.yaml` and
+  `.yml` files, so a scan of `--json` leaves, standard input or `--git-diff` lines gives it
+  nothing to label; `replace` always reads whole files.
 - `script` runs `with: {command: [...], settings: {...}}` from the repository root as a
   protocol 1 plugin. A relative program with a directory in it, like `tools/rule`, is a
   file under the root, and a bare name is found on `PATH`. Its hello declares its labels,

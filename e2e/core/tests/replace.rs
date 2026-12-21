@@ -76,6 +76,13 @@ impl Repo {
     }
     /// The CLI run from `directory`, relative to the repository root.
     fn cli_in(&self, directory: &str, args: &[&str]) -> Output {
+        self.run(directory, args, None)
+    }
+    /// The CLI run from the repository root, `text` its standard input.
+    fn cli_with_stdin(&self, args: &[&str], text: &str) -> Output {
+        self.run(".", args, Some(text))
+    }
+    fn run(&self, directory: &str, args: &[&str], stdin: Option<&str>) -> Output {
         std::fs::create_dir_all(self.root().join(".plugins")).unwrap();
         let mut command = Command::new(binary());
         command
@@ -89,7 +96,17 @@ impl Repo {
                 key.replace('.', "_").to_uppercase()
             ));
         }
-        command.output().unwrap()
+        let Some(text) = stdin else {
+            return command.output().unwrap();
+        };
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), text.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
     }
     fn settings(&self) -> sdk::Settings {
         std::fs::create_dir_all(self.root().join(".plugins")).unwrap();
@@ -897,6 +914,25 @@ fn a_script_step_replaces_by_its_own_replacement_or_the_label_rule_and_fails_cle
         "{text}"
     );
     assert!(!text.contains("1234"));
+    assert_eq!(repo.map()["Bramblecote"], "Elmsworth");
+    // A value the map already holds keeps its fake over a plugin's new replacement.
+    repo.workflow(
+        "workflow.yaml",
+        workflow(json!({"markers": [
+            {"text": "Bramblecote", "label": "HOUSE", "replacement": "Oakhurst"}
+        ]})),
+    );
+    repo.write("again.md", "Bramblecote again\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "again.md",
+    ]);
+    assert_exit(&out, 0);
+    assert_eq!(repo.read("again.md"), "Elmsworth again\n");
     assert_eq!(repo.map()["Bramblecote"], "Elmsworth");
     let deletion = json!({"markers": [
         {"text": "Bramblecote", "label": "HOUSE", "replacement": "[removed]"}
@@ -2216,5 +2252,193 @@ fn listed_fakes_long_names_and_spoken_country_codes_are_replaced_whole() {
         map["q4"],
     );
     assert_eq!(repo.read("note.txt"), expected);
+}
+
+/// `fields` reads whole JSON and YAML files: `replace` always gives it one, while a scan of
+/// `--json` leaves, standard input or `--git-diff` lines gives it none to read.
+#[test]
+fn fields_label_whole_files_and_skip_leaves_and_diff_lines() {
+    let repo = Repo::new();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(repo.root())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "--quiet"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    repo.write(
+        ".gitignore",
+        ".data/\n.plugins/\n.fallback/\n.config/\nmap.json\n",
+    );
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"record": {"uses": "fields", "with": {"fields": [{"path": "name", "label": "PATIENT"}]}}},
+            "replace": {"PATIENT": {"with": "token", "token": "[patient]"}}
+        }),
+    );
+    repo.write("record.json", "{\"id\": 1}\n");
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "base"]);
+    let record = "{\"id\": 1,\n\"name\": \"Wren Halloway\"}\n";
+    repo.write("record.json", record);
+    for args in [
+        &[
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "--json",
+            "record.json",
+        ][..],
+        &["scan", "--workflow", "workflow.yaml", "--git-diff", "HEAD"],
+    ] {
+        let out = repo.cli(args);
+        assert_exit(&out, 0);
+        assert!(
+            stdout(&out).starts_with("0 finding(s)"),
+            "{args:?}: {}",
+            stdout(&out)
+        );
+    }
+    let out = repo.cli_with_stdin(&["scan", "--workflow", "workflow.yaml"], record);
+    assert_exit(&out, 0);
+    assert!(stdout(&out).starts_with("0 finding(s)"), "{}", stdout(&out));
+    let out = repo.cli(&["scan", "--workflow", "workflow.yaml", "record.json"]);
+    assert_exit(&out, 1);
+    assert!(
+        stdout(&out).contains("PATIENT fields \"Wren Halloway\""),
+        "{}",
+        stdout(&out)
+    );
+    for args in [
+        &[
+            "replace",
+            "--workflow",
+            "workflow.yaml",
+            "--git-diff",
+            "HEAD",
+        ][..],
+        &[
+            "replace",
+            "--workflow",
+            "workflow.yaml",
+            "--json",
+            "record.json",
+        ],
+    ] {
+        repo.write("record.json", record);
+        let out = repo.cli(args);
+        assert_exit(&out, 0);
+        assert_eq!(
+            repo.read("record.json"),
+            "{\"id\": 1,\n\"name\": \"[patient]\"}\n",
+            "{args:?}"
+        );
+    }
+}
+
+/// With a diff, a finding left is reported only on an added line, though replacing earlier
+/// on that line or before it moved where every later line now starts.
+#[test]
+fn a_git_diff_reports_what_is_left_on_added_lines_after_replacing_moved_them() {
+    let repo = Repo::new();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(repo.root())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "--quiet"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    repo.write(
+        ".gitignore",
+        ".data/\n.plugins/\n.fallback/\n.config/\nmap.json\n",
+    );
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"found": {"uses": "patterns", "with": {
+                "values": [{"value": "Wilder Ashgrove", "label": "PATIENT"}],
+                "regexes": [{"regex": r"ZX-\d\d", "label": "UNRULED"}]
+            }}},
+            "replace": {"PATIENT": {"with": "token", "token": "[p]"}}
+        }),
+    );
+    repo.write("notes.txt", "ZX-10 stays as it was.\nZX-12 old tail\n");
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "base"]);
+    repo.write(
+        "notes.txt",
+        "ZX-10 stays as it was.\nWilder Ashgrove, Wilder Ashgrove, Wilder Ashgrove.\nZX-41 is new.\nZX-12 old tail\n",
+    );
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--git-diff",
+        "HEAD",
+        "--replacement-map",
+        "map.json",
+    ]);
+    assert_exit(&out, 1);
+    assert_eq!(
+        repo.read("notes.txt"),
+        "ZX-10 stays as it was.\n[p], [p], [p].\nZX-41 is new.\nZX-12 old tail\n"
+    );
+    let report = stdout(&out);
+    assert!(report.contains("UNRULED patterns \"ZX-41\""), "{report}");
+    // Only ZX-41 is left; a line not added, as ZX-10 and ZX-12 are, is reported in no form.
+    assert!(
+        report.ends_with("3 replacement(s) in 1 file(s); 1 finding(s) left in 1 source(s)\n"),
+        "{report}"
+    );
+}
+
+/// Replacing through a symbolic link rewrites the file it points to and keeps the link.
+#[cfg(unix)]
+#[test]
+fn replacing_through_a_link_rewrites_its_target_and_keeps_the_link() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"named": {"uses": "patterns", "with": {"values": [{"value": "Wilder Ashgrove", "label": "PATIENT"}]}}},
+            "replace": {"PATIENT": {"with": "token", "token": "[p]"}}
+        }),
+    );
+    repo.write("records/real.md", "Wilder Ashgrove\n");
+    std::os::unix::fs::symlink("records/real.md", repo.root().join("link.md")).unwrap();
+    let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "link.md"]);
+    assert_exit(&out, 0);
+    assert!(
+        std::fs::symlink_metadata(repo.root().join("link.md"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(repo.read("records/real.md"), "[p]\n");
+    let left: Vec<_> = std::fs::read_dir(repo.root().join("records"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["real.md"]);
 }
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
