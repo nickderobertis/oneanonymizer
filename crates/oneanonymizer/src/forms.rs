@@ -6,6 +6,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 /// What a replacement map holds for a value `remove` deleted; never written into text.
+// llmlint: ignore[invalid_states_unrepresentable] The map's documented flat real-to-fake JSON spells a deletion this way; tokens and plugin replacements equal to it are refused where they enter.
 pub(crate) const REMOVED: &str = "[removed]";
 
 const MONTHS: [&str; 12] = [

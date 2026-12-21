@@ -87,8 +87,15 @@ impl KnownValue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Replacement(String);
 impl Replacement {
-    pub(crate) fn new(text: String) -> Option<Self> {
-        (!text.trim().is_empty()).then_some(Self(text))
+    /// A plugin's replacement text: not blank, and not what the map records for a deletion.
+    pub(crate) fn new(text: String) -> Result<Self> {
+        ensure!(!text.trim().is_empty(), "empty plugin finding replacement");
+        ensure!(
+            text != forms::REMOVED,
+            "plugin finding replacement {} is what a map records for a deletion",
+            forms::REMOVED
+        );
+        Ok(Self(text))
     }
     pub(crate) fn as_str(&self) -> &str {
         &self.0
@@ -213,6 +220,11 @@ pub(crate) struct Token(String);
 impl Token {
     fn new(text: String) -> Result<Self> {
         ensure!(!text.trim().is_empty(), "empty token");
+        ensure!(
+            text != forms::REMOVED,
+            "token {} is what a map records for a deletion; use with: remove",
+            forms::REMOVED
+        );
         Ok(Self(text))
     }
     pub(crate) fn as_str(&self) -> &str {

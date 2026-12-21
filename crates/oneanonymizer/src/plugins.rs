@@ -552,10 +552,7 @@ impl Session {
                 );
                 let replacement = f
                     .replacement
-                    .map(|text| {
-                        crate::workflow::Replacement::new(text)
-                            .context("empty plugin finding replacement")
-                    })
+                    .map(crate::workflow::Replacement::new)
                     .transpose()?;
                 Ok((
                     crate::matching::finding(input, f.start, f.end, &label, &self.name, f.score),

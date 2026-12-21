@@ -768,6 +768,10 @@ fn a_workflow_whose_rules_cannot_load_changes_nothing() {
         ),
         (json!({"with": "token", "token": " "}), "empty token"),
         (
+            json!({"with": "token", "token": "[removed]"}),
+            "what a map records for a deletion",
+        ),
+        (
             json!({"with": "name", "generate": "[a-z]{4}"}),
             "unknown field",
         ),
@@ -893,10 +897,18 @@ fn a_script_step_replaces_by_its_own_replacement_or_the_label_rule_and_fails_cle
     );
     assert!(!text.contains("1234"));
     assert_eq!(repo.map()["Bramblecote"], "Elmsworth");
-    for mode in ["crash", "malformed", "timeout"] {
+    let deletion = json!({"markers": [
+        {"text": "Bramblecote", "label": "HOUSE", "replacement": "[removed]"}
+    ]});
+    for settings in ["crash", "malformed", "timeout", "deletion"].map(|mode| {
+        if mode == "deletion" {
+            return deletion.clone();
+        }
         let mut settings = markers.clone();
         settings["mode"] = json!(mode);
-        repo.workflow("workflow.yaml", workflow(settings));
+        settings
+    }) {
+        repo.workflow("workflow.yaml", workflow(settings.clone()));
         repo.write("other.md", "Bramblecote again\n");
         let before = repo.snapshot(&["other.md", "map.json"]);
         let out = repo.cli(&[
@@ -908,7 +920,11 @@ fn a_script_step_replaces_by_its_own_replacement_or_the_label_rule_and_fails_cle
             "other.md",
         ]);
         assert_exit(&out, 2);
-        assert_eq!(repo.snapshot(&["other.md", "map.json"]), before, "{mode}");
+        assert_eq!(
+            repo.snapshot(&["other.md", "map.json"]),
+            before,
+            "{settings}"
+        );
     }
 }
 
