@@ -1070,7 +1070,9 @@ fn sdk_cli_verbs_and_generated_contract_cannot_drift() {
 #[test]
 fn the_readme_quotes_the_compiled_sdk_examples() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+    // A Windows checkout writes both files with CRLF line endings; compare their text.
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    let readme = read(root.join("README.md"));
     let quoted: Vec<&str> = readme
         .split("```rust\n")
         .skip(1)
@@ -1078,10 +1080,7 @@ fn the_readme_quotes_the_compiled_sdk_examples() {
         .collect();
     let examples: Vec<String> = ["scan", "replace"]
         .iter()
-        .map(|name| {
-            std::fs::read_to_string(root.join(format!("crates/oneanonymizer/examples/{name}.rs")))
-                .unwrap()
-        })
+        .map(|name| read(root.join(format!("crates/oneanonymizer/examples/{name}.rs"))))
         .collect();
     assert_eq!(quoted, examples);
 }
