@@ -9,6 +9,12 @@ use std::{
 };
 use tempfile::TempDir;
 
+/// How long the core waits on each script or plugin reply. A Python start on a busy Windows
+/// runner can take more than a second, so a reply that is merely slow must not read as a hang.
+const PLUGIN_WAIT_SECS: u64 = 10;
+/// The wait a case that exercises a hung script sets, so its hang costs about two seconds.
+const HUNG_PLUGIN_WAIT_SECS: u64 = 2;
+
 fn binary() -> PathBuf {
     let executable = std::env::current_exe().unwrap();
     executable
@@ -35,11 +41,13 @@ fn house_rule() -> String {
 /// A directory to replace in, with no user, project or host settings within reach.
 struct Repo {
     temp: TempDir,
+    wait: std::cell::Cell<u64>,
 }
 impl Repo {
     fn new() -> Self {
         Self {
             temp: tempfile::tempdir().unwrap(),
+            wait: PLUGIN_WAIT_SECS.into(),
         }
     }
     fn root(&self) -> &Path {
@@ -66,7 +74,7 @@ impl Repo {
             "--plugins-data-dir".into(),
             self.root().join(".data").to_string_lossy().into_owned(),
             "--plugins-timeout-secs".into(),
-            "2".into(),
+            self.wait.get().to_string(),
             "--privateterms-fallback-dir".into(),
             self.root().join(".fallback").to_string_lossy().into_owned(),
         ]
@@ -116,7 +124,7 @@ impl Repo {
                 json!([self.root().join(".plugins")]),
             ),
             ("plugins.data_dir".into(), json!(self.root().join(".data"))),
-            ("plugins.timeout_secs".into(), json!(2)),
+            ("plugins.timeout_secs".into(), json!(self.wait.get())),
             (
                 "privateterms.fallback_dir".into(),
                 json!(self.root().join(".fallback")),
@@ -946,6 +954,11 @@ fn a_script_step_replaces_by_its_own_replacement_or_the_label_rule_and_fails_cle
         settings
     }) {
         repo.workflow("workflow.yaml", workflow(settings.clone()));
+        repo.wait.set(if settings["mode"] == "timeout" {
+            HUNG_PLUGIN_WAIT_SECS
+        } else {
+            PLUGIN_WAIT_SECS
+        });
         repo.write("other.md", "Bramblecote again\n");
         let before = repo.snapshot(&["other.md", "map.json"]);
         let out = repo.cli(&[
