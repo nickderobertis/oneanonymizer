@@ -189,6 +189,19 @@ impl std::ops::Deref for GraphStep {
 }
 
 /// One label's replacement, its regexes compiled.
+/// A `token` rule's text, never blank.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Token(String);
+impl Token {
+    fn new(text: String) -> Result<Self> {
+        ensure!(!text.trim().is_empty(), "empty token");
+        Ok(Self(text))
+    }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 pub(crate) enum Rule {
     Name,
     Date,
@@ -198,7 +211,7 @@ pub(crate) enum Rule {
         matches: Option<Regex>,
         generate: Generator,
     },
-    Token(String),
+    Token(Token),
     Remove,
     Keep,
 }
@@ -212,8 +225,7 @@ impl Rule {
             ReplaceRule::Remove {} => Self::Remove,
             ReplaceRule::Keep {} => Self::Keep,
             ReplaceRule::Token { token } => {
-                ensure!(!token.trim().is_empty(), "replace {label}: empty token");
-                Self::Token(token.clone())
+                Self::Token(Token::new(token.clone()).with_context(|| format!("replace {label}"))?)
             }
             ReplaceRule::Pattern { matches, generate } => {
                 let matches = matches
@@ -631,15 +643,11 @@ fn run_step(
         }
         Detector::Patterns(patterns) => {
             for input in inputs {
-                for (finding, literal) in patterns.detect(input)? {
+                for (finding, origin) in patterns.detect(input)? {
                     findings.push(Detected {
                         finding,
                         replacement: None,
-                        origin: if literal {
-                            Origin::Declared
-                        } else {
-                            Origin::Detected
-                        },
+                        origin,
                         extent: Extent::AsFound,
                     });
                 }

@@ -20,7 +20,8 @@ pub use domain::{DiffBase, PluginName};
 pub use inputs::{Input, InputOptions, Source, read_inputs, repository_root};
 pub use plugins::{InstallationState, PluginStatus, plugins_check, plugins_install, plugins_list};
 pub use replace::{
-    Reason, Remaining, ReplaceInput, ReplaceOptions, ReplaceResult, RuleKind, fakes, replace,
+    Reason, Remaining, ReplaceInput, ReplaceOptions, ReplaceResult, RuleKind, Untracked, fakes,
+    replace,
 };
 pub use workflow::{ScanOptions, ScanResult, ignores_sync, scan, workflow_validate};
 

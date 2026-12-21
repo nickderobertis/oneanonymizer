@@ -190,6 +190,23 @@ fn each_declared_target_reports_its_version_no_release_or_an_unanswered_failure(
             assert!(stderr.contains(reason), "{stderr}");
         }
     }
+    // A version key given twice is no one readable version.
+    let pypi = &ids[2];
+    routes.lock().unwrap().insert(
+        route(pypi),
+        (
+            200,
+            r#"{"info":{"version":"1.0.0"},"other":{"version":"2.0.0"}}"#.into(),
+        ),
+    );
+    let output = probe(&script, pypi, &address);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("without one readable version")
+    );
+
     // A crate with no stable release reports its newest prerelease.
     let crate_id = &ids[0];
     routes.lock().unwrap().insert(
@@ -312,4 +329,22 @@ fn a_host_with_no_writable_temporary_directory_is_not_answered() {
         "{stderr}"
     );
     assert!(requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_curl_configuration_under_home_does_not_change_the_answer() {
+    let (script, ids) = declaration();
+    let (address, _, _) = registry();
+    let home = tempfile::tempdir().unwrap();
+    // `fail` would make curl exit nonzero on a 404, which must stay "no release yet".
+    std::fs::write(home.path().join(".curlrc"), "fail\n").unwrap();
+    let output = run_with(
+        &script,
+        &[&ids[0]],
+        &address,
+        &std::env::var_os("PATH").unwrap(),
+        &[("HOME", home.path().as_os_str())],
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
 }

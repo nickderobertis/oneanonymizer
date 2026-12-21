@@ -474,6 +474,10 @@ pub(crate) fn parse_date(value: &str) -> Option<(Date, DateStyle)> {
         return Some((date(&c[4], month_number(&c[3])?, &c[1])?, style));
     }
     let words = spoken_words(value);
+    // Said aloud, a date is words alone; this spares the year search for digits.
+    if words.is_empty() || words.iter().any(|w| !w.chars().all(char::is_alphabetic)) {
+        return None;
+    }
     let (order, rest) = match words.first().map(String::as_str) {
         Some("the") => (SpokenOrder::TheOf, &words[1..]),
         _ => (SpokenOrder::MonthFirst, &words[..]),

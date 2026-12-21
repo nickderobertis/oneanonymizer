@@ -177,6 +177,7 @@ struct Replace {
     json: Option<PathBuf>,
     #[arg(long)]
     git_diff: Option<sdk::DiffBase>,
+    // llmlint: ignore[invalid_states_unrepresentable] A clap switch is a bool by nature; run_replace turns it into sdk::Untracked at this boundary.
     #[arg(long, requires = "git_diff")]
     include_untracked: bool,
     #[arg(long, value_enum, default_value = "text")]
@@ -214,7 +215,11 @@ fn run_replace(
                 (Some(json), _) => sdk::ReplaceInput::Json(cwd.join(json)),
                 (None, Some(base)) => sdk::ReplaceInput::GitDiff {
                     base,
-                    include_untracked: replace.include_untracked,
+                    untracked: if replace.include_untracked {
+                        sdk::Untracked::Included
+                    } else {
+                        sdk::Untracked::Skipped
+                    },
                 },
                 (None, None) => {
                     sdk::ReplaceInput::Paths(replace.paths.iter().map(|p| cwd.join(p)).collect())

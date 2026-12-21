@@ -78,7 +78,6 @@ json_string() {
 	[ "$(printf '%s' "$matches" | grep -c .)" = "1" ] || return 1
 	printf '%s' "$matches" | sed -E 's/^.*:[[:space:]]*"(.*)"$/\1/'
 }
-# The body is one JSON object: it opens with `{` and closes with `}`.
 tr -d ' \t\r\n' <"$body" | grep -Eq '^\{.*\}$' ||
 	not_answered "$url answered with something other than one JSON object" \
 		"re-run in a moment; if it persists, the registry's response shape changed"

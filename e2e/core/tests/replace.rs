@@ -1455,10 +1455,19 @@ fn structured_files_stay_valid_or_report_what_cannot_be_written() {
             "schema_version": 1,
             "steps": {
                 "named": {"uses": "patterns", "with": {
-                    "values": [{"value": "Wren Halloway", "label": "PATIENT"}, {"value": "Quill Lane", "label": "PLACE"}],
+                    "values": [
+                        {"value": "Wren Halloway", "label": "PATIENT"},
+                        {"value": "Quill Lane", "label": "PLACE"},
+                        {"value": "Fern Row", "label": "SPOT"}
+                    ],
                     "regexes": [{"regex": "Pike\", \"b", "label": "CROSS"}]
                 }},
-                "record": {"uses": "fields", "with": {"fields": [{"path": "**.code", "label": "CODE"}]}},
+                "record": {"uses": "fields", "with": {"fields": [
+                    {"path": "**.code", "label": "CODE"},
+                    {"path": "n", "label": "NUMBER"},
+                    {"path": "flag", "label": "FLAG"},
+                    {"path": "none", "label": "FLAG"}
+                ]}},
                 "house": {"uses": "script", "with": {"command": [python(), house_rule()], "settings": {
                     "markers": [{"text": "Mira", "label": "HOUSE", "replacement": "two\nlines"}]
                 }}}
@@ -1467,13 +1476,16 @@ fn structured_files_stay_valid_or_report_what_cannot_be_written() {
                 "PATIENT": {"with": "name"},
                 "PLACE": {"with": "token", "token": "say \"hi\" \\ there"},
                 "CROSS": {"with": "token", "token": "[x]"},
-                "CODE": {"with": "token", "token": "[code]"}
+                "CODE": {"with": "token", "token": "[code]"},
+                "SPOT": {"with": "token", "token": "O'Neil's"},
+                "NUMBER": {"with": "pattern", "generate": "[1-9][0-9]{5}"},
+                "FLAG": {"with": "token", "token": "[flag]"}
             }
         }),
     );
     repo.write(
         "r.json",
-        "{\"a\": \"Wren Halloway\", \"p\": \"Quill Lane\", \"c\": \"Pike\", \"b\": 1, \"deep\": [{\"code\": \"Z9\"}]}\n",
+        "{\"a\": \"Wren Halloway\", \"p\": \"Quill Lane\", \"c\": \"Pike\", \"b\": 1, \"deep\": [{\"code\": \"Z9\"}], \"n\": 123456, \"flag\": true, \"none\": null}\n",
     );
     let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "--json", "r.json"]);
     assert_exit(&out, 1);
@@ -1482,6 +1494,11 @@ fn structured_files_stay_valid_or_report_what_cannot_be_written() {
     assert_eq!(rewritten["c"], "Pike");
     assert_eq!(rewritten["deep"][0]["code"], "[code]");
     assert!(!rewritten["a"].as_str().unwrap().contains("Wren"));
+    // A number stays a number when its fake is one; other primitives become strings.
+    let number = rewritten["n"].as_u64().unwrap();
+    assert!((100_000..1_000_000).contains(&number) && number != 123_456);
+    assert_eq!(rewritten["flag"], "[flag]");
+    assert_eq!(rewritten["none"], "[flag]");
     assert!(
         stdout(&out)
             .contains("CROSS patterns \"Pike\\\", \\\"b\" (it crosses the document's structure)"),
@@ -1495,7 +1512,7 @@ fn structured_files_stay_valid_or_report_what_cannot_be_written() {
          block: |\n  Wren Halloway lives here\n\
          folded: >\n  near Quill Lane\n\
          anchor: &who Wren Halloway\nagain: *who\nempty:\n\
-         plain: Quill Lane\nquoted: 'Mira'\n",
+         plain: Quill Lane\nquoted: 'Mira'\nspot: 'Fern Row'\nnote: |\n  Mira here\n",
     );
     let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "y.yaml"]);
     assert_exit(&out, 1);
@@ -1511,8 +1528,15 @@ fn structured_files_stay_valid_or_report_what_cannot_be_written() {
     assert_eq!(parsed["empty"], Value::Null);
     assert_eq!(parsed["plain"], "say \"hi\" \\ there");
     assert_eq!(parsed["quoted"], "Mira");
-    assert!(
-        stdout(&out).contains("HOUSE script \"Mira\" (its fake cannot be written in this scalar)"),
+    assert_eq!(parsed["spot"], "O'Neil's");
+    assert!(yaml.contains("spot: 'O''Neil''s'"), "{yaml}");
+    assert_eq!(parsed["note"], "Mira here\n");
+    // A fake with a line break fits neither a single-quoted nor a block scalar.
+    assert_eq!(
+        stdout(&out)
+            .matches("HOUSE script \"Mira\" (its fake cannot be written in this scalar)")
+            .count(),
+        2,
         "{}",
         stdout(&out)
     );
@@ -1609,27 +1633,44 @@ fn collisions_and_repeats_are_reported_without_echoing_a_replaced_value() {
             "steps": {
                 "named": {"uses": "patterns", "with": {"values": [
                     {"value": "Ash", "label": "A"},
-                    {"value": "ACME", "label": "ORG"}
+                    {"value": "ACME", "label": "ORG"},
+                    {"value": "Northwind", "label": "BRAND"},
+                    {"value": "Southwind", "label": "BRAND"}
                 ], "regexes": [{"regex": "Harbor Lane", "label": "PLACE"}]}},
                 "house": {"uses": "script", "with": {"command": [python(), house_rule()], "settings": {"markers": [
                     {"text": "X1", "label": "HOUSE", "replacement": "Ashgrove"},
-                    {"text": "X2", "label": "HOUSE", "replacement": "ACME"}
+                    {"text": "X2", "label": "HOUSE", "replacement": "ACME"},
+                    {"text": "X3", "label": "HOUSE", "replacement": "Faye Cresswell"}
                 ]}}}
             },
             "replace": {
                 "A": {"with": "token", "token": "[a]"},
+                "BRAND": {"with": "token", "token": "[brand]"},
                 "ORG": {"with": "token", "token": "Ash"},
                 "PLACE": {"with": "keep"}
             }
         }),
     );
-    repo.write("note.md", "Ash met X1 at ACME by X2 on Harbor Lane.\n");
-    let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "note.md"]);
+    repo.write(
+        "note.md",
+        "Ash met X1 at ACME by X2 on Harbor Lane. X3 sells Northwind and Southwind.\n",
+    );
+    repo.write("map.json", "{\"Old Real\": \"Faye Cresswell\"}\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "note.md",
+    ]);
     assert_exit(&out, 1);
     let report = stdout(&out);
     for line in [
-        // A step's replacement that is a real value, and a token that is one, are refused.
+        // A step's replacement that is a real value or another value's fake, and a token
+        // that is a real value, are refused.
         "HOUSE script \"X2\" (its step's replacement is a real value or another value's fake)",
+        "HOUSE script \"X3\" (its step's replacement is a real value or another value's fake)",
         "ORG patterns \"ACME\" (its token is a real value)",
         // `Ash` found again inside a step's replacement is shown without its text.
         "A patterns \"[replaced]\" (found after replacing)",
@@ -1637,10 +1678,13 @@ fn collisions_and_repeats_are_reported_without_echoing_a_replaced_value() {
         assert!(report.contains(line), "{line} missing from {report}");
     }
     assert!(!report.contains("Harbor Lane"), "{report}");
+    // One token may stand for any number of values.
     assert_eq!(
         repo.read("note.md"),
-        "[a] met Ashgrove at ACME by X2 on Harbor Lane.\n"
+        "[a] met Ashgrove at ACME by X2 on Harbor Lane. X3 sells [brand] and [brand].\n"
     );
+    assert_eq!(repo.map()["Northwind"], "[brand]");
+    assert_eq!(repo.map()["Southwind"], "[brand]");
 
     // A plain scan honors keep as well: the label is left alone, a known real value never.
     let out = repo.cli(&["scan", "--workflow", "workflow.yaml", "note.md"]);
@@ -1830,5 +1874,73 @@ fn a_git_diff_reports_a_value_that_reaches_into_an_unchanged_line() {
     assert_eq!(
         repo.read("notes.txt"),
         "seen by Wilder\nAshgrove today\nend\n"
+    );
+}
+
+#[test]
+fn a_rule_out_of_unused_fakes_reports_the_rest_and_keeps_those_it_made() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"named": {"uses": "patterns", "with": {"regexes": [
+                {"regex": r"\bZq[a-z]{2}\b", "label": "PATIENT"},
+                {"regex": r"\b\d{3}-\d{4}\b", "label": "PHONE"},
+                {"regex": r"Tobiah Halloway", "label": "PATIENT"}
+            ]}}},
+            "replace": {"PATIENT": {"with": "name"}, "PHONE": {"with": "phone"}}
+        }),
+    );
+    // More one-word names than the given-name list holds.
+    let names: Vec<String> = (0..45)
+        .map(|i| format!("Zq{}{}", (b'a' + i / 26) as char, (b'a' + i % 26) as char))
+        .collect();
+    // Every fictional seven-digit number is already another value's fake, and `Tobiah`'s
+    // fake is a token, which no fake full name can be built from.
+    let mut map: BTreeMap<String, String> = (0..100)
+        .map(|i| (format!("R{i}"), format!("555-01{i:02}")))
+        .collect();
+    map.insert("Tobiah".into(), "[t]".into());
+    repo.write("map.json", &serde_json::to_string(&map).unwrap());
+    repo.write(
+        "roster.md",
+        &format!("{}\ncall 732-0198\nTobiah Halloway\n", names.join(" ")),
+    );
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "roster.md",
+        "--format",
+        "json",
+    ]);
+    assert_exit(&out, 1);
+    let rows: Vec<Value> = stdout(&out)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|row: &Value| row.get("label").is_some())
+        .collect();
+    let reasons = |reason: &str| rows.iter().filter(|r| r["reason"] == reason).count();
+    assert_eq!(reasons("no unused fake name was found"), 5, "{rows:?}");
+    assert_eq!(
+        reasons("no unused fictional number was found"),
+        1,
+        "{rows:?}"
+    );
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    let after = repo.map();
+    let named: Vec<&String> = names.iter().filter(|n| after.contains_key(*n)).collect();
+    assert_eq!(named.len(), 40);
+    let fakes: BTreeSet<&String> = named.iter().map(|n| &after[*n]).collect();
+    assert_eq!(fakes.len(), 40, "two names share a fake");
+    // The full name has no fake of its own, yet each of its words is replaced by its own.
+    assert!(!after.contains_key("Tobiah Halloway"));
+    let roster = repo.read("roster.md");
+    assert!(
+        roster.ends_with(&format!("\ncall 732-0198\n[t] {}\n", after["Halloway"])),
+        "{roster}"
     );
 }

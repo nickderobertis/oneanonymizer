@@ -268,6 +268,7 @@ pub struct SpanFinding {
     pub label: String,
     pub score: f64,
     /// The text to write in place of this finding, used before its label's rule.
+    // llmlint: ignore[invalid_states_unrepresentable] SpanFinding.replacement is an optional protocol-1 wire field generated into the schema; the session refuses a blank one before accepting the finding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement: Option<String>,
 }

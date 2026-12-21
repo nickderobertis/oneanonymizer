@@ -36,8 +36,14 @@ pub enum ReplaceInput {
     /// files too when asked.
     GitDiff {
         base: DiffBase,
-        include_untracked: bool,
+        untracked: Untracked,
     },
+}
+/// Whether a Git diff's replacement reaches files Git does not track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untracked {
+    Skipped,
+    Included,
 }
 
 /// A finding left after replacing, and why it was not replaced; serialized as the finding
@@ -307,11 +313,7 @@ fn read_documents(root: &Path, options: &ReplaceOptions) -> Result<Vec<Document>
             editable: None,
         });
     }
-    if let ReplaceInput::GitDiff {
-        base,
-        include_untracked,
-    } = &options.input
-    {
+    if let ReplaceInput::GitDiff { base, untracked } = &options.input {
         let changed = git(
             root,
             &[
@@ -350,7 +352,7 @@ fn read_documents(root: &Path, options: &ReplaceOptions) -> Result<Vec<Document>
                 file,
             });
         }
-        if *include_untracked {
+        if *untracked == Untracked::Included {
             let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
             for path in untracked.split('\0').filter(|p| !p.is_empty()) {
                 let file = root.join(path);
@@ -392,14 +394,38 @@ fn read_documents(root: &Path, options: &ReplaceOptions) -> Result<Vec<Document>
     Ok(documents)
 }
 
+/// Which list a name word's fake is drawn from: a last word of several is a family name.
+#[derive(Debug, Clone, Copy)]
+enum NamePart {
+    Given,
+    Family,
+}
+
 /// The replacement map as this run grows it, and what it knows about real and fake values.
 struct Book {
     entries: ReplacementMap,
     /// Every identity of every real value: the map's and those this run found.
     reals: BTreeSet<Identity>,
+    /// The map's real values by their identity, so a lookup reads no other entry.
+    by_identity: BTreeMap<Identity, BTreeSet<String>>,
+    /// How many real values hold each fake, by its normalized text.
+    fakes: BTreeMap<String, usize>,
     rng: Rng,
 }
 impl Book {
+    fn new(entries: ReplacementMap) -> Self {
+        let mut book = Self {
+            reals: BTreeSet::new(),
+            by_identity: BTreeMap::new(),
+            fakes: BTreeMap::new(),
+            entries: ReplacementMap::new(),
+            rng: Rng::new(),
+        };
+        for (real, fake) in entries {
+            book.insert(real, fake);
+        }
+        book
+    }
     fn known(&self) -> Vec<KnownValue> {
         self.entries
             .keys()
@@ -414,10 +440,11 @@ impl Book {
     }
     /// The map's real value written the way `value` is, by identity.
     fn lookup(&self, value: &str) -> Option<(&String, &String)> {
-        let identity = forms::primary_identity(value);
-        self.entries
-            .iter()
-            .find(|(real, _)| forms::primary_identity(real) == identity)
+        let real = self
+            .by_identity
+            .get(&forms::primary_identity(value))?
+            .first()?;
+        self.entries.get_key_value(real)
     }
     /// Whether `candidate` is no real value in any form and no fake another value holds.
     fn free(&self, candidate: &str) -> bool {
@@ -426,19 +453,51 @@ impl Book {
             && forms::identities(candidate)
                 .iter()
                 .all(|identity| !self.reals.contains(identity))
-            && !self.entries.values().any(|fake| normalized(fake) == key)
+            && !self.fakes.contains_key(&key)
     }
     fn record(&mut self, real: &str, fake: String) {
-        self.reals.extend(forms::identities(real));
-        self.entries.insert(real.trim().to_owned(), fake);
+        self.insert(real.trim().to_owned(), fake);
+    }
+    fn insert(&mut self, real: String, fake: String) {
+        self.forget(&real);
+        self.reals.extend(forms::identities(&real));
+        self.by_identity
+            .entry(forms::primary_identity(&real))
+            .or_default()
+            .insert(real.clone());
+        *self.fakes.entry(normalized(&fake)).or_default() += 1;
+        self.entries.insert(real, fake);
+    }
+    /// Drop `real`'s pair from the map, its identities staying known as real.
+    fn forget(&mut self, real: &str) {
+        let Some(fake) = self.entries.remove(real) else {
+            return;
+        };
+        let identity = forms::primary_identity(real);
+        if let Some(reals) = self.by_identity.get_mut(&identity) {
+            reals.remove(real);
+            if reals.is_empty() {
+                self.by_identity.remove(&identity);
+            }
+        }
+        let key = normalized(&fake);
+        if let Some(count) = self.fakes.get_mut(&key) {
+            *count -= 1;
+            if *count == 0 {
+                self.fakes.remove(&key);
+            }
+        }
     }
 
     /// A fake word for one name word, reused wherever the same word was seen before.
-    fn name_word(&mut self, word: &str, last: bool) -> Option<String> {
+    fn name_word(&mut self, word: &str, part: NamePart) -> Option<String> {
         if let Some((_, fake)) = self.lookup(word) {
             return Some(fake.clone());
         }
-        let list: &[&str] = if last { &LAST_NAMES } else { &FIRST_NAMES };
+        let list: &[&str] = match part {
+            NamePart::Given => &FIRST_NAMES,
+            NamePart::Family => &LAST_NAMES,
+        };
         let free: Vec<&str> = list.iter().copied().filter(|n| self.free(n)).collect();
         let fake = (*self.rng.pick(&free)?).to_owned();
         self.record(word, fake.clone());
@@ -449,9 +508,13 @@ impl Book {
         let words = name.words();
         let mut fake = Vec::new();
         for (index, word) in words.iter().enumerate() {
-            let last = words.len() > 1 && index == words.len() - 1;
+            let part = if words.len() > 1 && index == words.len() - 1 {
+                NamePart::Family
+            } else {
+                NamePart::Given
+            };
             fake.push(
-                self.name_word(word, last)
+                self.name_word(word, part)
                     .ok_or(Reason::NoFreeFake(RuleKind::Name))?,
             );
         }
@@ -719,7 +782,7 @@ fn rewrite(
         .collect();
     stale.sort_by_key(|real| real.split_whitespace().count());
     for real in &stale {
-        book.entries.remove(real);
+        book.forget(real);
     }
     let mut order: Vec<&Detected> = subjects.clone();
     order.sort_by_key(|d| std::cmp::Reverse(d.finding.value.split_whitespace().count()));
@@ -772,8 +835,9 @@ fn rewrite(
                         }
                     }
                     Rule::Token(token) => {
+                        let token = token.as_str();
                         if book.free(token) || book.entries.values().any(|f| f == token) {
-                            Ok(token.clone())
+                            Ok(token.to_owned())
                         } else {
                             Err(Reason::TokenIsReal)
                         }
@@ -968,11 +1032,7 @@ pub fn replace(
         _ => ReplacementMap::new(),
     };
     let before = entries.clone();
-    let mut book = Book {
-        reals: entries.keys().flat_map(|r| forms::identities(r)).collect(),
-        entries,
-        rng: Rng::new(),
-    };
+    let mut book = Book::new(entries);
     let documents = read_documents(root, options)?;
     if let Some(map) = &map_path {
         let map = std::fs::canonicalize(map).unwrap_or_else(|_| map.clone());
@@ -1053,6 +1113,7 @@ pub fn replace(
     }
 
     for (document, text) in documents.iter().zip(&texts) {
+        // llmlint: ignore[changed_behavior_has_e2e] A last guard on the encoder: every edit is escaped or requoted per scalar first, and the tests drive each style to a valid document, so no input reaches this refusal.
         if let Some(format) = document.format
             && *text != document.text
         {
