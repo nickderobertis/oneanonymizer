@@ -65,8 +65,9 @@ Built-in steps:
   patients.*.name, label: PATIENT}]}`. `*` is one key or index, and `**` is any number of
   them. A path also covers everything beneath it.
 - `script` runs `with: {command: [...], settings: {...}}` from the repository root as a
-  protocol 1 plugin. Its hello declares its labels, and `settings` is sent with each detect
-  request.
+  protocol 1 plugin. A relative program with a directory in it, like `tools/rule`, is a
+  file under the root, and a bare name is found on `PATH`. Its hello declares its labels,
+  and `settings` is sent with each detect request.
 - In `patterns` regexes, a group named `value` is the finding.
 - `known-values` with `with: {forms: true}` finds every form of each real value in scans
   too. `replace` always does.

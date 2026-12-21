@@ -71,10 +71,14 @@ impl Repo {
         ]
     }
     fn cli(&self, args: &[&str]) -> Output {
+        self.cli_in(".", args)
+    }
+    /// The CLI run from `directory`, relative to the repository root.
+    fn cli_in(&self, directory: &str, args: &[&str]) -> Output {
         std::fs::create_dir_all(self.root().join(".plugins")).unwrap();
         let mut command = Command::new(binary());
         command
-            .current_dir(self.root())
+            .current_dir(self.root().join(directory))
             .args(self.flags())
             .args(args)
             .env("XDG_CONFIG_HOME", self.root().join(".config"));
@@ -2059,4 +2063,51 @@ fn a_date_whose_every_nearby_date_is_taken_is_reported_and_left() {
         stdout(&out)
     );
     assert_eq!(repo.read("note.md"), "born 1984-07-09\n");
+}
+
+/// A script named by a path relative to the repository root runs from any directory in it.
+#[cfg(unix)]
+#[test]
+fn a_script_named_by_a_relative_path_runs_from_a_nested_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new();
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(repo.root())
+        .output()
+        .unwrap();
+    assert!(git.status.success());
+    repo.write(
+        "tools/rule",
+        &format!(
+            "#!/usr/bin/env python3\n{}",
+            std::fs::read_to_string(house_rule()).unwrap()
+        ),
+    );
+    let rule = repo.root().join("tools/rule");
+    std::fs::set_permissions(&rule, std::fs::Permissions::from_mode(0o755)).unwrap();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"house": {"uses": "script", "with": {"command": ["tools/rule"], "settings": {
+                "markers": [{"text": "Quorra", "label": "MARKER"}]
+            }}}},
+            "replace": {"MARKER": {"with": "token", "token": "[marker]"}}
+        }),
+    );
+    repo.write("notes/deep/visit.txt", "Quorra came by.\n");
+    let out = repo.cli_in(
+        "notes/deep",
+        &[
+            "replace",
+            "--workflow",
+            "../../workflow.yaml",
+            "--replacement-map",
+            "../../map.json",
+            "visit.txt",
+        ],
+    );
+    assert_exit(&out, 0);
+    assert_eq!(repo.read("notes/deep/visit.txt"), "[marker] came by.\n");
 }

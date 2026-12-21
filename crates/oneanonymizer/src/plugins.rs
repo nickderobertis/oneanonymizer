@@ -435,14 +435,21 @@ impl Session {
         Ok(session)
     }
     /// A workflow's own command speaking protocol 1, started from the repository root with
-    /// no manifest or environment; its handshake declares the labels it may report.
+    /// no manifest or environment; its handshake declares the labels it may report. A
+    /// relative program with a directory in it names a file under the root, whatever
+    /// directory the command was run from; a bare name is found on `PATH`.
     pub(crate) fn script<'a>(
         root: &Path,
         settings: &Settings,
         program: &str,
         args: impl IntoIterator<Item = &'a str>,
     ) -> Result<(Self, Vec<Label>)> {
-        let mut cmd = Command::new(program);
+        let path = Path::new(program);
+        let mut cmd = if path.is_relative() && path.components().count() > 1 {
+            Command::new(root.join(path))
+        } else {
+            Command::new(program)
+        };
         cmd.args(args).current_dir(root);
         let mut session = Self::spawn(cmd, settings, "script".parse()?)
             .with_context(|| format!("starting script {program}"))?;
