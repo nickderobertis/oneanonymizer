@@ -39,13 +39,13 @@ pub struct Workflow {
 #[serde(tag = "with", rename_all = "lowercase", deny_unknown_fields)]
 pub enum ReplaceRule {
     /// A fake full name; a first or last name alone gets the matching part.
-    Name,
+    Name {},
     /// Another real date, written as the original is.
-    Date,
+    Date {},
     /// A number that cannot be dialled, in the original's punctuation or spoken digits.
-    Phone,
+    Phone {},
     /// An address at a reserved domain.
-    Email,
+    Email {},
     /// Random text matching `generate`; with `match`, only its `value` group is replaced.
     Pattern {
         #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
@@ -60,9 +60,9 @@ pub enum ReplaceRule {
         token: String,
     },
     /// The field emptied, or the text deleted.
-    Remove,
+    Remove {},
     /// Left as it is and no finding, unless it is a known real value.
-    Keep,
+    Keep {},
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

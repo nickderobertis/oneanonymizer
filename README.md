@@ -9,6 +9,9 @@ Install with `pip install oneanonymizer-cli` once published. To install a downlo
 oneanonymizer scan --workflow workflow.yaml file.txt
 oneanonymizer scan --workflow workflow.yaml --git-diff main
 oneanonymizer scan --workflow workflow.yaml --json document.json --format json
+oneanonymizer replace --workflow workflow.yaml --replacement-map map.json notes/
+oneanonymizer replace --workflow workflow.yaml --replacement-map map.json --git-diff main --include-untracked
+oneanonymizer fakes --replacement-map map.json
 oneanonymizer plugins install presidio stanford
 oneanonymizer config show
 oneanonymizer schema
@@ -40,8 +43,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+`replace` rewrites each finding in place by its label's rule in the workflow's `replace:`
+map: a fake `name`, `date`, `phone` or `email` written in the original's form, a fresh
+text of a bounded `pattern`, a `token`, `remove` or `keep`. It then scans the rewritten
+text, recording each real value's fake in the replacement map so the next run reuses it.
+It exits 0 when nothing is left, 1 when a finding remains, each with its reason, and 2 on
+an error, with nothing written. The SDK does the same:
+
+```rust
+use oneanonymizer::{ReplaceOptions, config_show, fakes, replace};
+use std::{collections::BTreeMap, path::Path};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let root = Path::new(".");
+    let settings = config_show(root, &BTreeMap::new())?;
+    let result = replace(root, &settings, &ReplaceOptions {
+        workflow: "workflow.yaml".into(),
+        replacement_map: Some("map.json".into()),
+        paths: vec!["notes".into()],
+        ..Default::default()
+    })?;
+    for left in &result.findings {
+        println!("{}: {} ({})", left.finding.label, left.finding.value, left.reason);
+    }
+    println!("{} fake(s) in the map", fakes(root, Path::new("map.json"))?.len());
+    std::process::exit(result.exit_code());
+}
+```
+
 Declare independent steps to run in parallel, or `needs` to mask prior findings.
-Built-ins `patterns`, `known-values` and `privateterms` require no installation.
+Built-ins `patterns`, `known-values`, `privateterms`, `fields` (JSON and YAML values by
+path) and `script` (a command speaking plugin protocol 1) require no installation.
 Plugin manifests are discovered under the directories in `plugins.paths`, then among
 the plugins the installed wheel ships, which a configured plugin of the same name replaces.
 

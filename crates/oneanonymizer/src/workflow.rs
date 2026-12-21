@@ -42,6 +42,8 @@ pub(crate) struct Detected {
     pub(crate) replacement: Option<String>,
     /// A value the workflow itself names as real, a `patterns` literal, which no fake covers.
     pub(crate) declared: bool,
+    /// Narrowed to the `value` group of its rule's `match`.
+    pub(crate) narrowed: bool,
 }
 impl From<Finding> for Detected {
     fn from(finding: Finding) -> Self {
@@ -49,6 +51,7 @@ impl From<Finding> for Detected {
             finding,
             replacement: None,
             declared: false,
+            narrowed: false,
         }
     }
 }
@@ -157,12 +160,12 @@ impl Rule {
     fn compile(label: &str, rule: &ReplaceRule) -> Result<Self> {
         Label::try_from(label.to_owned())?;
         Ok(match rule {
-            ReplaceRule::Name => Self::Name,
-            ReplaceRule::Date => Self::Date,
-            ReplaceRule::Phone => Self::Phone,
-            ReplaceRule::Email => Self::Email,
-            ReplaceRule::Remove => Self::Remove,
-            ReplaceRule::Keep => Self::Keep,
+            ReplaceRule::Name {} => Self::Name,
+            ReplaceRule::Date {} => Self::Date,
+            ReplaceRule::Phone {} => Self::Phone,
+            ReplaceRule::Email {} => Self::Email,
+            ReplaceRule::Remove {} => Self::Remove,
+            ReplaceRule::Keep {} => Self::Keep,
             ReplaceRule::Token { token } => {
                 ensure!(!token.trim().is_empty(), "replace {label}: empty token");
                 Self::Token(token.clone())
@@ -589,6 +592,7 @@ fn run_step(
                         finding,
                         replacement: None,
                         declared,
+                        narrowed: false,
                     });
                 }
             }
@@ -651,6 +655,7 @@ fn run_step(
                         finding,
                         replacement,
                         declared: false,
+                        narrowed: false,
                     });
                 }
             }
@@ -673,6 +678,7 @@ fn run_step(
                         finding,
                         replacement,
                         declared: false,
+                        narrowed: false,
                     });
                 }
             }

@@ -1,7 +1,9 @@
 //! Random texts drawn from a length-limited regex, and the randomness fakes are drawn with.
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
-use regex_syntax::hir::{Class, Hir, HirKind};
+use regex_syntax::hir::{
+    Capture, Class, ClassUnicode, ClassUnicodeRange, Hir, HirKind, Repetition,
+};
 use std::hash::{BuildHasher, Hasher};
 
 /// A generator seeded by the operating system, so no fake can be derived from its value.
@@ -47,8 +49,10 @@ pub(crate) struct Generator {
 }
 impl Generator {
     pub(crate) fn new(pattern: &str) -> Result<Self> {
-        let hir = regex_syntax::parse(pattern)
-            .with_context(|| format!("invalid generate regex {pattern:?}"))?;
+        let hir = printable(
+            &regex_syntax::parse(pattern)
+                .with_context(|| format!("invalid generate regex {pattern:?}"))?,
+        );
         ensure!(
             hir.properties().maximum_len().is_some(),
             "generate regex {pattern:?} has no length limit; bound every repetition, as in [a-z0-9]{{12}}"
@@ -76,6 +80,34 @@ impl Generator {
             sample(&self.hir, rng, &mut text);
             (self.whole.is_match(&text) && !used(&text)).then_some(text)
         })
+    }
+}
+
+/// `hir` with every class that holds printable ASCII narrowed to it, so `\d` writes `0-9`
+/// and `\w` no letter outside ASCII; a class with none, as `[é]`, is kept whole.
+fn printable(hir: &Hir) -> Hir {
+    match hir.kind() {
+        HirKind::Class(Class::Unicode(class)) => {
+            let mut ascii = ClassUnicode::new([ClassUnicodeRange::new(' ', '~')]);
+            ascii.intersect(class);
+            Hir::class(Class::Unicode(if ascii.ranges().is_empty() {
+                class.clone()
+            } else {
+                ascii
+            }))
+        }
+        HirKind::Capture(capture) => Hir::capture(Capture {
+            index: capture.index,
+            name: capture.name.clone(),
+            sub: Box::new(printable(&capture.sub)),
+        }),
+        HirKind::Concat(parts) => Hir::concat(parts.iter().map(printable).collect()),
+        HirKind::Alternation(parts) => Hir::alternation(parts.iter().map(printable).collect()),
+        HirKind::Repetition(repetition) => Hir::repetition(Repetition {
+            sub: Box::new(printable(&repetition.sub)),
+            ..*repetition
+        }),
+        _ => hir.clone(),
     }
 }
 

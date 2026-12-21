@@ -566,7 +566,12 @@ pub(crate) fn render(fake: &str, form: Form, original: &str) -> Option<String> {
         return Some(String::new());
     }
     match form {
-        Form::Exact => Some(case_like(original, fake)),
+        // Only words written in a case of their own, a name or a month, follow the original's;
+        // a token or a generated id is written exactly.
+        Form::Exact if parse_name(fake).is_some() || EMAIL.is_match(fake) => {
+            Some(case_like(original, fake))
+        }
+        Form::Exact => Some(fake.into()),
         Form::Date(style) => {
             let (date, _) = parse_date(fake)?;
             let rendered = render_date(date, style).or_else(|| match style {
@@ -579,7 +584,12 @@ pub(crate) fn render(fake: &str, form: Form, original: &str) -> Option<String> {
                 ),
                 _ => None,
             })?;
-            Some(substitute(original, &rendered))
+            // Spoken words do not pair one for one: `ninth` against `twenty-fifth`.
+            Some(if matches!(style, DateStyle::Spoken { .. }) {
+                case_like(original, &rendered)
+            } else {
+                substitute(original, &rendered)
+            })
         }
         Form::PhoneDigits => substitute_digits(original, &parse_phone(fake)?.0),
         Form::PhoneSpoken => substitute_spoken(original, &parse_phone(fake)?.0),
@@ -605,7 +615,7 @@ enum Edge {
 impl Edge {
     fn joins(self, c: char) -> bool {
         match self {
-            Self::Word => c.is_alphanumeric() || c == '_',
+            Self::Word => c.is_alphanumeric(),
             Self::Digits => c.is_ascii_digit(),
             Self::Email => c.is_alphanumeric() || "_%+-@".contains(c),
         }

@@ -894,6 +894,7 @@ dependencies = [
  "jsonschema",
  "oneanonymizer",
  "oneanonymizer-cli",
+ "regex",
  "serde-saphyr 3.0.0",
  "serde_json",
  "tempfile",

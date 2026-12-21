@@ -418,34 +418,16 @@ impl Book {
         }
         Err("no unused fake address is left".into())
     }
+    /// A text `generate` matches for `value`, already narrowed to its `match` group.
     fn fake_pattern(
         &mut self,
         value: &str,
-        matches: Option<&regex::Regex>,
         generate: &crate::generate::Generator,
     ) -> Result<String, String> {
-        let value = value.trim();
-        let (prefix, original, suffix) = match matches {
-            None => ("", value, ""),
-            Some(regex) => {
-                let group = regex
-                    .captures(value)
-                    .and_then(|c| c.name("value"))
-                    .ok_or("does not fit its rule's match")?;
-                (
-                    &value[..group.start()],
-                    group.as_str(),
-                    &value[group.end()..],
-                )
-            }
-        };
         let mut rng = Rng::new();
-        let fake = generate
-            .fresh(&mut rng, |text| {
-                text == original || !self.free(&format!("{prefix}{text}{suffix}"))
-            })
-            .ok_or("its rule's generate has no unused text left")?;
-        Ok(format!("{prefix}{fake}{suffix}"))
+        generate
+            .fresh(&mut rng, |text| text == value || !self.free(text))
+            .ok_or_else(|| "its rule's generate has no unused text left".into())
     }
     /// A stand-in for a fake no longer usable, drawn by the kind of value it replaced.
     fn refresh(&mut self, real: &str) -> String {
@@ -454,6 +436,7 @@ impl Book {
             Kind::Date(_) => self.fake_date(real),
             Kind::Phone(_) => self.fake_phone(real),
             Kind::Email => self.fake_email(real),
+            Kind::Text if forms::parse_name(real).is_some() => self.fake_name(real),
             Kind::Text => Err(String::new()),
         };
         if let Ok(fake) = attempt {
@@ -519,6 +502,21 @@ fn answerable(
         let source = &d.finding.source;
         if let Some(text) = texts.get(source) {
             d.finding.value = text[d.finding.start..d.finding.end].iter().collect();
+        }
+        if let Some(Rule::Pattern {
+            matches: Some(regex),
+            ..
+        }) = workflow.rules.get(&d.finding.label)
+            && let Some(group) = regex
+                .captures(&d.finding.value)
+                .and_then(|c| c.name("value"))
+            && !group.is_empty()
+        {
+            let value = &d.finding.value;
+            d.finding.start += value[..group.start()].chars().count();
+            d.finding.end = d.finding.start + group.as_str().chars().count();
+            d.finding.value = group.as_str().to_owned();
+            d.narrowed = true;
         }
         let ranges = &covered[source];
         let only_fakes = d.finding.value.chars().any(char::is_alphanumeric)
@@ -586,14 +584,24 @@ fn rewrite(
         })
         .collect();
     // A value this run replaces is real, so a fake from an earlier run that is also this
-    // value, in any form, is a fake no longer.
-    let new_reals: BTreeSet<String> = subjects
+    // value, in any form, is a fake no longer; a name rule makes each word of its name real.
+    let unknown: Vec<&&Detected> = subjects
         .iter()
         .filter(|d| book.lookup(&d.finding.value).is_none())
-        .flat_map(|d| forms::identities(&d.finding.value))
         .collect();
-    book.reals.extend(new_reals.iter().cloned());
-    let stale: Vec<String> = book
+    let mut new_reals: BTreeSet<String> = BTreeSet::new();
+    for d in &unknown {
+        let value = &d.finding.value;
+        book.reals.extend(forms::identities(value));
+        new_reals.insert(forms::primary_identity(value));
+        new_reals.insert(format!("t:{}", normalized(value)));
+        if matches!(workflow.rules.get(&d.finding.label), Some(Rule::Name))
+            && let Some((words, _)) = forms::parse_name(value)
+        {
+            new_reals.extend(words.iter().map(|w| format!("t:{}", normalized(w))));
+        }
+    }
+    let mut stale: Vec<String> = book
         .entries
         .iter()
         .filter(|(_, fake)| {
@@ -603,6 +611,7 @@ fn rewrite(
         })
         .map(|(real, _)| real.clone())
         .collect();
+    stale.sort_by_key(|real| real.split_whitespace().count());
     for real in &stale {
         book.entries.remove(real);
     }
@@ -652,7 +661,11 @@ fn rewrite(
                     Rule::Phone => book.fake_phone(value),
                     Rule::Email => book.fake_email(value),
                     Rule::Pattern { matches, generate } => {
-                        book.fake_pattern(value, matches.as_ref(), generate)
+                        if matches.is_some() && !d.narrowed {
+                            Err("does not fit its rule's match".into())
+                        } else {
+                            book.fake_pattern(value, generate)
+                        }
                     }
                     Rule::Token(token) => {
                         if book.free(token) || book.entries.values().any(|f| f == token) {
