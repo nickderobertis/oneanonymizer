@@ -75,13 +75,17 @@ fn declaration() -> (String, Vec<String>) {
 }
 
 fn probe(script: &str, id: &str, registry: &str) -> Output {
+    run(script, &[id], registry, &std::env::var_os("PATH").unwrap())
+}
+
+fn run(script: &str, args: &[&str], registry: &str, path: &std::ffi::OsStr) -> Output {
     let mut command = bash::command().unwrap();
     command
         .current_dir(root())
         .env_clear()
         .arg(script)
-        .arg(id)
-        .env("PATH", std::env::var_os("PATH").unwrap())
+        .args(args)
+        .env("PATH", path)
         .env("HOME", std::env::temp_dir())
         .env(
             "RELEASE_PROBE_CRATES_API",
@@ -156,14 +160,37 @@ fn each_declared_target_reports_its_version_no_release_or_an_unanswered_failure(
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(stderr.contains("HTTP 503"), "{stderr}");
 
-        routes
-            .lock()
-            .unwrap()
-            .insert(route(id), (200, "{\"unexpected\":true}".into()));
-        let output = probe(&script, id, &address);
-        assert_ne!(output.status.code(), Some(0), "{output:?}");
-        assert!(output.stdout.is_empty(), "{output:?}");
+        for (body, reason) in [
+            (
+                "{\"unexpected\":true}".to_owned(),
+                "without one readable version",
+            ),
+            (
+                format!("[{}]", document(id, &version)),
+                "other than one JSON object",
+            ),
+            (document(id, "latest"), "malformed version 'latest'"),
+        ] {
+            routes.lock().unwrap().insert(route(id), (200, body));
+            let output = probe(&script, id, &address);
+            assert_eq!(output.status.code(), Some(3), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stderr.contains(reason), "{stderr}");
+        }
     }
+    // A crate with no stable release reports its newest prerelease.
+    let crate_id = &ids[0];
+    routes.lock().unwrap().insert(
+        route(crate_id),
+        (
+            200,
+            r#"{"crate":{"max_stable_version":null,"newest_version":"0.9.0-rc.1"}}"#.into(),
+        ),
+    );
+    let output = probe(&script, crate_id, &address);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "0.9.0-rc.1\n");
     let before = requests.lock().unwrap().len();
     let output = probe(&script, "crate:not-declared-here", &address);
     assert_ne!(output.status.code(), Some(0), "{output:?}");
@@ -194,4 +221,57 @@ fn an_unreachable_registry_is_not_answered_rather_than_unreleased() {
             .unwrap()
             .contains("could not reach")
     );
+}
+
+#[test]
+fn a_misused_or_misplaced_probe_answers_nothing_and_says_why() {
+    let (script, ids) = declaration();
+    let (address, _, requests) = registry();
+    let path = std::env::var_os("PATH").unwrap();
+    for args in [vec![], vec![ids[0].as_str(), ids[1].as_str()]] {
+        let output = run(&script, &args, &address, &path);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("takes exactly one target id"), "{stderr}");
+    }
+
+    // A copy of the probe with no declaration beside it cannot say what it may probe.
+    let away = tempfile::tempdir().unwrap();
+    std::fs::create_dir(away.path().join("scripts")).unwrap();
+    let copy = away.path().join(&script);
+    std::fs::copy(root().join(&script), &copy).unwrap();
+    let output = run(copy.to_str().unwrap(), &[&ids[0]], &address, &path);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("no release-targets.toml"), "{stderr}");
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "a misuse reached a registry"
+    );
+}
+
+/// Every tool the probe needs except curl, linked into one directory to serve as PATH.
+#[cfg(unix)]
+#[test]
+fn a_host_without_curl_is_not_answered() {
+    let (script, ids) = declaration();
+    let tools = tempfile::tempdir().unwrap();
+    for tool in [
+        "bash", "dirname", "grep", "sed", "paste", "mktemp", "rm", "tr",
+    ] {
+        let found = std::process::Command::new("sh")
+            .args(["-c", &format!("command -v {tool}")])
+            .output()
+            .unwrap();
+        let found = String::from_utf8(found.stdout).unwrap();
+        std::os::unix::fs::symlink(found.trim(), tools.path().join(tool)).unwrap();
+    }
+    let (address, _, requests) = registry();
+    let output = run(&script, &[&ids[0]], &address, tools.path().as_os_str());
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("no 'curl' on PATH"), "{stderr}");
+    assert!(requests.lock().unwrap().is_empty());
 }
