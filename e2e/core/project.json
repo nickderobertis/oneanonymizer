@@ -1,6 +1,7 @@
 {
   "name": "core-e2e",
   "$comment": "llmlint: ignore[binary_e2e_is_its_own_crate] The acceptance criterion requires this same core fixture suite through both SDK and CLI, so a library change must select it.",
+  "$comment-commands": "llmlint: ignore[new_command_or_client_gets_its_own_project] replace and fakes are subcommands of the one oneanonymizer CLI and SDK the cli and sdk projects own; this suite drives them through that same built binary and real subprocess fixtures.",
   "implicitDependencies": ["sdk", "cli"],
   "targets": {
     "build": {
