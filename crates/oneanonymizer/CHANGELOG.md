@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.1](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.2.0...oneanonymizer-v0.2.1) - 2026-12-21
+
+### Fixed
+
+- *(replace)* treat a phone number's country code as part of the number ([#38](https://github.com/nickderobertis/oneanonymizer/pull/38))
+
 ## [0.2.0](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.1.1...oneanonymizer-v0.2.0) - 2026-12-21
 
 ### Added
