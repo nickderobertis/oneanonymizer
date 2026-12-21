@@ -1047,6 +1047,24 @@ fn fakes_in_the_map_are_no_finding_and_real_values_win_over_them() {
         ["Cresswell", "Faye", "Faye Cresswell"]
     );
 
+    // An installed plugin's own replacement is written, with no rule for its label.
+    repo.workflow(
+        "plugin.yaml",
+        json!({"schema_version": 1, "steps": {"detector": {"uses": "fixture", "with": {"markers": ["Quorra"], "replacement": "[q]"}}}}),
+    );
+    repo.write("plugin.txt", "Quorra again\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "plugin.yaml",
+        "--replacement-map",
+        "map.json",
+        "plugin.txt",
+    ]);
+    assert_exit(&out, 0);
+    assert_eq!(repo.read("plugin.txt"), "[q] again\n");
+    assert_eq!(repo.map()["Quorra"], "[q]");
+
     // A real value equal to an earlier fake is replaced, and its earlier owner refaked.
     repo.workflow(
         "real.yaml",
@@ -1473,7 +1491,8 @@ fn structured_files_stay_valid_or_report_what_cannot_be_written() {
                     "values": [
                         {"value": "Wren Halloway", "label": "PATIENT"},
                         {"value": "Quill Lane", "label": "PLACE"},
-                        {"value": "Fern Row", "label": "SPOT"}
+                        {"value": "Fern Row", "label": "SPOT"},
+                        {"value": "Ash Vale", "label": "VALE"}
                     ],
                     "regexes": [{"regex": "Pike\", \"b", "label": "CROSS"}]
                 }},
@@ -1493,6 +1512,7 @@ fn structured_files_stay_valid_or_report_what_cannot_be_written() {
                 "CROSS": {"with": "token", "token": "[x]"},
                 "CODE": {"with": "token", "token": "[code]"},
                 "SPOT": {"with": "token", "token": "O'Neil's"},
+                "VALE": {"with": "token", "token": "Vale, Ash [x]"},
                 "NUMBER": {"with": "pattern", "generate": "[1-9][0-9]{5}"},
                 "FLAG": {"with": "token", "token": "[flag]"}
             }
@@ -1527,7 +1547,8 @@ fn structured_files_stay_valid_or_report_what_cannot_be_written() {
          block: |\n  Wren Halloway lives here\n\
          folded: >\n  near Quill Lane\n\
          anchor: &who Wren Halloway\nagain: *who\nempty:\n\
-         plain: Quill Lane\nquoted: 'Mira'\nspot: 'Fern Row'\nnote: |\n  Mira here\n",
+         plain: Quill Lane\nquoted: 'Mira'\nspot: 'Fern Row'\nnote: |\n  Mira here\n\
+         vale: {at: Ash Vale, in: [Ash Vale, x]}\nbare: Ash Vale\n",
     );
     let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "y.yaml"]);
     assert_exit(&out, 1);
@@ -1546,6 +1567,12 @@ fn structured_files_stay_valid_or_report_what_cannot_be_written() {
     assert_eq!(parsed["spot"], "O'Neil's");
     assert!(yaml.contains("spot: 'O''Neil''s'"), "{yaml}");
     assert_eq!(parsed["note"], "Mira here\n");
+    // Inside `{}` or `[]` a comma or bracket ends a plain scalar, so the fake is quoted there.
+    assert_eq!(
+        parsed["vale"],
+        json!({"at": "Vale, Ash [x]", "in": ["Vale, Ash [x]", "x"]})
+    );
+    assert_eq!(parsed["bare"], "Vale, Ash [x]");
     // A fake with a line break fits neither a single-quoted nor a block scalar.
     assert_eq!(
         stdout(&out)
