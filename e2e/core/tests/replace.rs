@@ -1402,7 +1402,7 @@ fn every_form_of_a_mapped_value_is_rewritten_and_lookalikes_are_not() {
          July 9th, 1984 | Jul 9th, 1984 | 9th July 1984\n\
          July ninth, nineteen eighty-four | the ninth of July, nineteen eighty-four\n\
          May second, two thousand ten | the second of May, two thousand ten\n\
-         call 732 0198, 415.732.0198, +1 415 732 0198, 1-415-732-0198 or four one five, seven three two, zero one nine eight\n\
+         call 732 0198, 415.732.0198, +1 415 732 0198, +14157320198, 1-415-732-0198 or four one five, seven three two, zero one nine eight\n\
          mail ROWAN.T@MAILBOX.TEST\n\
          not 19840709123, 41573201989, xrowan.t@mailbox.test or rowan.t@mailbox.testing\n\
          born 1971-04-03, April third, nineteen seventy-one\n\
@@ -1430,7 +1430,7 @@ fn every_form_of_a_mapped_value_is_rewritten_and_lookalikes_are_not() {
          March 14th, 1990 | Mar 14th, 1990 | 14th March 1990\n\
          March fourteenth, nineteen ninety | the fourteenth of March, nineteen ninety\n\
          November twentieth, two thousand twelve | the twentieth of November, two thousand twelve\n\
-         call 555 0142, 202.555.0111, +1 202 555 0111, 1-202-555-0111 or two zero two, five five five, zero one one one\n\
+         call 555 0142, 202.555.0111, +1 202 555 0111, +12025550111, 1-202-555-0111 or two zero two, five five five, zero one one one\n\
          mail AVA7@EXAMPLE.COM\n\
          not 19840709123, 41573201989, xrowan.t@mailbox.test or rowan.t@mailbox.testing\n\
          born 2101-01-01, April third, nineteen seventy-one\n\
@@ -2181,6 +2181,87 @@ fn a_script_named_by_a_relative_path_runs_from_a_nested_directory() {
 /// Small `generate` spaces are listed whole, alternatives and optional parts included; a name
 /// of three or four words gets a fake of as many, each word its own pair; a spoken number
 /// with a country code and `oh` keeps its length and is the same value as its digits.
+/// The country code belongs to the number: written straight before it, it neither hides the
+/// number from the rewrite nor makes the number's own fake a finding.
+#[test]
+fn a_phone_is_one_value_with_and_without_its_country_code() {
+    let with_code = "+13125550199";
+    let without = "(312) 555-0199";
+    let local = |fake: &str| digits_of(fake).chars().rev().take(10).collect::<String>();
+    for (first, second) in [(with_code, without), (without, with_code)] {
+        let repo = Repo::new();
+        repo.workflow(
+            "workflow.yaml",
+            json!({
+                "schema_version": 1,
+                "steps": {"record": {"uses": "fields", "with": {
+                    "fields": [{"path": "**.phone", "label": "PHONE"}]
+                }}},
+                "replace": {"PHONE": {"with": "phone"}}
+            }),
+        );
+        repo.workflow(
+            "check.yaml",
+            json!({
+                "schema_version": 1,
+                "steps": {"known": {"uses": "known-values", "with": {"forms": true}}}
+            }),
+        );
+        let replace = |file: &str| {
+            repo.cli(&[
+                "replace",
+                "--workflow",
+                "workflow.yaml",
+                "--replacement-map",
+                "map.json",
+                file,
+            ])
+        };
+        repo.write(
+            "call.json",
+            &json!({"asked": {"phone": first}, "found": {"phone": second}}).to_string(),
+        );
+        assert_exit(&replace("call.json"), 0);
+        let call: Value = serde_json::from_str(&repo.read("call.json")).unwrap();
+        let (asked, found) = (
+            call["asked"]["phone"].as_str().unwrap(),
+            call["found"]["phone"].as_str().unwrap(),
+        );
+        assert_eq!(local(asked), local(found));
+        assert_ne!(local(asked), local(without));
+        assert_eq!(asked.starts_with("+1"), first == with_code);
+        assert_eq!(found.starts_with("+1"), second == with_code);
+
+        // Both forms again in a later file, as a field and in what was said.
+        repo.write(
+            "later.json",
+            &json!({
+                "phone": first,
+                "said": "3125550199, +13125550199, 13125550199, suite 21 3125550199; not 213125550199"
+            })
+            .to_string(),
+        );
+        assert_exit(&replace("later.json"), 0);
+        let later: Value = serde_json::from_str(&repo.read("later.json")).unwrap();
+        let fake = digits_of(found);
+        let fake = &fake[fake.len() - 10..];
+        assert_eq!(later["phone"].as_str().unwrap(), asked);
+        assert_eq!(
+            later["said"].as_str().unwrap(),
+            format!("{fake}, +1{fake}, 1{fake}, suite 21 {fake}; not 213125550199")
+        );
+        let finished = repo.cli(&[
+            "scan",
+            "--workflow",
+            "check.yaml",
+            "--replacement-map",
+            "map.json",
+            "call.json",
+        ]);
+        assert_exit(&finished, 0);
+    }
+}
+
 #[test]
 fn listed_fakes_long_names_and_spoken_country_codes_are_replaced_whole() {
     let repo = Repo::new();

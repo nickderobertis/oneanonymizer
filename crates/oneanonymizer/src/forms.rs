@@ -864,13 +864,20 @@ impl Matcher {
             }
             Kind::Phone(number) => {
                 let digits = number.digits();
+                let written = digits
+                    .chars()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join(r"[\s().+\-]{0,3}");
                 patterns.push((
                     Pattern {
-                        regex: digits
-                            .chars()
-                            .map(|c| c.to_string())
-                            .collect::<Vec<_>>()
-                            .join(r"[\s().+\-]{0,3}"),
+                        // A country code is part of the number, or the digit it ends in
+                        // would hide a number written straight after it.
+                        regex: if digits.len() == 10 {
+                            format!(r"(?:\+?\b1[\s().+\-]{{0,3}})?{written}")
+                        } else {
+                            written
+                        },
                         form: Form::PhoneDigits,
                         edge: Edge::Digits,
                         written: digits.into(),
