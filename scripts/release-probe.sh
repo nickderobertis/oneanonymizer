@@ -52,7 +52,8 @@ body=""
 curl_error=""
 trap 'rm -f "$body" "$curl_error"' EXIT
 for temporary in body curl_error; do
-	created="$(mktemp)" || not_answered "could not create a temporary file in ${TMPDIR:-/tmp}" \
+	# Named in full, because macOS's mktemp may pass over TMPDIR when it is given no template.
+	created="$(mktemp "${TMPDIR:-/tmp}/release-probe.XXXXXX")" || not_answered "could not create a temporary file in ${TMPDIR:-/tmp}" \
 		"make TMPDIR a writable directory with free space and re-run"
 	printf -v "$temporary" '%s' "$created"
 done
