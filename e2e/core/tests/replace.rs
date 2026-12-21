@@ -1,4 +1,5 @@
 //! `oneanonymizer replace` and `fakes`, driven as a user runs them over synthetic records.
+// llmlint: ignore-block[binary_e2e_is_its_own_crate] The acceptance criteria require SDK replace and fakes and the built command in one fixture suite, and their logic lives in the SDK, so an SDK-only change must reach these journeys.
 use oneanonymizer as sdk;
 use serde_json::{Value, json};
 use std::{
@@ -2127,3 +2128,93 @@ fn a_script_named_by_a_relative_path_runs_from_a_nested_directory() {
     assert_exit(&out, 0);
     assert_eq!(repo.read("notes/deep/visit.txt"), "[marker] came by.\n");
 }
+
+/// Small `generate` spaces are listed whole, alternatives and optional parts included; a name
+/// of three or four words gets a fake of as many, each word its own pair; a spoken number
+/// with a country code and `oh` keeps its length and is the same value as its digits.
+#[test]
+fn listed_fakes_long_names_and_spoken_country_codes_are_replaced_whole() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"named": {"uses": "patterns", "with": {
+                "values": [
+                    {"value": "Wren Ada Halloway", "label": "PATIENT"},
+                    {"value": "Corin Bea Mae Ashgrove", "label": "PATIENT"},
+                    {"value": "one five five five oh one two three four five six", "label": "PHONE"}
+                ],
+                "regexes": [{"regex": r"code (?<value>q\d)", "label": "CODE"}]
+            }}},
+            "replace": {
+                "PATIENT": {"with": "name"},
+                "PHONE": {"with": "phone"},
+                "CODE": {"with": "pattern", "generate": "(ab|cd)x?"}
+            }
+        }),
+    );
+    let spoken = "one five five five oh one two three four five six";
+    let old = format!(
+        "Wren Ada Halloway and Halloway, Wren Ada; Corin Bea Mae Ashgrove. Ada.\n\
+         Call {spoken} or 555-012-3456.\ncode q1 code q2 code q3 code q4 code q5 code q6\n"
+    );
+    repo.write("note.txt", &old);
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "note.txt",
+    ]);
+    assert_exit(&out, 1);
+    let report = stdout(&out);
+    for code in ["q5", "q6"] {
+        assert!(
+            report.contains(&format!(
+                "CODE patterns \"{code}\" (its rule's generate gave no unused text)"
+            )),
+            "{report}"
+        );
+    }
+    let map = repo.map();
+    let codes: BTreeSet<&str> = ["q1", "q2", "q3", "q4"]
+        .iter()
+        .map(|code| map[*code].as_str())
+        .collect();
+    assert_eq!(codes, BTreeSet::from(["ab", "abx", "cd", "cdx"]));
+
+    let three: Vec<&str> = map["Wren Ada Halloway"].split(' ').collect();
+    let four: Vec<&str> = map["Corin Bea Mae Ashgrove"].split(' ').collect();
+    assert_eq!((three.len(), four.len()), (3, 4), "{map:?}");
+    for (real, fake) in ["Wren", "Ada", "Halloway"]
+        .iter()
+        .zip(&three)
+        .chain(["Corin", "Bea", "Mae", "Ashgrove"].iter().zip(&four))
+    {
+        assert_eq!(map[*real], *fake);
+    }
+    let phone = &map[spoken];
+    let digits = spoken_digits(phone);
+    assert!(phone.starts_with("one ") && digits.len() == 11, "{phone}");
+    let expected = format!(
+        "{} and {}, {} {}; {}. {}.\nCall {phone} or {}-{}-{}.\n\
+         code {} code {} code {} code {} code q5 code q6\n",
+        three.join(" "),
+        three[2],
+        three[0],
+        three[1],
+        four.join(" "),
+        three[1],
+        &digits[1..4],
+        &digits[4..7],
+        &digits[7..],
+        map["q1"],
+        map["q2"],
+        map["q3"],
+        map["q4"],
+    );
+    assert_eq!(repo.read("note.txt"), expected);
+}
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]
