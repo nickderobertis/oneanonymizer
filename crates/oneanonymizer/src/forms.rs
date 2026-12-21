@@ -1,0 +1,1003 @@
+//! The written forms of a value: finding each in text, and writing a fake the same way.
+use crate::matching::normalized;
+use anyhow::Result;
+use jiff::civil::Date;
+use regex::Regex;
+use std::sync::LazyLock;
+
+/// What a replacement map holds for a value `remove` deleted; never written into text.
+// llmlint: ignore[invalid_states_unrepresentable] The map's documented flat real-to-fake JSON spells a deletion this way; tokens and plugin replacements equal to it are refused where they enter.
+pub(crate) const REMOVED: &str = "[removed]";
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const UNITS: [&str; 20] = [
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+];
+const TENS: [&str; 10] = [
+    "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+];
+
+/// Whether a numeric date pads its month and day to two digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Padding {
+    Padded,
+    Bare,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Separator {
+    Slash,
+    Dash,
+}
+impl Separator {
+    fn of(c: char) -> Option<Self> {
+        match c {
+            '/' => Some(Self::Slash),
+            '-' => Some(Self::Dash),
+            _ => None,
+        }
+    }
+    fn char(self) -> char {
+        match self {
+            Self::Slash => '/',
+            Self::Dash => '-',
+        }
+    }
+}
+/// `March` or `Mar`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MonthName {
+    Long,
+    Short,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Order {
+    MonthFirst,
+    DayFirst,
+}
+/// `14` or `14th`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DayNumber {
+    Plain,
+    Ordinal,
+}
+/// `March fourteenth` or `the fourteenth of March`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpokenOrder {
+    MonthFirst,
+    TheOf,
+}
+/// `nineteen eighty` or `two thousand ten`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum YearWords {
+    Century,
+    Thousand,
+}
+impl YearWords {
+    fn other(self) -> Self {
+        match self {
+            Self::Century => Self::Thousand,
+            Self::Thousand => Self::Century,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DateStyle {
+    Iso,
+    /// Month first: `03/14/1980`, `3-14-1980`.
+    Numeric {
+        padding: Padding,
+        separator: Separator,
+    },
+    /// `March 14, 1980`, `Mar 14th, 1980`, `14 March 1980`.
+    Named {
+        month: MonthName,
+        order: Order,
+        day: DayNumber,
+    },
+    /// `March fourteenth, nineteen eighty`, `the fourteenth of March, two thousand ten`.
+    Spoken {
+        order: SpokenOrder,
+        year: YearWords,
+    },
+}
+const DATE_STYLES: [DateStyle; 16] = [
+    DateStyle::Iso,
+    DateStyle::Numeric {
+        padding: Padding::Padded,
+        separator: Separator::Slash,
+    },
+    DateStyle::Numeric {
+        padding: Padding::Bare,
+        separator: Separator::Slash,
+    },
+    DateStyle::Numeric {
+        padding: Padding::Padded,
+        separator: Separator::Dash,
+    },
+    DateStyle::Numeric {
+        padding: Padding::Bare,
+        separator: Separator::Dash,
+    },
+    DateStyle::Named {
+        month: MonthName::Long,
+        order: Order::MonthFirst,
+        day: DayNumber::Plain,
+    },
+    DateStyle::Named {
+        month: MonthName::Short,
+        order: Order::MonthFirst,
+        day: DayNumber::Plain,
+    },
+    DateStyle::Named {
+        month: MonthName::Long,
+        order: Order::DayFirst,
+        day: DayNumber::Plain,
+    },
+    DateStyle::Named {
+        month: MonthName::Short,
+        order: Order::DayFirst,
+        day: DayNumber::Plain,
+    },
+    DateStyle::Named {
+        month: MonthName::Long,
+        order: Order::MonthFirst,
+        day: DayNumber::Ordinal,
+    },
+    DateStyle::Named {
+        month: MonthName::Short,
+        order: Order::MonthFirst,
+        day: DayNumber::Ordinal,
+    },
+    DateStyle::Named {
+        month: MonthName::Long,
+        order: Order::DayFirst,
+        day: DayNumber::Ordinal,
+    },
+    DateStyle::Spoken {
+        order: SpokenOrder::MonthFirst,
+        year: YearWords::Century,
+    },
+    DateStyle::Spoken {
+        order: SpokenOrder::MonthFirst,
+        year: YearWords::Thousand,
+    },
+    DateStyle::Spoken {
+        order: SpokenOrder::TheOf,
+        year: YearWords::Century,
+    },
+    DateStyle::Spoken {
+        order: SpokenOrder::TheOf,
+        year: YearWords::Thousand,
+    },
+];
+
+/// How one occurrence of a value is written, so its fake can be written the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// As the value itself is written, ignoring case and spacing.
+    Exact,
+    Date(DateStyle),
+    PhoneDigits,
+    PhoneSpoken,
+    NameForward,
+    /// `Last, First`.
+    NameReversed,
+}
+
+/// The seven or ten digits of a phone number, a leading country code `1` dropped.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct PhoneNumber(String);
+impl PhoneNumber {
+    fn new(digits: String) -> Option<Self> {
+        match digits.len() {
+            7 | 10 => Some(Self(digits)),
+            11 if digits.starts_with('1') => Some(Self(digits[1..].into())),
+            _ => None,
+        }
+    }
+    pub(crate) fn digits(&self) -> &str {
+        &self.0
+    }
+}
+/// One to four capitalized words in their spoken order, first name first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PersonName(Vec<String>);
+impl PersonName {
+    fn new(words: Vec<String>) -> Option<Self> {
+        ((1..=4).contains(&words.len()) && words.iter().all(|w| NAME_WORD.is_match(w)))
+            .then_some(Self(words))
+    }
+    pub(crate) fn words(&self) -> &[String] {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Date(Date),
+    Phone(PhoneNumber),
+    /// Two or more words.
+    Name(PersonName),
+    Email,
+    Text,
+}
+
+/// What makes two writings the same value: any one shared identity joins them.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Identity {
+    /// The text itself, ignoring case and spacing.
+    Text(String),
+    Date(Date),
+    Phone(PhoneNumber),
+    /// An address, lowercase.
+    Email(String),
+    /// A full name, ignoring case and spacing.
+    Name(String),
+}
+impl Identity {
+    pub(crate) fn text(value: &str) -> Self {
+        Self::Text(normalized(value))
+    }
+}
+
+fn ordinal_suffix(day: i8) -> &'static str {
+    match (day % 10, day / 10) {
+        (_, 1) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    }
+}
+fn below_hundred(n: u32) -> String {
+    match n {
+        0..20 => UNITS[n as usize].into(),
+        _ if n.is_multiple_of(10) => TENS[(n / 10) as usize].into(),
+        _ => format!("{}-{}", TENS[(n / 10) as usize], UNITS[(n % 10) as usize]),
+    }
+}
+fn ordinal_words(day: i8) -> String {
+    let ordinal = |n: u32| match n {
+        1 => "first".to_owned(),
+        2 => "second".into(),
+        3 => "third".into(),
+        5 => "fifth".into(),
+        8 => "eighth".into(),
+        9 => "ninth".into(),
+        12 => "twelfth".into(),
+        20 => "twentieth".into(),
+        30 => "thirtieth".into(),
+        n => format!("{}th", UNITS[n as usize]),
+    };
+    let day = day as u32;
+    if day < 20 || day.is_multiple_of(10) {
+        ordinal(day)
+    } else {
+        format!("{}-{}", TENS[(day / 10) as usize], ordinal(day % 10))
+    }
+}
+/// A year as said aloud: `nineteen eighty`, `nineteen oh five`, or `two thousand ten`.
+fn year_words(year: i16, words: YearWords) -> Option<String> {
+    let (high, low) = ((year / 100) as u32, (year % 100) as u32);
+    if words == YearWords::Thousand {
+        (high == 20).then(|| match low {
+            0 => "two thousand".into(),
+            _ => format!("two thousand {}", below_hundred(low)),
+        })
+    } else {
+        ((11..=20).contains(&high) && !(high == 20 && low < 10)).then(|| match low {
+            0 => format!("{} hundred", below_hundred(high)),
+            1..10 => format!("{} oh {}", below_hundred(high), UNITS[low as usize]),
+            _ => format!("{} {}", below_hundred(high), below_hundred(low)),
+        })
+    }
+}
+
+pub(crate) fn render_date(date: Date, style: DateStyle) -> Option<String> {
+    let month = MONTHS[date.month() as usize - 1];
+    Some(match style {
+        DateStyle::Iso => format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day()),
+        DateStyle::Numeric { padding, separator } => {
+            let separator = separator.char();
+            if padding == Padding::Padded {
+                format!(
+                    "{:02}{separator}{:02}{separator}{}",
+                    date.month(),
+                    date.day(),
+                    date.year()
+                )
+            } else {
+                format!(
+                    "{}{separator}{}{separator}{}",
+                    date.month(),
+                    date.day(),
+                    date.year()
+                )
+            }
+        }
+        DateStyle::Named {
+            month: name,
+            order,
+            day,
+        } => {
+            let month = if name == MonthName::Short {
+                &month[..3]
+            } else {
+                month
+            };
+            let day = if day == DayNumber::Ordinal {
+                format!("{}{}", date.day(), ordinal_suffix(date.day()))
+            } else {
+                date.day().to_string()
+            };
+            if order == Order::DayFirst {
+                format!("{day} {month} {}", date.year())
+            } else {
+                format!("{month} {day}, {}", date.year())
+            }
+        }
+        DateStyle::Spoken { order, year } => {
+            let year = year_words(date.year(), year)?;
+            let day = ordinal_words(date.day());
+            if order == SpokenOrder::TheOf {
+                format!("the {day} of {month}, {year}")
+            } else {
+                format!("{month} {day}, {year}")
+            }
+        }
+    })
+}
+
+fn month_number(word: &str) -> Option<i8> {
+    let word = word.to_lowercase();
+    MONTHS
+        .iter()
+        .position(|m| {
+            let m = m.to_lowercase();
+            word == m || (word.len() >= 3 && m.starts_with(&word) && word.len() <= 4)
+        })
+        .map(|i| i as i8 + 1)
+}
+
+/// Words of a spoken text, lowercase, hyphens and commas read as spaces.
+fn spoken_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| c.is_whitespace() || c == '-' || c == ',')
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+fn spoken_ordinal(words: &[String]) -> Option<i8> {
+    (1..=31).find(|day| spoken_words(&ordinal_words(*day)) == words)
+}
+fn spoken_year(words: &[String]) -> Option<(i16, YearWords)> {
+    (1100..=2099).find_map(|year| {
+        [YearWords::Century, YearWords::Thousand]
+            .into_iter()
+            .find_map(|style| {
+                year_words(year, style)
+                    .filter(|said| spoken_words(said) == words)
+                    .map(|_| (year, style))
+            })
+    })
+}
+
+static ISO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4})-(\d{2})-(\d{2})$").unwrap());
+static NUMERIC: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\d{1,2})([/-])(\d{1,2})[/-](\d{4})$").unwrap());
+static NAMED_MONTH_FIRST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\p{L}+)\.?\s+(\d{1,2})(st|nd|rd|th)?,?\s+(\d{4})$").unwrap());
+static NAMED_DAY_FIRST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\d{1,2})(st|nd|rd|th)?\s+(\p{L}+)\.?,?\s+(\d{4})$").unwrap());
+
+/// Whether a month word is its long name or an abbreviation of it.
+fn month_name(word: &str) -> Option<MonthName> {
+    let long = MONTHS[month_number(word)? as usize - 1];
+    Some(if word.chars().count() < long.chars().count() {
+        MonthName::Short
+    } else {
+        MonthName::Long
+    })
+}
+fn day_number(ordinal: bool) -> DayNumber {
+    if ordinal {
+        DayNumber::Ordinal
+    } else {
+        DayNumber::Plain
+    }
+}
+
+/// The date a value writes, in whichever style it is written.
+pub(crate) fn parse_date(value: &str) -> Option<(Date, DateStyle)> {
+    let value = value.trim();
+    let date = |y: &str, m: i8, d: &str| Date::new(y.parse().ok()?, m, d.parse().ok()?).ok();
+    if let Some(c) = ISO.captures(value) {
+        return Some((date(&c[1], c[2].parse().ok()?, &c[3])?, DateStyle::Iso));
+    }
+    if let Some(c) = NUMERIC.captures(value) {
+        let style = DateStyle::Numeric {
+            padding: if c[1].len() == 2 && c[3].len() == 2 {
+                Padding::Padded
+            } else {
+                Padding::Bare
+            },
+            separator: Separator::of(c[2].chars().next()?)?,
+        };
+        return Some((date(&c[4], c[1].parse().ok()?, &c[3])?, style));
+    }
+    if let Some(c) = NAMED_MONTH_FIRST.captures(value) {
+        let style = DateStyle::Named {
+            month: month_name(&c[1])?,
+            order: Order::MonthFirst,
+            day: day_number(c.get(3).is_some()),
+        };
+        return Some((date(&c[4], month_number(&c[1])?, &c[2])?, style));
+    }
+    if let Some(c) = NAMED_DAY_FIRST.captures(value) {
+        let style = DateStyle::Named {
+            month: month_name(&c[3])?,
+            order: Order::DayFirst,
+            day: day_number(c.get(2).is_some()),
+        };
+        return Some((date(&c[4], month_number(&c[3])?, &c[1])?, style));
+    }
+    let words = spoken_words(value);
+    // Said aloud, a date is words alone; this spares the year search for digits.
+    if words.is_empty() || words.iter().any(|w| !w.chars().all(char::is_alphabetic)) {
+        return None;
+    }
+    let (order, rest) = match words.first().map(String::as_str) {
+        Some("the") => (SpokenOrder::TheOf, &words[1..]),
+        _ => (SpokenOrder::MonthFirst, &words[..]),
+    };
+    let (month, day, year) = if order == SpokenOrder::TheOf {
+        let of = rest.iter().position(|w| w == "of")?;
+        (rest.get(of + 1)?, &rest[..of], rest.get(of + 2..)?)
+    } else {
+        let month = rest.first()?;
+        let split =
+            (1..=2).find(|n| rest.len() > n + 1 && spoken_ordinal(&rest[1..=*n]).is_some())?;
+        (month, &rest[1..=split], &rest[split + 1..])
+    };
+    let month = MONTHS
+        .iter()
+        .position(|m| m.to_lowercase() == *month)
+        .map(|i| i as i8 + 1)?;
+    let (year, words) = spoken_year(year)?;
+    let date = Date::new(year, month, spoken_ordinal(day)?).ok()?;
+    Some((date, DateStyle::Spoken { order, year: words }))
+}
+
+fn digit_word(word: &str) -> Option<char> {
+    match word.to_lowercase().as_str() {
+        "oh" => Some('0'),
+        word => UNITS[..10]
+            .iter()
+            .position(|unit| *unit == word)
+            .and_then(|digit| char::from_digit(digit as u32, 10)),
+    }
+}
+/// The digits of a dialable-length number written with digits and punctuation, or as
+/// spoken digits, a leading country code `1` dropped.
+pub(crate) fn parse_phone(value: &str) -> Option<(PhoneNumber, Form)> {
+    let value = value.trim();
+    let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+    let (digits, form) = if !digits.is_empty() {
+        let punctuation = value
+            .chars()
+            .all(|c| c.is_ascii_digit() || " ()+-.".contains(c));
+        (punctuation.then_some(digits)?, Form::PhoneDigits)
+    } else {
+        let words = value
+            .split(|c: char| c.is_whitespace() || ",.-".contains(c))
+            .filter(|w| !w.is_empty())
+            .map(digit_word)
+            .collect::<Option<String>>()?;
+        (words, Form::PhoneSpoken)
+    };
+    Some((PhoneNumber::new(digits)?, form))
+}
+
+static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$").unwrap()
+});
+static NAME_WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\p{Lu}[\p{L}'’-]*\.?$").unwrap());
+
+/// A person's name of one to four capitalized words, or `Last, First`, in spoken order.
+pub(crate) fn parse_name(value: &str) -> Option<(PersonName, Form)> {
+    let (words, form) = match value.split_once(',') {
+        Some((last, rest)) => {
+            let mut words: Vec<String> = rest.split_whitespace().map(str::to_owned).collect();
+            words.push(last.trim().to_owned());
+            (words, Form::NameReversed)
+        }
+        None => (
+            value.split_whitespace().map(str::to_owned).collect(),
+            Form::NameForward,
+        ),
+    };
+    Some((PersonName::new(words)?, form))
+}
+
+/// What a value is, judged from how it is written alone, and the form it is written in.
+pub(crate) fn analyze(value: &str) -> (Kind, Form) {
+    if EMAIL.is_match(value.trim()) {
+        return (Kind::Email, Form::Exact);
+    }
+    if let Some((date, style)) = parse_date(value) {
+        return (Kind::Date(date), Form::Date(style));
+    }
+    if let Some((digits, form)) = parse_phone(value) {
+        return (Kind::Phone(digits), form);
+    }
+    if let Some((name, form)) = parse_name(value)
+        && name.words().len() > 1
+    {
+        return (Kind::Name(name), form);
+    }
+    (Kind::Text, Form::Exact)
+}
+
+/// The identities a value claims, any one shared with another value making them the same
+/// value: its text, and the date, number, address or name parts it writes.
+pub(crate) fn identities(value: &str) -> Vec<Identity> {
+    let mut keys = vec![Identity::text(value)];
+    match analyze(value).0 {
+        Kind::Date(date) => keys.push(Identity::Date(date)),
+        Kind::Phone(number) => keys.push(Identity::Phone(number)),
+        Kind::Email => keys.push(Identity::Email(value.trim().to_lowercase())),
+        Kind::Name(name) => {
+            keys.push(Identity::Name(normalized(&name.words().join(" "))));
+            keys.extend(name.words().iter().map(|w| Identity::text(w)));
+        }
+        Kind::Text => {}
+    }
+    keys
+}
+/// The one identity two writings of the same value share, whatever their forms.
+pub(crate) fn primary_identity(value: &str) -> Identity {
+    match analyze(value).0 {
+        Kind::Date(date) => Identity::Date(date),
+        Kind::Phone(number) => Identity::Phone(number),
+        Kind::Email => Identity::Email(value.trim().to_lowercase()),
+        Kind::Name(name) => Identity::Name(normalized(&name.words().join(" "))),
+        Kind::Text => Identity::text(value),
+    }
+}
+
+fn case_like(original: &str, text: &str) -> String {
+    let letters: Vec<char> = original.chars().filter(|c| c.is_alphabetic()).collect();
+    if letters.len() > 1 && letters.iter().all(|c| c.is_uppercase()) {
+        text.to_uppercase()
+    } else if !letters.is_empty() && letters.iter().all(|c| c.is_lowercase()) {
+        text.to_lowercase()
+    } else {
+        text.into()
+    }
+}
+fn tokens(text: &str) -> Vec<(usize, usize)> {
+    let mut result = Vec::new();
+    let mut start = None;
+    for (index, c) in text.char_indices() {
+        let word = c.is_alphanumeric() || c == '\'' || c == '’';
+        match (word, start) {
+            (true, None) => start = Some(index),
+            (false, Some(s)) => {
+                result.push((s, index));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        result.push((s, text.len()));
+    }
+    result
+}
+/// `rendered` written into `original`'s punctuation and spacing word by word when the two
+/// have as many words, else `rendered` in `original`'s case.
+fn substitute(original: &str, rendered: &str) -> String {
+    let (old, new) = (tokens(original), tokens(rendered));
+    if old.len() != new.len() {
+        return case_like(original, rendered);
+    }
+    let mut result = String::new();
+    let mut last = 0;
+    for ((start, end), (from, to)) in old.into_iter().zip(new) {
+        result.push_str(&original[last..start]);
+        result.push_str(&case_like(&original[start..end], &rendered[from..to]));
+        last = end;
+    }
+    result.push_str(&original[last..]);
+    result
+}
+fn substitute_digits(original: &str, digits: &str) -> Option<String> {
+    let count = original.chars().filter(char::is_ascii_digit).count();
+    let digits = match count.checked_sub(digits.len()) {
+        Some(0) => digits.to_owned(),
+        Some(1)
+            if original
+                .trim_start_matches(|c: char| !c.is_ascii_digit())
+                .starts_with('1') =>
+        {
+            format!("1{digits}")
+        }
+        _ => return None,
+    };
+    let mut fake = digits.chars();
+    Some(
+        original
+            .chars()
+            .map(|c| {
+                if c.is_ascii_digit() {
+                    fake.next().unwrap_or(c)
+                } else {
+                    c
+                }
+            })
+            .collect(),
+    )
+}
+fn substitute_spoken(original: &str, digits: &str) -> Option<String> {
+    let words = tokens(original);
+    let digits = match words.len().checked_sub(digits.len()) {
+        Some(0) => digits.to_owned(),
+        Some(1) => format!("1{digits}"),
+        _ => return None,
+    };
+    let mut result = String::new();
+    let mut last = 0;
+    for ((start, end), digit) in words.into_iter().zip(digits.chars()) {
+        let word = &original[start..end];
+        let said = match digit.to_digit(10)? {
+            0 if word.eq_ignore_ascii_case("oh") => "oh",
+            digit => UNITS[digit as usize],
+        };
+        result.push_str(&original[last..start]);
+        result.push_str(&case_like(word, said));
+        last = end;
+    }
+    result.push_str(&original[last..]);
+    Some(result)
+}
+
+/// `fake` written in `form`, the way `original` writes the value it replaces; `None` when
+/// `fake` cannot be written that way.
+pub(crate) fn render(fake: &str, form: Form, original: &str) -> Option<String> {
+    if fake == REMOVED {
+        return Some(String::new());
+    }
+    match form {
+        // Only words written in a case of their own, a name or a month, follow the original's;
+        // a token or a generated id is written exactly.
+        Form::Exact if parse_name(fake).is_some() || EMAIL.is_match(fake) => {
+            Some(case_like(original, fake))
+        }
+        Form::Exact => Some(fake.into()),
+        Form::Date(style) => {
+            let (date, _) = parse_date(fake)?;
+            let rendered = render_date(date, style).or_else(|| match style {
+                DateStyle::Spoken { order, year } => render_date(
+                    date,
+                    DateStyle::Spoken {
+                        order,
+                        year: year.other(),
+                    },
+                ),
+                _ => None,
+            })?;
+            // Spoken words do not pair one for one: `ninth` against `twenty-fifth`.
+            Some(if matches!(style, DateStyle::Spoken { .. }) {
+                case_like(original, &rendered)
+            } else {
+                substitute(original, &rendered)
+            })
+        }
+        Form::PhoneDigits => substitute_digits(original, parse_phone(fake)?.0.digits()),
+        Form::PhoneSpoken => substitute_spoken(original, parse_phone(fake)?.0.digits()),
+        Form::NameForward => Some(substitute(original, &parse_name(fake)?.0.words().join(" "))),
+        Form::NameReversed => {
+            let (name, _) = parse_name(fake)?;
+            let (last, words) = name.words().split_last()?;
+            Some(substitute(
+                original,
+                &format!("{last}, {}", words.join(" ")),
+            ))
+        }
+    }
+}
+
+/// Where a pattern's match may start and end: not inside a longer run of the same kind.
+#[derive(Clone, Copy)]
+enum Edge {
+    Word,
+    Digits,
+    Email,
+}
+impl Edge {
+    fn joins(self, c: char) -> bool {
+        match self {
+            Self::Word => c.is_alphanumeric(),
+            Self::Digits => c.is_ascii_digit(),
+            Self::Email => c.is_alphanumeric() || "_%+-@".contains(c),
+        }
+    }
+}
+
+/// One occurrence of a value: its byte range and the form it is written in.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Hit {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) form: Form,
+}
+
+/// One value, with a pattern per form it can be written in, each compiled only once a text
+/// holds every literal its matches must contain.
+pub(crate) struct Matcher {
+    patterns: Vec<Lazy>,
+    fake: Option<String>,
+}
+struct Lazy {
+    pattern: Pattern,
+    /// ASCII literals, lowercase, that every match contains.
+    needles: Vec<String>,
+    /// The compiled regex, or `None` once the pattern proves unusable for the fake.
+    compiled: std::cell::OnceCell<Option<Regex>>,
+}
+/// One pattern of a matcher, with the value as that pattern finds it written.
+struct Pattern {
+    regex: String,
+    form: Form,
+    edge: Edge,
+    written: String,
+}
+fn flexible(text: &str) -> String {
+    tokens(text)
+        .iter()
+        .map(|(start, end)| regex::escape(&text[*start..*end]))
+        .collect::<Vec<_>>()
+        .join(r"[\s,.\-]+")
+}
+/// Each ASCII word of `text`, lowercase: literals any case-insensitive match contains.
+fn needles<'a>(words: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    words
+        .into_iter()
+        .filter(|w| !w.is_empty() && w.is_ascii())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+/// `text` as needles are sought in it: ASCII lowercased, with the two other characters a
+/// case-insensitive regex folds to an ASCII letter, KELVIN SIGN and LONG S, folded too.
+pub(crate) fn fold(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{212A}' => 'k',
+            '\u{17F}' => 's',
+            c => c.to_ascii_lowercase(),
+        })
+        .collect()
+}
+impl Matcher {
+    /// Every form of `real`; with `fake`, only those `fake` can be written in.
+    pub(crate) fn new(real: &str, fake: Option<&str>) -> Result<Self> {
+        let real = real.trim();
+        let words = real
+            .split_whitespace()
+            .map(regex::escape)
+            .collect::<Vec<_>>()
+            .join(r"\s+");
+        anyhow::ensure!(!words.is_empty(), "known values must not be empty");
+        let (kind, _) = analyze(real);
+        let mut patterns = vec![(
+            Pattern {
+                regex: format!("(?i){words}"),
+                form: Form::Exact,
+                edge: if kind == Kind::Email {
+                    Edge::Email
+                } else {
+                    Edge::Word
+                },
+                written: real.into(),
+            },
+            needles(real.split_whitespace()),
+        )];
+        match &kind {
+            Kind::Date(date) => {
+                for style in DATE_STYLES {
+                    if let Some(written) = render_date(*date, style) {
+                        let numeric = matches!(style, DateStyle::Iso | DateStyle::Numeric { .. });
+                        let literals = if numeric {
+                            vec![written.clone()]
+                        } else {
+                            needles(tokens(&written).iter().map(|(s, e)| &written[*s..*e]))
+                        };
+                        patterns.push((
+                            Pattern {
+                                regex: if numeric {
+                                    regex::escape(&written)
+                                } else {
+                                    format!("(?i){}", flexible(&written))
+                                },
+                                form: Form::Date(style),
+                                edge: if numeric { Edge::Digits } else { Edge::Word },
+                                written,
+                            },
+                            literals,
+                        ));
+                    }
+                }
+            }
+            Kind::Phone(number) => {
+                let digits = number.digits();
+                patterns.push((
+                    Pattern {
+                        regex: digits
+                            .chars()
+                            .map(|c| c.to_string())
+                            .collect::<Vec<_>>()
+                            .join(r"[\s().+\-]{0,3}"),
+                        form: Form::PhoneDigits,
+                        edge: Edge::Digits,
+                        written: digits.into(),
+                    },
+                    Vec::new(),
+                ));
+                let said: Vec<&str> = digits
+                    .chars()
+                    .map(|c| UNITS[c.to_digit(10).unwrap_or_default() as usize])
+                    .collect();
+                patterns.push((
+                    Pattern {
+                        regex: format!(
+                            "(?i){}",
+                            said.iter()
+                                .map(|w| if *w == "zero" { "(?:zero|oh)" } else { w })
+                                .collect::<Vec<_>>()
+                                .join(r"[\s,.\-]+")
+                        ),
+                        form: Form::PhoneSpoken,
+                        edge: Edge::Word,
+                        written: said.join(" "),
+                    },
+                    needles(said.iter().copied().filter(|w| *w != "zero")),
+                ));
+            }
+            Kind::Name(name) => {
+                let words = name.words();
+                let escaped: Vec<_> = words.iter().map(|w| regex::escape(w)).collect();
+                let (last, rest) = escaped.split_last().unwrap_or((&escaped[0], &[]));
+                let (said_last, said_rest) = words.split_last().unwrap_or((&words[0], &[]));
+                let literals = needles(words.iter().map(String::as_str));
+                patterns.push((
+                    Pattern {
+                        regex: format!(r"(?i){}", escaped.join(r"\s+")),
+                        form: Form::NameForward,
+                        edge: Edge::Word,
+                        written: words.join(" "),
+                    },
+                    literals.clone(),
+                ));
+                patterns.push((
+                    Pattern {
+                        regex: format!(r"(?i){last}\s*,\s*{}", rest.join(r"\s+")),
+                        form: Form::NameReversed,
+                        edge: Edge::Word,
+                        written: format!("{said_last}, {}", said_rest.join(" ")),
+                    },
+                    literals,
+                ));
+            }
+            Kind::Email | Kind::Text => {}
+        }
+        let mut lazy: Vec<Lazy> = Vec::new();
+        for (pattern, needles) in patterns {
+            if !lazy.iter().any(|l| l.pattern.regex == pattern.regex) {
+                lazy.push(Lazy {
+                    pattern,
+                    needles,
+                    compiled: std::cell::OnceCell::new(),
+                });
+            }
+        }
+        Ok(Self {
+            patterns: lazy,
+            fake: fake.map(str::to_owned),
+        })
+    }
+
+    /// The regexes `folded` could hold a match of, compiled on first use.
+    fn candidates<'a>(&'a self, folded: &str) -> Result<Vec<(&'a Regex, Form, Edge)>> {
+        let mut usable = Vec::new();
+        for lazy in &self.patterns {
+            if !lazy.needles.iter().all(|n| folded.contains(n.as_str())) {
+                continue;
+            }
+            let pattern = &lazy.pattern;
+            if lazy.compiled.get().is_none() {
+                let writable = self
+                    .fake
+                    .as_deref()
+                    .is_none_or(|fake| render(fake, pattern.form, &pattern.written).is_some());
+                let regex = if writable {
+                    Some(Regex::new(&pattern.regex)?)
+                } else {
+                    None
+                };
+                let _ = lazy.compiled.set(regex);
+            }
+            if let Some(Some(regex)) = lazy.compiled.get() {
+                usable.push((regex, pattern.form, pattern.edge));
+            }
+        }
+        Ok(usable)
+    }
+
+    /// Every occurrence in `text`, earlier forms first where two cover the same place.
+    /// `folded` is `text` through [`fold`], made once per text for every matcher.
+    pub(crate) fn hits(&self, text: &str, folded: &str) -> Result<Vec<Hit>> {
+        let mut hits: Vec<Hit> = Vec::new();
+        for (pattern, form, edge) in self.candidates(folded)? {
+            for found in pattern.find_iter(text) {
+                let before = text[..found.start()].chars().next_back();
+                let after = text[found.end()..].chars().next();
+                let first = found.as_str().chars().next();
+                let last = found.as_str().chars().next_back();
+                let bounded = |outside: Option<char>, inside: Option<char>| {
+                    !(outside.is_some_and(|c| edge.joins(c))
+                        && inside.is_some_and(|c| edge.joins(c)))
+                };
+                if found.is_empty()
+                    || !bounded(before, first)
+                    || !bounded(after, last)
+                    || hits
+                        .iter()
+                        .any(|h| h.start < found.end() && found.start() < h.end)
+                {
+                    continue;
+                }
+                hits.push(Hit {
+                    start: found.start(),
+                    end: found.end(),
+                    form,
+                });
+            }
+        }
+        hits.sort_by_key(|h| h.start);
+        Ok(hits)
+    }
+}

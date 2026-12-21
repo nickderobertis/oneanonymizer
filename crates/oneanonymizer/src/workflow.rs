@@ -1,11 +1,16 @@
 //! Validate the complete graph before opening subprocesses, then execute ready steps.
 use crate::{
-    Finding, Ignore, IgnoreFile, IgnoreMatcher, Input, ReplacementMap, Settings, Step, Workflow,
+    Finding, Ignore, IgnoreFile, IgnoreMatcher, Input, ReplaceRule, ReplacementMap, Settings,
+    Source, Step, Workflow,
     domain::{DetectorReference, Label, RequestId, StepId},
+    forms::{self, Identity},
+    generate::Generator,
     matching::{NormalizedText, Patterns, ValueMatcher, normalized},
     plugins::{self, Session},
+    structured::{self, FieldPath},
 };
 use anyhow::{Context, Result, ensure};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -29,12 +34,177 @@ impl ScanResult {
     }
 }
 
-struct ValidatedWorkflow {
-    steps: BTreeMap<StepId, GraphStep>,
+/// A finding as its step reported it, with what replacing it needs beside it.
+#[derive(Debug, Clone)]
+pub(crate) struct Detected {
+    pub(crate) finding: Finding,
+    /// The text the reporting step asks to be written in its place.
+    pub(crate) replacement: Option<Replacement>,
+    pub(crate) origin: Origin,
+    pub(crate) extent: Extent,
+}
+impl From<Finding> for Detected {
+    fn from(finding: Finding) -> Self {
+        Self {
+            finding,
+            replacement: None,
+            origin: Origin::Detected,
+            extent: Extent::AsFound,
+        }
+    }
+}
+/// Where a finding's value comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// A detector judged it identifying.
+    Detected,
+    /// The workflow itself names it as real, a `patterns` literal, which no fake covers.
+    Declared,
+}
+/// How much of what its step found a finding covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Extent {
+    AsFound,
+    /// Narrowed to the `value` group of its rule's `match`.
+    Narrowed,
+}
+
+/// A real value a scan is given, named or from a replacement map, found in every form a
+/// step looks for whether or not its fake can be written there; never blank.
+#[derive(Debug, Clone)]
+pub(crate) struct KnownValue {
+    real: String,
+}
+impl KnownValue {
+    pub(crate) fn new(real: String) -> Option<Self> {
+        (!real.trim().is_empty()).then_some(Self { real })
+    }
+    pub(crate) fn real(&self) -> &str {
+        &self.real
+    }
+}
+/// The text a step asks to be written in place of a finding; never blank.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Replacement(String);
+impl Replacement {
+    /// A plugin's replacement text: not blank, and not what the map records for a deletion.
+    pub(crate) fn new(text: String) -> Result<Self> {
+        ensure!(!text.trim().is_empty(), "empty plugin finding replacement");
+        ensure!(
+            text != forms::REMOVED,
+            "plugin finding replacement {} is what a map records for a deletion",
+            forms::REMOVED
+        );
+        Ok(Self(text))
+    }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+/// Whether known values are found only as written, or in every form `replace` writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(from = "bool")]
+pub(crate) enum Forms {
+    #[default]
+    Written,
+    Every,
+}
+/// `forms: true` in a `known-values` step's settings.
+impl From<bool> for Forms {
+    fn from(every: bool) -> Self {
+        if every { Self::Every } else { Self::Written }
+    }
+}
+
+/// Whether the values a scan is given are found as written or in every form `replace`
+/// writes their fakes in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Scan,
+    Replace,
+}
+impl Mode {
+    /// The forms a step finds known values in: `replace` always looks for every form.
+    fn forms(self, step: Forms) -> Forms {
+        match self {
+            Self::Scan => step,
+            Self::Replace => Forms::Every,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnownValuesSettings {
+    #[serde(default)]
+    forms: Forms,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FieldsSettings {
+    fields: Vec<FieldRule>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FieldRule {
+    #[serde(deserialize_with = "read_field_path")]
+    path: FieldPath,
+    label: Label,
+}
+fn read_field_path<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<FieldPath, D::Error> {
+    String::deserialize(deserializer)?
+        .parse()
+        .map_err(serde::de::Error::custom)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptSettings {
+    command: Vec<ScriptArgument>,
+    #[serde(default)]
+    settings: BTreeMap<String, serde_json::Value>,
+}
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct ScriptArgument(String);
+impl ScriptArgument {
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+/// A `script` step's program and its arguments, none of them empty.
+struct ScriptCommand {
+    program: ScriptArgument,
+    args: Vec<ScriptArgument>,
+}
+impl TryFrom<String> for ScriptArgument {
+    type Error = anyhow::Error;
+    fn try_from(value: String) -> Result<Self> {
+        ensure!(
+            !value.is_empty(),
+            "script command arguments must not be empty"
+        );
+        Ok(Self(value))
+    }
+}
+
+enum Detector {
+    Plugin(DetectorReference),
+    Patterns(Patterns),
+    KnownValues {
+        forms: Forms,
+    },
+    PrivateTerms,
+    Fields(Vec<FieldRule>),
+    Script {
+        command: ScriptCommand,
+        settings: BTreeMap<String, serde_json::Value>,
+    },
 }
 struct GraphStep {
     step: Step,
-    detector: DetectorReference,
+    detector: Detector,
     needs: Vec<StepId>,
 }
 impl std::ops::Deref for GraphStep {
@@ -43,33 +213,77 @@ impl std::ops::Deref for GraphStep {
         &self.step
     }
 }
-impl ValidatedWorkflow {
-    fn from_wire(workflow: &Workflow) -> Result<Self> {
+
+/// A `token` rule's text, never blank.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Token(String);
+impl Token {
+    fn new(text: String) -> Result<Self> {
+        ensure!(!text.trim().is_empty(), "empty token");
         ensure!(
-            workflow.schema_version == 1,
-            "unsupported workflow schema version {}",
-            workflow.schema_version
+            text != forms::REMOVED,
+            "token {} is what a map records for a deletion; use with: remove",
+            forms::REMOVED
         );
-        let mut steps = BTreeMap::new();
-        for (id, step) in &workflow.steps {
-            let id: StepId = id.parse()?;
-            let needs = step
-                .needs
-                .iter()
-                .map(|id| id.parse())
-                .collect::<Result<Vec<_>>>()?;
-            let detector = step.uses.parse()?;
-            steps.insert(
-                id,
-                GraphStep {
-                    step: step.clone(),
-                    detector,
-                    needs,
-                },
-            );
-        }
-        Ok(Self { steps })
+        Ok(Self(text))
     }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One label's replacement, its regexes compiled.
+pub(crate) enum Rule {
+    Name,
+    Date,
+    Phone,
+    Email,
+    Pattern {
+        matches: Option<Regex>,
+        generate: Generator,
+    },
+    Token(Token),
+    Remove,
+    Keep,
+}
+impl Rule {
+    fn compile(label: &str, rule: &ReplaceRule) -> Result<Self> {
+        Ok(match rule {
+            ReplaceRule::Name {} => Self::Name,
+            ReplaceRule::Date {} => Self::Date,
+            ReplaceRule::Phone {} => Self::Phone,
+            ReplaceRule::Email {} => Self::Email,
+            ReplaceRule::Remove {} => Self::Remove,
+            ReplaceRule::Keep {} => Self::Keep,
+            ReplaceRule::Token { token } => {
+                Self::Token(Token::new(token.clone()).with_context(|| format!("replace {label}"))?)
+            }
+            ReplaceRule::Pattern { matches, generate } => {
+                let matches = matches
+                    .as_deref()
+                    .map(|pattern| -> Result<Regex> {
+                        let regex = Regex::new(&format!("^(?:{pattern})$"))
+                            .with_context(|| format!("replace {label}: invalid match regex"))?;
+                        ensure!(
+                            regex.capture_names().any(|n| n == Some("value")),
+                            "replace {label}: match needs a group named value, as in (?<value>...)"
+                        );
+                        Ok(regex)
+                    })
+                    .transpose()?;
+                Self::Pattern {
+                    matches,
+                    generate: Generator::new(generate)
+                        .with_context(|| format!("replace {label}"))?,
+                }
+            }
+        })
+    }
+}
+
+pub(crate) struct ValidatedWorkflow {
+    steps: BTreeMap<StepId, GraphStep>,
+    pub(crate) rules: BTreeMap<Label, Rule>,
 }
 
 fn load_workflow(root: &Path, path: Option<&Path>) -> Result<Workflow> {
@@ -81,6 +295,7 @@ fn load_workflow(root: &Path, path: Option<&Path>) -> Result<Workflow> {
         Ok(Workflow {
             schema_version: 1,
             steps: BTreeMap::new(),
+            replace: BTreeMap::new(),
         })
     }
 }
@@ -116,52 +331,124 @@ pub fn workflow_validate(root: &Path, settings: &Settings, path: &Path) -> Resul
     Ok(workflow)
 }
 
+fn settings_as<T: serde::de::DeserializeOwned>(step: &Step) -> Result<T> {
+    Ok(serde_json::from_value(serde_json::to_value(
+        &step.settings,
+    )?)?)
+}
+
 fn validate(root: &Path, settings: &Settings, wire: &Workflow) -> Result<ValidatedWorkflow> {
-    let workflow = ValidatedWorkflow::from_wire(wire)?;
-    layers(&workflow)?;
+    ensure!(
+        wire.schema_version == 1,
+        "unsupported workflow schema version {}",
+        wire.schema_version
+    );
     let available = plugins::discover(root, settings)?;
-    for step in workflow.steps.values() {
-        let name = &step.detector.name;
-        let range = step.detector.range.as_ref();
-        match name.as_ref() {
-            "patterns" => {
-                Patterns::parse(&step.settings)?;
-                ensure!(range.is_none(), "built-ins are not versioned plugins");
+    let mut steps = BTreeMap::new();
+    for (id, step) in &wire.steps {
+        let id: StepId = id.parse()?;
+        let needs = step
+            .needs
+            .iter()
+            .map(|id| id.parse())
+            .collect::<Result<Vec<_>>>()?;
+        let reference: DetectorReference = step.uses.parse()?;
+        let builtin = |detector| -> Result<Detector> {
+            ensure!(
+                reference.range.is_none(),
+                "built-ins are not versioned plugins"
+            );
+            Ok(detector)
+        };
+        let detector = match reference.name.as_ref() {
+            "patterns" => builtin(Detector::Patterns(Patterns::parse(&step.settings)?))?,
+            "known-values" => {
+                let parsed: KnownValuesSettings =
+                    settings_as(step).context("known-values accepts only with: {forms: true}")?;
+                builtin(Detector::KnownValues {
+                    forms: parsed.forms,
+                })?
             }
-            "known-values" | "privateterms" => {
+            "privateterms" => {
                 ensure!(
                     step.settings.is_empty(),
-                    "{name} does not accept with settings"
+                    "privateterms does not accept with settings"
                 );
-                ensure!(range.is_none(), "built-ins are not versioned plugins");
+                builtin(Detector::PrivateTerms)?
+            }
+            "fields" => {
+                let parsed: FieldsSettings =
+                    settings_as(step).context("fields accepts with: {fields: [{path, label}]}")?;
+                builtin(Detector::Fields(parsed.fields))?
+            }
+            "script" => {
+                let parsed: ScriptSettings = settings_as(step)
+                    .context("script accepts with: {command: [...], settings: {...}}")?;
+                let mut words = parsed.command.into_iter();
+                let program = words.next().context("script command must not be empty")?;
+                builtin(Detector::Script {
+                    command: ScriptCommand {
+                        program,
+                        args: words.collect(),
+                    },
+                    settings: parsed.settings,
+                })?
             }
             _ => {
+                let name = &reference.name;
                 let plugin = available
                     .get(name)
                     .with_context(|| format!("unknown uses {name}"))?;
-                plugins::check_range(plugin, range)?;
+                plugins::check_range(plugin, reference.range.as_ref())?;
                 ensure!(
                     plugins::environment(root, settings, &plugin.manifest)
                         .join("installed.json")
                         .is_file(),
                     "plugin {name} environment missing; run oneanonymizer plugins install {name}"
                 );
+                Detector::Plugin(reference)
             }
-        }
+        };
+        steps.insert(
+            id,
+            GraphStep {
+                step: step.clone(),
+                detector,
+                needs,
+            },
+        );
     }
+    let rules = wire
+        .replace
+        .iter()
+        .map(|(label, rule)| Ok((Label::try_from(label.clone())?, Rule::compile(label, rule)?)))
+        .collect::<Result<_>>()?;
+    let workflow = ValidatedWorkflow { steps, rules };
+    layers(&workflow)?;
     Ok(workflow)
 }
 
-fn read_map(path: &Path) -> Result<ReplacementMap> {
+/// The workflow at `path`, or the empty one, validated whole before any step starts.
+pub(crate) fn prepare(
+    root: &Path,
+    settings: &Settings,
+    path: Option<&Path>,
+) -> Result<ValidatedWorkflow> {
+    validate(root, settings, &load_workflow(root, path)?)
+}
+
+pub(crate) fn read_map(path: &Path) -> Result<ReplacementMap> {
     let map: ReplacementMap =
         serde_json::from_value(crate::strict_json::parse(&std::fs::read_to_string(path)?)?)?;
+    let reals: BTreeSet<String> = map.keys().map(|key| normalized(key)).collect();
     for (real, fake) in &map {
+        let fake = normalized(fake);
         ensure!(
-            !normalized(real).is_empty() && !normalized(fake).is_empty(),
+            !normalized(real).is_empty() && !fake.is_empty(),
             "replacement map values must not be empty"
         );
         ensure!(
-            !map.keys().any(|key| normalized(key) == normalized(fake)),
+            !reals.contains(&fake),
             "replacement map fake equals a real value"
         );
     }
@@ -186,7 +473,7 @@ fn read_maps(root: &Path, paths: &[PathBuf]) -> Result<Vec<ReplacementMap>> {
     Ok(maps)
 }
 
-fn read_ignores(path: &Path) -> Result<IgnoreFile> {
+pub(crate) fn read_ignores(path: &Path) -> Result<IgnoreFile> {
     let file: IgnoreFile = if path.exists() {
         serde_saphyr::from_str(&std::fs::read_to_string(path)?)?
     } else {
@@ -257,7 +544,9 @@ pub fn ignores_sync(root: &Path, settings: &Settings, maps: &[PathBuf]) -> Resul
     for map in read_maps(root, maps)? {
         for (real, fake) in map {
             reals.insert(normalized(&real));
-            fakes.insert(fake);
+            if fake != forms::REMOVED {
+                fakes.insert(fake);
+            }
         }
     }
     ensure!(
@@ -322,90 +611,200 @@ fn known_value_hits(
     Ok(findings)
 }
 
+/// Every place each known value occurs in each input, in every form `replace` writes it.
+fn known_form_hits(
+    inputs: &[Input],
+    known: &[KnownValue],
+    plugin: &crate::PluginName,
+) -> Result<Vec<Finding>> {
+    let mut findings = Vec::new();
+    if inputs.is_empty() {
+        return Ok(findings);
+    }
+    let label = Label::try_from("KNOWN_VALUE".to_owned())?;
+    let matchers = known
+        .iter()
+        .map(|value| forms::Matcher::new(value.real(), None))
+        .collect::<Result<Vec<_>>>()?;
+    for input in inputs {
+        let folded = forms::fold(&input.text);
+        for matcher in &matchers {
+            for hit in matcher.hits(&input.text, &folded)? {
+                findings.push(crate::matching::finding(
+                    input,
+                    input.text[..hit.start].chars().count(),
+                    input.text[..hit.end].chars().count(),
+                    &label,
+                    plugin,
+                    1.0,
+                ));
+            }
+        }
+    }
+    Ok(findings)
+}
+
+fn known_hits(
+    inputs: &[Input],
+    known: &[KnownValue],
+    plugin: &crate::PluginName,
+    forms: Forms,
+) -> Result<Vec<Finding>> {
+    if forms == Forms::Every {
+        known_form_hits(inputs, known, plugin)
+    } else {
+        let values: Vec<String> = known.iter().map(|k| k.real().to_owned()).collect();
+        known_value_hits(inputs, &values, plugin)
+    }
+}
+
 fn run_step(
     root: &Path,
     settings: &Settings,
     step: &GraphStep,
     inputs: &[Input],
-    values: &[String],
-) -> Result<Vec<Finding>> {
-    let name = &step.detector.name;
-    let mut findings = Vec::new();
-    match name.as_ref() {
-        "known-values" => findings.extend(known_value_hits(inputs, values, name)?),
-        "patterns" => {
-            let patterns = Patterns::parse(&step.settings)?;
-            for input in inputs {
-                findings.extend(patterns.detect(input)?);
-            }
+    known: &[KnownValue],
+    mode: Mode,
+) -> Result<Vec<Detected>> {
+    let mut findings: Vec<Detected> = Vec::new();
+    let name = || step.uses.parse::<DetectorReference>().map(|r| r.name);
+    match &step.detector {
+        Detector::KnownValues { forms } => {
+            return Ok(known_hits(inputs, known, &name()?, mode.forms(*forms))?
+                .into_iter()
+                .map(Detected::from)
+                .collect());
         }
-        "privateterms" => {
-            let matcher = private_matcher(root, settings)?;
+        Detector::Patterns(patterns) => {
             for input in inputs {
-                for hit in matcher.hits(&input.text) {
-                    findings.push(crate::matching::finding(
-                        input,
-                        input.text[..hit.span.start].chars().count(),
-                        input.text[..hit.span.end].chars().count(),
-                        &Label::try_from("PRIVATE_TERM".to_owned())?,
-                        name,
-                        1.0,
-                    ));
+                for (finding, origin) in patterns.detect(input)? {
+                    findings.push(Detected {
+                        finding,
+                        replacement: None,
+                        origin,
+                        extent: Extent::AsFound,
+                    });
                 }
             }
         }
-        _ => {
+        Detector::PrivateTerms => {
+            let matcher = private_matcher(root, settings)?;
+            for input in inputs {
+                for hit in matcher.hits(&input.text) {
+                    findings.push(
+                        crate::matching::finding(
+                            input,
+                            input.text[..hit.span.start].chars().count(),
+                            input.text[..hit.span.end].chars().count(),
+                            &Label::try_from("PRIVATE_TERM".to_owned())?,
+                            &name()?,
+                            1.0,
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
+        Detector::Fields(rules) => {
+            for input in inputs {
+                let (Source::Path(path), None) = (&input.source, input.line) else {
+                    continue;
+                };
+                let Some(format) = structured::Format::of(path) else {
+                    continue;
+                };
+                let scalars = structured::scalars(format, &input.text)
+                    .with_context(|| format!("reading fields of {}", path.display()))?;
+                for scalar in scalars
+                    .iter()
+                    .filter(|s| s.role == structured::Role::Value && !s.content.is_empty())
+                {
+                    if let Some(rule) = rules.iter().find(|r| r.path.covers(&scalar.path)) {
+                        findings.push(
+                            crate::matching::finding(
+                                input,
+                                scalar.content.start,
+                                scalar.content.end,
+                                &rule.label,
+                                &name()?,
+                                1.0,
+                            )
+                            .into(),
+                        );
+                    }
+                }
+            }
+        }
+        Detector::Script {
+            command,
+            settings: with,
+        } => {
+            let (mut session, labels) = Session::script(
+                root,
+                settings,
+                command.program.as_str(),
+                command.args.iter().map(ScriptArgument::as_str),
+            )?;
+            for (index, input) in inputs.iter().enumerate() {
+                for (finding, replacement) in
+                    session.detect(input, &RequestId::for_input(index), with, &labels)?
+                {
+                    findings.push(Detected {
+                        finding,
+                        replacement,
+                        origin: Origin::Detected,
+                        extent: Extent::AsFound,
+                    });
+                }
+            }
+            session.shutdown()?;
+        }
+        Detector::Plugin(reference) => {
             let available = plugins::discover(root, settings)?;
             let plugin = available
-                .get(name)
+                .get(&reference.name)
                 .context("plugin disappeared after validation")?;
             let mut session = Session::start(root, settings, plugin)?;
             for (index, input) in inputs.iter().enumerate() {
-                findings.extend(session.detect(
+                for (finding, replacement) in session.detect(
                     input,
                     &RequestId::for_input(index),
                     &step.settings,
                     &plugin.labels,
-                )?);
+                )? {
+                    findings.push(Detected {
+                        finding,
+                        replacement,
+                        origin: Origin::Detected,
+                        extent: Extent::AsFound,
+                    });
+                }
             }
             session.shutdown()?;
         }
     }
-    if name.as_ref() != "known-values" {
-        findings.retain(|f| {
-            step.policy.min_score.is_none_or(|min| f.score >= min)
-                && (step.policy.labels.is_empty() || step.policy.labels.contains(&f.label))
-                && !step.policy.drop_labels.contains(&f.label)
-        });
-    }
+    findings.retain(|d| {
+        let f = &d.finding;
+        step.policy.min_score.is_none_or(|min| f.score >= min)
+            && (step.policy.labels.is_empty() || step.policy.labels.contains(&f.label))
+            && !step.policy.drop_labels.contains(&f.label)
+    });
     Ok(findings)
 }
 
-/// Run ready steps concurrently; known real values always scan the original inputs.
-pub fn scan(
+/// Run ready steps concurrently, then find every known real value in the original inputs.
+pub(crate) fn execute(
     root: &Path,
     settings: &Settings,
+    workflow: &ValidatedWorkflow,
+    ignores: &IgnoreFile,
     inputs: &[Input],
-    options: &ScanOptions,
-) -> Result<ScanResult> {
-    let workflow = load_workflow(root, options.workflow.as_deref())?;
-    let workflow = validate(root, settings, &workflow)?;
-    let ignores = read_ignores(&settings.path(crate::config::SettingKey::IgnoresPath, root))?;
-    let mut values = Vec::new();
-    for path in &options.known_values {
-        values.extend(
-            std::fs::read_to_string(root.join(path))?
-                .lines()
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned),
-        );
-    }
-    for map in read_maps(root, &options.replacement_maps)? {
-        values.extend(map.into_keys());
-    }
-    let mut completed: BTreeMap<StepId, Vec<Finding>> = BTreeMap::new();
+    known: &[KnownValue],
+    mode: Mode,
+) -> Result<Vec<Detected>> {
+    let mut completed: BTreeMap<StepId, Vec<Detected>> = BTreeMap::new();
     let mut ancestors: BTreeMap<StepId, BTreeSet<StepId>> = BTreeMap::new();
-    for layer in layers(&workflow)? {
+    for layer in layers(workflow)? {
         for id in layer {
             let mut deps = BTreeSet::new();
             for need in &workflow.steps[&id].needs {
@@ -436,9 +835,10 @@ pub fn scan(
                     .iter()
                     .map(|input| {
                         let mut chars: Vec<_> = input.text.chars().collect();
-                        if step.detector.name.as_ref() != "known-values" {
+                        if !matches!(step.detector, Detector::KnownValues { .. }) {
                             for dep in &ancestors[&id] {
-                                for finding in &completed[dep] {
+                                for detected in &completed[dep] {
+                                    let finding = &detected.finding;
                                     if finding.source == input.source && finding.line == input.line
                                     {
                                         for c in
@@ -456,16 +856,14 @@ pub fn scan(
                         }
                     })
                     .collect();
-                let values = &values;
-                let ignores = &ignores;
                 let sender = sender.clone();
                 scope.spawn(move || {
-                    let result = (|| -> Result<Vec<Finding>> {
-                        run_step(root, settings, step, &masked, values)?
+                    let result = (|| -> Result<Vec<Detected>> {
+                        run_step(root, settings, step, &masked, known, mode)?
                             .into_iter()
-                            .filter_map(|f| match ignored(&f, ignores) {
+                            .filter_map(|d| match ignored(&d.finding, ignores) {
                                 Ok(true) => None,
-                                Ok(false) => Some(Ok(f)),
+                                Ok(false) => Some(Ok(d)),
                                 Err(error) => Some(Err(error)),
                             })
                             .collect()
@@ -478,13 +876,24 @@ pub fn scan(
         }
         Ok(())
     })?;
-    let mut findings: Vec<_> = completed.into_values().flatten().collect();
-    findings.extend(known_value_hits(inputs, &values, &"known-values".parse()?)?);
-    findings.sort_by(|a, b| {
+    let mut detected: Vec<_> = completed.into_values().flatten().collect();
+    detected.extend(
+        known_hits(
+            inputs,
+            known,
+            &"known-values".parse()?,
+            mode.forms(Forms::Written),
+        )?
+        .into_iter()
+        .map(Detected::from),
+    );
+    detected.sort_by(|a, b| {
+        let (a, b) = (&a.finding, &b.finding);
         (&a.source, a.line, a.start, a.end, &a.plugin, &a.label)
             .cmp(&(&b.source, b.line, b.start, b.end, &b.plugin, &b.label))
     });
-    findings.dedup_by(|a, b| {
+    detected.dedup_by(|a, b| {
+        let (a, b) = (&a.finding, &b.finding);
         a.source == b.source
             && a.line == b.line
             && a.start == b.start
@@ -492,8 +901,72 @@ pub fn scan(
             && a.plugin == b.plugin
             && a.label == b.label
     });
+    Ok(detected)
+}
+
+/// Whether `detected` is a real value the run knows: one the workflow names, or one
+/// among `known`, in whichever form it is written.
+pub(crate) fn known_real(detected: &Detected, known: &BTreeSet<Identity>) -> bool {
+    detected.origin == Origin::Declared
+        || detected.finding.plugin == "known-values"
+        || known.contains(&forms::primary_identity(&detected.finding.value))
+}
+
+/// `detected` without what a `keep` rule leaves alone: never a known real value.
+pub(crate) fn without_kept(
+    workflow: &ValidatedWorkflow,
+    detected: Vec<Detected>,
+    known: &BTreeSet<Identity>,
+) -> Vec<Detected> {
+    detected
+        .into_iter()
+        .filter(|d| {
+            !matches!(
+                workflow.rules.get(d.finding.label.as_str()),
+                Some(Rule::Keep)
+            ) || known_real(d, known)
+        })
+        .collect()
+}
+
+/// Run ready steps concurrently; known real values always scan the original inputs.
+pub fn scan(
+    root: &Path,
+    settings: &Settings,
+    inputs: &[Input],
+    options: &ScanOptions,
+) -> Result<ScanResult> {
+    let workflow = prepare(root, settings, options.workflow.as_deref())?;
+    let ignores = read_ignores(&settings.path(crate::config::SettingKey::IgnoresPath, root))?;
+    let mut known = Vec::new();
+    for path in &options.known_values {
+        known.extend(
+            std::fs::read_to_string(root.join(path))?
+                .lines()
+                .filter_map(|real| KnownValue::new(real.to_owned())),
+        );
+    }
+    for map in read_maps(root, &options.replacement_maps)? {
+        known.extend(map.into_keys().filter_map(KnownValue::new));
+    }
+    let detected = execute(
+        root,
+        settings,
+        &workflow,
+        &ignores,
+        inputs,
+        &known,
+        Mode::Scan,
+    )?;
+    let identities = known
+        .iter()
+        .map(|k| forms::primary_identity(k.real()))
+        .collect();
     Ok(ScanResult {
-        findings,
+        findings: without_kept(&workflow, detected, &identities)
+            .into_iter()
+            .map(|d| d.finding)
+            .collect(),
         sources: inputs.len(),
     })
 }

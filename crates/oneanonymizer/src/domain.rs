@@ -152,9 +152,15 @@ impl FromStr for DetectorReference {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(try_from = "String")]
 pub(crate) struct Label(String);
+/// Ordered as its text is, so a map keyed by labels is searched by a finding's label.
+impl std::borrow::Borrow<str> for Label {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
 impl TryFrom<String> for Label {
     type Error = anyhow::Error;
     fn try_from(label: String) -> Result<Self> {

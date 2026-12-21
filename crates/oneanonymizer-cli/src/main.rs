@@ -73,6 +73,13 @@ impl SettingFlags {
 #[derive(Subcommand)]
 enum Command {
     Scan(Scan),
+    /// Replace what a workflow finds by its rules, then scan the result with it
+    Replace(Replace),
+    /// Print the fakes a replacement map holds, one per line, never a real value
+    Fakes {
+        #[arg(long)]
+        replacement_map: PathBuf,
+    },
     Workflow {
         #[command(subcommand)]
         command: WorkflowCommand,
@@ -158,6 +165,102 @@ struct Scan {
     #[arg(long, value_enum)]
     emit: Option<Emit>,
 }
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("input").required(true).args(["paths", "json", "git_diff"])))]
+struct Replace {
+    paths: Vec<PathBuf>,
+    #[arg(long, required = true)]
+    workflow: PathBuf,
+    #[arg(long)]
+    replacement_map: Option<PathBuf>,
+    #[arg(long)]
+    json: Option<PathBuf>,
+    #[arg(long)]
+    git_diff: Option<sdk::DiffBase>,
+    // llmlint: ignore[invalid_states_unrepresentable] A clap switch is a bool by nature; run_replace turns it into sdk::Untracked at this boundary.
+    #[arg(long, requires = "git_diff")]
+    include_untracked: bool,
+    #[arg(long, value_enum, default_value = "text")]
+    format: Format,
+}
+
+/// Line and column of `start` in the text a finding was read from, both from 1.
+fn position(text: &str, start: usize, first_line: Option<usize>) -> (usize, usize) {
+    let prefix: String = text.chars().take(start).collect();
+    let line = first_line.unwrap_or(1) + prefix.chars().filter(|c| *c == '\n').count();
+    let column = prefix
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .count()
+        + 1;
+    (line, column)
+}
+
+fn run_replace(
+    root: &std::path::Path,
+    cwd: &std::path::Path,
+    settings: &sdk::Settings,
+    replace: Replace,
+) -> Result<i32> {
+    let result = sdk::replace(
+        root,
+        settings,
+        &sdk::ReplaceOptions {
+            workflow: cwd.join(replace.workflow),
+            replacement_map: replace.replacement_map.map(|p| cwd.join(p)),
+            input: match (replace.json, replace.git_diff) {
+                (Some(json), _) if json.as_os_str() == "-" => sdk::ReplaceInput::Json(json),
+                (Some(json), _) => sdk::ReplaceInput::Json(cwd.join(json)),
+                (None, Some(base)) => sdk::ReplaceInput::GitDiff {
+                    base,
+                    untracked: if replace.include_untracked {
+                        sdk::Untracked::Included
+                    } else {
+                        sdk::Untracked::Skipped
+                    },
+                },
+                (None, None) => {
+                    sdk::ReplaceInput::Paths(replace.paths.iter().map(|p| cwd.join(p)).collect())
+                }
+            },
+        },
+    )?;
+    for remaining in &result.findings {
+        let finding = &remaining.finding;
+        match replace.format {
+            Format::Json => println!("{}", serde_json::to_string(remaining)?),
+            Format::Text => {
+                let text = std::fs::read_to_string(root.join(&finding.source)).unwrap_or_default();
+                let (line, column) = position(&text, finding.start, None);
+                println!(
+                    "{}:{line}:{column} {} {} {} ({})",
+                    finding.source,
+                    finding.label,
+                    finding.plugin,
+                    serde_json::to_string(&finding.value)?,
+                    remaining.message()
+                );
+            }
+        }
+    }
+    match replace.format {
+        Format::Json => println!(
+            "{}",
+            json!({"summary": {"findings": result.findings.len(), "sources": result.sources, "replaced": result.replaced, "changed": result.changed}})
+        ),
+        Format::Text => println!(
+            "{} replacement(s) in {} file(s); {} finding(s) left in {} source(s)",
+            result.replaced,
+            result.changed.len(),
+            result.findings.len(),
+            result.sources
+        ),
+    }
+    Ok(result.exit_code())
+}
+
 fn run(cli: Cli) -> Result<i32> {
     let cwd = std::env::current_dir()?;
     let root = sdk::repository_root(&cwd)?;
@@ -166,6 +269,12 @@ fn run(cli: Cli) -> Result<i32> {
         &serde_json::from_value(serde_json::to_value(cli.settings.values())?)?,
     )?;
     match cli.command {
+        Command::Replace(replace) => return run_replace(&root, &cwd, &settings, replace),
+        Command::Fakes { replacement_map } => {
+            for fake in sdk::fakes(&root, &cwd.join(replacement_map))? {
+                println!("{fake}");
+            }
+        }
         Command::Schema => println!("{}", serde_json::to_string_pretty(&sdk::schema())?),
         Command::Config {
             command: ConfigCommand::Show,
@@ -242,18 +351,11 @@ fn run(cli: Cli) -> Result<i32> {
                             let input = inputs
                                 .iter()
                                 .find(|i| finding.source == i.source && i.line == finding.line);
-                            let prefix: String = input
-                                .map(|i| i.text.chars().take(finding.start).collect())
-                                .unwrap_or_default();
-                            let line = finding.line.unwrap_or(1)
-                                + prefix.chars().filter(|c| *c == '\n').count();
-                            let col = prefix
-                                .rsplit('\n')
-                                .next()
-                                .unwrap_or_default()
-                                .chars()
-                                .count()
-                                + 1;
+                            let (line, col) = position(
+                                input.map(|i| i.text.as_str()).unwrap_or_default(),
+                                finding.start,
+                                finding.line,
+                            );
                             println!(
                                 "{}:{line}:{col} {} {} {}",
                                 finding.source,

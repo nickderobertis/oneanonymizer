@@ -29,6 +29,146 @@ See the annotated [workflow](workflow.yaml), [ignore file](.oneanonymizer-ignore
 [replacement map](replacement-map.json), [plugin manifest](oneanonymizer-plugin.toml)
 and [layered settings](oneanonymizer.yaml). All examples use synthetic values.
 
+## Replacing
+
+`oneanonymizer replace --workflow W [--replacement-map PATH] (PATH... | --json FILE |
+--git-diff BASE [--include-untracked]) [--format json]` rewrites each finding in place by
+its label's rule in the workflow's top-level `replace:` map, then scans the rewritten text
+with the same workflow. A workflow without `replace:` scans as before. Rules, by `with`:
+
+- `name`: a fake person. The full name, `Last, First` and each part alone share the
+  fake's matching parts.
+- `date`, `phone`, `email`: another date, a `555-01xx` number, or an address at
+  `example.com`.
+- `pattern`: a fresh text of the `generate` regex. Every repetition in `generate` must be
+  bounded. A class with printable ASCII members draws only those, so `\d` writes `0-9`.
+  With `match`, the finding must match `match`, and only `match`'s group named `value` is
+  rewritten. When `generate` runs out, no text is used twice, and the remaining values are
+  reported.
+- `token`: the `token` text.
+- `remove`: the value is deleted.
+- `keep`: the value is left as written and not reported.
+
+The workflow fails to load, and nothing changes, on any of these: an unknown field, a
+`generate` without a length limit, an invalid regex, or a `match` without a `value` group.
+
+A replaced value is rewritten in every form it is written in:
+
+- dates: ISO, numeric, named, ordinal or spoken;
+- phones: digits or spoken;
+- names: reversed or alone;
+- in every case: upper, lower or title case.
+
+Built-in steps:
+
+- `fields` labels JSON or YAML scalars by path, as in `with: {fields: [{path:
+  patients.*.name, label: PATIENT}]}`. `*` is one key or index, and `**` is any number of
+  them. A path also covers everything beneath it. It reads whole `.json`, `.yaml` and
+  `.yml` files, so a scan of `--json` leaves, standard input or `--git-diff` lines gives it
+  nothing to label; `replace` always reads whole files.
+- `script` runs `with: {command: [...], settings: {...}}` from the repository root as a
+  protocol 1 plugin. A relative program with a directory in it, like `tools/rule`, is a
+  file under the root, and a bare name is found on `PATH`. Its hello declares its labels,
+  and `settings` is sent with each detect request.
+- In `patterns` regexes, a group named `value` is the finding.
+- `known-values` with `with: {forms: true}` finds every form of each real value in scans
+  too. `replace` always does.
+
+Any plugin's finding may carry an optional `replacement`. Without a map entry, that text
+replaces the finding ahead of the label's rule.
+
+The replacement map is flat JSON from real to fake. It is read when it exists and written
+with each new pair. A deleted value is recorded as `[removed]`, which is never written into
+text, so a `token` rule or a plugin replacement of `[removed]` is refused. Fakes in the map are no finding, nor is text made only of fakes. A value the map
+holds as real is still a finding wherever it appears, even in a fake. A fake that a new real
+value would make ambiguous is replaced by a fresh one. `oneanonymizer fakes
+--replacement-map PATH` prints each fake once, and `scan --replacement-map` and `ignores
+sync` read the same file.
+
+`--git-diff BASE` rewrites only lines added since `BASE`, and untracked files only with
+`--include-untracked`. A value outside those lines stays unchanged. `--json FILE` rewrites
+one JSON document. JSON and YAML stay valid: escapes and quotes are kept, and an unquoted
+YAML scalar that cannot hold its replacement is quoted.
+
+Each finding left is reported with its reason:
+
+- no replace rule for the label;
+- a value that is not of its rule's kind;
+- no unused fake found, as when `generate` runs out;
+- a fake that cannot be written in that form or scalar;
+- an occurrence that crosses a JSON or YAML structure, or a line the diff did not add;
+- a value found only after replacing.
+
+A value that was replaced elsewhere is shown as `[replaced]`. Exits: 0 when nothing is left,
+1 when something is, and 2 on an error, with no file or map changed: every file is
+staged before any is replaced, and a map that is also a document is refused. The SDK's `replace`
+and `fakes` do the same.
+
+A worked example, with a workflow `workflow.yaml`:
+
+```yaml
+schema_version: 1
+steps:
+  people:
+    uses: patterns
+    with:
+      values: [{value: "Wren Halloway", label: PATIENT}]
+      regexes:
+        - {regex: 'born (?P<value>\d{4}-\d{2}-\d{2})', label: BIRTH_DATE}
+        - {regex: 'member (?P<value>QX-\d{6})', label: MEMBER_ID}
+        - {regex: 'clinic \w+', label: FACILITY}
+  record:
+    uses: fields
+    with:
+      fields: [{path: patient.phone, label: PHONE}]
+replace:
+  PATIENT: {with: name}
+  BIRTH_DATE: {with: date}
+  PHONE: {with: phone}
+  MEMBER_ID: {with: pattern, match: 'QX-(?P<value>\d{6})', generate: '9\d{5}'}
+```
+
+`visit.md` holds:
+
+```text
+Wren Halloway, born 1984-07-09, member QX-123456, seen at clinic Northfold.
+Halloway, Wren called back on July 9th, 1984 to confirm; WREN HALLOWAY again.
+```
+
+`record.json` holds `{"patient": {"name": "Wren Halloway", "phone": "(555) 010-4477"}}`.
+Then `oneanonymizer replace --workflow workflow.yaml --replacement-map map.json visit.md
+record.json` prints this and exits 1:
+
+```text
+visit.md:1:60 FACILITY patterns "clinic Northfold" (no replace rule for label FACILITY)
+8 replacement(s) in 2 file(s); 1 finding(s) left in 2 source(s)
+```
+
+The fakes are random on each first run. One run left:
+
+```text
+Blair Stanmore, born 1984-01-11, member QX-975949, seen at clinic Northfold.
+Stanmore, Blair called back on January 11th, 1984 to confirm; BLAIR STANMORE again.
+{"patient": {"name": "Blair Stanmore", "phone": "(213) 555-0116"}}
+```
+
+`map.json` then holds:
+
+```json
+{
+  "(555) 010-4477": "(213) 555-0116",
+  "123456": "975949",
+  "1984-07-09": "1984-01-11",
+  "Halloway": "Stanmore",
+  "Wren": "Blair",
+  "Wren Halloway": "Blair Stanmore"
+}
+```
+
+Running again on `visit.md` with `--format json` reuses the map and replaces nothing more.
+It prints the remaining finding as a JSON line with its `reason`, then
+`{"summary":{"findings":1,"sources":1,"replaced":0,"changed":[]}}`.
+
 <!-- generated schemas -->
 ```json
 {
@@ -46,6 +186,13 @@ and [layered settings](oneanonymizer.yaml). All examples use synthetic values.
         "type": "object",
         "additionalProperties": {
           "$ref": "#/$defs/Step"
+        }
+      },
+      "replace": {
+        "description": "How `replace` rewrites each label's findings; a label with no rule is reported.",
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/$defs/ReplaceRule"
         }
       }
     },
@@ -105,6 +252,137 @@ and [layered settings](oneanonymizer.yaml). All examples use synthetic values.
           }
         },
         "additionalProperties": false
+      },
+      "ReplaceRule": {
+        "description": "One label's replacement, chosen by `with`.",
+        "oneOf": [
+          {
+            "description": "A fake full name; a first or last name alone gets the matching part.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "name"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "with"
+            ]
+          },
+          {
+            "description": "Another real date, written as the original is.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "date"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "with"
+            ]
+          },
+          {
+            "description": "A number that cannot be dialled, in the original's punctuation or spoken digits.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "phone"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "with"
+            ]
+          },
+          {
+            "description": "An address at a reserved domain.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "email"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "with"
+            ]
+          },
+          {
+            "description": "Random text matching `generate`; with `match`, only its `value` group is replaced.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "pattern"
+              },
+              "match": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "generate": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "with",
+              "generate"
+            ]
+          },
+          {
+            "description": "This fixed text.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "token"
+              },
+              "token": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "with",
+              "token"
+            ]
+          },
+          {
+            "description": "The field emptied, or the text deleted.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "remove"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "with"
+            ]
+          },
+          {
+            "description": "Left as it is and no finding, unless it is a known real value.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "keep"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "with"
+            ]
+          }
+        ]
       }
     }
   },
@@ -449,6 +727,13 @@ and [layered settings](oneanonymizer.yaml). All examples use synthetic values.
           "score": {
             "type": "number",
             "format": "double"
+          },
+          "replacement": {
+            "description": "The text to write in place of this finding, used before its label's rule.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false,

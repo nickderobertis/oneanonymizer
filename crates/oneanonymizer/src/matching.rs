@@ -1,5 +1,5 @@
 //! Normalized matching keeps original character coordinates through transformations.
-use crate::{Finding, Input, PluginName, domain::Label};
+use crate::{Finding, Input, PluginName, domain::Label, workflow::Origin};
 use anyhow::{Context, Result, ensure};
 use jiff::civil::Date;
 use regex::Regex;
@@ -107,9 +107,13 @@ pub(crate) fn finding(
     }
 }
 
+/// Each match of `regex`, or only what its group named `value` captures when it has one.
 fn regex_hits(input: &Input, regex: &Regex, label: &Label, plugin: &PluginName) -> Vec<Finding> {
+    let grouped = regex.capture_names().any(|name| name == Some("value"));
     regex
-        .find_iter(&input.text)
+        .captures_iter(&input.text)
+        .filter_map(|c| if grouped { c.name("value") } else { c.get(0) })
+        .filter(|m| !grouped || !m.is_empty())
         .map(|m| {
             finding(
                 input,
@@ -323,23 +327,27 @@ impl Patterns {
     ) -> Result<Self> {
         Ok(serde_json::from_value(serde_json::to_value(settings)?)?)
     }
-    pub(crate) fn detect(&self, input: &Input) -> Result<Vec<Finding>> {
+    /// Each finding, a literal being a value the workflow names as real.
+    pub(crate) fn detect(&self, input: &Input) -> Result<Vec<(Finding, Origin)>> {
         let mut findings = Vec::new();
         for literal in &self.values {
-            findings.extend(normalized_value_hits(
-                input,
-                &literal.value.0,
-                &literal.label,
-                &"patterns".parse()?,
-            )?);
+            findings.extend(
+                normalized_value_hits(
+                    input,
+                    &literal.value.0,
+                    &literal.label,
+                    &"patterns".parse()?,
+                )?
+                .into_iter()
+                .map(|f| (f, Origin::Declared)),
+            );
         }
         for pattern in &self.regexes {
-            findings.extend(regex_hits(
-                input,
-                &pattern.regex,
-                &pattern.label,
-                &"patterns".parse()?,
-            ));
+            findings.extend(
+                regex_hits(input, &pattern.regex, &pattern.label, &"patterns".parse()?)
+                    .into_iter()
+                    .map(|f| (f, Origin::Detected)),
+            );
         }
         Ok(findings)
     }

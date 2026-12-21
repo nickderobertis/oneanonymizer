@@ -8,6 +8,12 @@ use std::{
 };
 use tempfile::TempDir;
 
+/// How long the core waits on each fixture reply. A Python start on a busy Windows runner
+/// can take more than a second, so a reply that is merely slow must not read as a hang.
+const PLUGIN_WAIT_SECS: u64 = 10;
+/// The wait a case that exercises a hung fixture sets, so its hang costs about a second.
+const HUNG_PLUGIN_WAIT_SECS: u64 = 1;
+
 struct Harness {
     temp: TempDir,
     flags: BTreeMap<String, Value>,
@@ -23,7 +29,7 @@ impl Harness {
         let flags = BTreeMap::from([
             ("plugins.paths".into(), json!([root.join("plugins")])),
             ("plugins.data_dir".into(), json!(root.join("data"))),
-            ("plugins.timeout_secs".into(), json!(1)),
+            ("plugins.timeout_secs".into(), json!(PLUGIN_WAIT_SECS)),
             (
                 "privateterms.fallback_dir".into(),
                 json!(root.join("fallback")),
@@ -60,13 +66,14 @@ impl Harness {
     fn cli_with_env(&self, args: &[&str], text: &str, env: &[(&str, &str)]) -> Output {
         let binary = binary();
         let mut cmd = Command::new(binary);
+        let wait = self.flags["plugins.timeout_secs"].to_string();
         cmd.current_dir(self.root()).args([
             "--plugins-paths",
             self.root().join("plugins").to_str().unwrap(),
             "--plugins-data-dir",
             self.flags["plugins.data_dir"].as_str().unwrap(),
             "--plugins-timeout-secs",
-            "1",
+            &wait,
             "--privateterms-fallback-dir",
             self.root().join("fallback").to_str().unwrap(),
         ]);
@@ -195,11 +202,17 @@ fn invalid_graphs_start_no_plugin_and_runtime_failures_are_errors() {
     );
     for mode in ["crash", "timeout", "malformed"] {
         h.workflow(json!({"a":{"uses":"fixture","with":{"mode":mode}}}));
+        if mode == "timeout" {
+            h.flags
+                .insert("plugins.timeout_secs".into(), json!(HUNG_PLUGIN_WAIT_SECS));
+        }
         assert!(h.sdk("CANARY").is_err());
         assert_exit(
             &h.cli(&["scan", "--workflow", "workflow.yaml"], "CANARY"),
             2,
         );
+        h.flags
+            .insert("plugins.timeout_secs".into(), json!(PLUGIN_WAIT_SECS));
     }
     let bad = h.root().join("plugins/fixture_bad");
     fs_copy(&h.root().join("plugins/fixture"), &bad);
@@ -1064,6 +1077,25 @@ fn sdk_cli_verbs_and_generated_contract_cannot_drift() {
         .next()
         .unwrap();
     assert_eq!(serde_json::from_str::<Value>(golden).unwrap(), schemas);
+}
+
+/// The README's Rust is the SDK's examples, which every lint compiles, quoted whole.
+#[test]
+fn the_readme_quotes_the_compiled_sdk_examples() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // A Windows checkout writes both files with CRLF line endings; compare their text.
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    let readme = read(root.join("README.md"));
+    let quoted: Vec<&str> = readme
+        .split("```rust\n")
+        .skip(1)
+        .map(|block| block.split("```").next().unwrap())
+        .collect();
+    let examples: Vec<String> = ["scan", "replace"]
+        .iter()
+        .map(|name| read(root.join(format!("crates/oneanonymizer/examples/{name}.rs"))))
+        .collect();
+    assert_eq!(quoted, examples);
 }
 
 #[test]
@@ -1961,7 +1993,7 @@ fn reviewed_files_reject_invalid_values_selectors_and_cross_map_collisions() {
 // llmlint: ignore-block[binary_e2e_is_its_own_crate] Protocol boundary failures must be driven through SDK and built CLI with the real fixture plugin, as required by the acceptance criteria.
 #[test]
 fn plugin_protocol_rejects_bad_identity_responses_and_shutdowns() {
-    let h = Harness::new();
+    let mut h = Harness::new();
     let directory = h.root().join("plugins/fixture_handshake");
     fs_copy(&h.root().join("plugins/fixture"), &directory);
     let manifest = directory.join("oneanonymizer-plugin.toml");
@@ -2010,6 +2042,12 @@ fn plugin_protocol_rejects_bad_identity_responses_and_shutdowns() {
         "shutdown-timeout",
     ] {
         h.workflow(json!({"a":{"uses":"fixture","with":{"mode":mode}}}));
+        let wait = if mode == "shutdown-timeout" {
+            HUNG_PLUGIN_WAIT_SECS
+        } else {
+            PLUGIN_WAIT_SECS
+        };
+        h.flags.insert("plugins.timeout_secs".into(), json!(wait));
         let expected = match mode {
             "wrong-id" => "response id mismatch",
             "duplicate-response" => "malformed JSON plugin response",
@@ -2979,7 +3017,7 @@ fn hidden_inputs_git_metadata_and_subdirectory_paths_use_their_real_sources() {
     );
     h.write("samples/note.txt", "CANARY");
     h.write("samples/note.json", "{\"leaf\":\"CANARY\"}");
-    h.write("oneanonymizer.yaml", &json!({"plugins":{"paths":[h.root().join("plugins")],"data_dir":h.root().join("data"),"timeout_secs":1},"privateterms":{"fallback_dir":h.root().join("fallback")}}).to_string());
+    h.write("oneanonymizer.yaml", &json!({"plugins":{"paths":[h.root().join("plugins")],"data_dir":h.root().join("data"),"timeout_secs":PLUGIN_WAIT_SECS},"privateterms":{"fallback_dir":h.root().join("fallback")}}).to_string());
     let cwd = h.root().join("samples");
     for args in [
         vec![

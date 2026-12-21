@@ -80,7 +80,10 @@ for line in sys.stdin:
         findings = []
         for marker in settings.get("markers", ["CANARY"]):
             for match in re.finditer(re.escape(marker), request["text"]):
-                findings.append(dict(start=match.start(), end=match.end(), label=settings.get("label", "MARKER"), score=settings.get("score", 0.9)))
+                finding = dict(start=match.start(), end=match.end(), label=settings.get("label", "MARKER"), score=settings.get("score", 0.9))
+                if "replacement" in settings:
+                    finding["replacement"] = settings["replacement"]
+                findings.append(finding)
         response = dict(id=request["id"], findings=findings)
         if mode == "duplicate-response":
             print(json.dumps(response)[:-1] + ", \"findings\": []}", flush=True)

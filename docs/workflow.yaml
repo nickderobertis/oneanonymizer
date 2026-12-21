@@ -15,7 +15,27 @@ steps:
     uses: patterns                 # built-in, in process
     with:
       values: [{value: "Quillmoss Clinic", label: FACILITY}]
-      regexes: [{regex: 'MRN-\d{7}', label: MRN}]
+      regexes:
+        - {regex: 'MRN-\d{7}', label: MRN}
+        - {regex: 'member (?P<value>QX-\d{6})', label: MEMBER_ID}   # the `value` group is the finding
   private-terms:
     uses: privateterms             # built-in: the repository's declarations plus `privateterms.levels`
-# known-values runs on every scan given real values, named or not
+  record:
+    uses: fields                   # built-in: JSON and YAML scalars by path
+    with:
+      fields: [{path: 'patients.*.name', label: PATIENT}]   # `*` one key or index, `**` any
+  house-rule:
+    uses: script                   # built-in: a command speaking plugin protocol 1
+    with:
+      command: [python3, tools/house_rule.py]               # run from the repository root
+      settings: {strict: true}     # sent with each detect request
+  known:
+    uses: known-values             # runs on every scan given real values, named or not
+    with: {forms: true}            # also find each value's other written forms
+replace:                           # how `replace` rewrites each label; a label with no rule is reported
+  PATIENT: {with: name}            # a fake person, in every form the name is written
+  MRN: {with: pattern, generate: 'MRN-\d{7}'}                 # every repetition bounded
+  MEMBER_ID: {with: pattern, match: '^QX-(?P<value>\d{6})$', generate: '9\d{5}'}
+  FACILITY: {with: token, token: '[facility]'}
+  PRIVATE_TERM: {with: remove}     # deleted; the map records it as [removed]
+  URL: {with: keep}                # left as written and not reported

@@ -1,0 +1,2457 @@
+//! `oneanonymizer replace` and `fakes`, driven as a user runs them over synthetic records.
+// llmlint: ignore-block[binary_e2e_is_its_own_crate] The acceptance criteria require SDK replace and fakes and the built command in one fixture suite, and their logic lives in the SDK, so an SDK-only change must reach these journeys.
+use oneanonymizer as sdk;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+
+/// How long the core waits on each script or plugin reply. A Python start on a busy Windows
+/// runner can take more than a second, so a reply that is merely slow must not read as a hang.
+const PLUGIN_WAIT_SECS: u64 = 10;
+/// The wait a case that exercises a hung script sets, so its hang costs about two seconds.
+const HUNG_PLUGIN_WAIT_SECS: u64 = 2;
+
+fn binary() -> PathBuf {
+    let executable = std::env::current_exe().unwrap();
+    executable
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join(if cfg!(windows) {
+            "oneanonymizer.exe"
+        } else {
+            "oneanonymizer"
+        })
+}
+fn python() -> &'static str {
+    if cfg!(windows) { "python" } else { "python3" }
+}
+fn house_rule() -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/script/house_rule.py")
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A directory to replace in, with no user, project or host settings within reach.
+struct Repo {
+    temp: TempDir,
+    wait: std::cell::Cell<u64>,
+}
+impl Repo {
+    fn new() -> Self {
+        Self {
+            temp: tempfile::tempdir().unwrap(),
+            wait: PLUGIN_WAIT_SECS.into(),
+        }
+    }
+    fn root(&self) -> &Path {
+        self.temp.path()
+    }
+    fn write(&self, path: &str, text: &str) {
+        let path = self.root().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.root().join(path)).unwrap()
+    }
+    fn bytes(&self, path: &str) -> Vec<u8> {
+        std::fs::read(self.root().join(path)).unwrap()
+    }
+    fn workflow(&self, path: &str, workflow: Value) {
+        self.write(path, &workflow.to_string());
+    }
+    fn flags(&self) -> Vec<String> {
+        vec![
+            "--plugins-paths".into(),
+            self.root().join(".plugins").to_string_lossy().into_owned(),
+            "--plugins-data-dir".into(),
+            self.root().join(".data").to_string_lossy().into_owned(),
+            "--plugins-timeout-secs".into(),
+            self.wait.get().to_string(),
+            "--privateterms-fallback-dir".into(),
+            self.root().join(".fallback").to_string_lossy().into_owned(),
+        ]
+    }
+    fn cli(&self, args: &[&str]) -> Output {
+        self.cli_in(".", args)
+    }
+    /// The CLI run from `directory`, relative to the repository root.
+    fn cli_in(&self, directory: &str, args: &[&str]) -> Output {
+        self.run(directory, args, None)
+    }
+    /// The CLI run from the repository root, `text` its standard input.
+    fn cli_with_stdin(&self, args: &[&str], text: &str) -> Output {
+        self.run(".", args, Some(text))
+    }
+    fn run(&self, directory: &str, args: &[&str], stdin: Option<&str>) -> Output {
+        std::fs::create_dir_all(self.root().join(".plugins")).unwrap();
+        let mut command = Command::new(binary());
+        command
+            .current_dir(self.root().join(directory))
+            .args(self.flags())
+            .args(args)
+            .env("XDG_CONFIG_HOME", self.root().join(".config"));
+        for key in sdk::SETTING_KEYS {
+            command.env_remove(format!(
+                "ONEANONYMIZER_{}",
+                key.replace('.', "_").to_uppercase()
+            ));
+        }
+        let Some(text) = stdin else {
+            return command.output().unwrap();
+        };
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), text.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    }
+    fn settings(&self) -> sdk::Settings {
+        std::fs::create_dir_all(self.root().join(".plugins")).unwrap();
+        let flags = BTreeMap::from([
+            (
+                "plugins.paths".into(),
+                json!([self.root().join(".plugins")]),
+            ),
+            ("plugins.data_dir".into(), json!(self.root().join(".data"))),
+            ("plugins.timeout_secs".into(), json!(self.wait.get())),
+            (
+                "privateterms.fallback_dir".into(),
+                json!(self.root().join(".fallback")),
+            ),
+        ]);
+        sdk::config_show(self.root(), &flags).unwrap()
+    }
+    fn map(&self) -> BTreeMap<String, String> {
+        serde_json::from_str(&self.read("map.json")).unwrap()
+    }
+    fn snapshot(&self, paths: &[&str]) -> Vec<Vec<u8>> {
+        paths.iter().map(|p| self.bytes(p)).collect()
+    }
+}
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+#[track_caller]
+fn assert_exit(output: &Output, code: i32) {
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "stdout={} stderr={}",
+        stdout(output),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const UNITS: [&str; 20] = [
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+];
+const TENS: [&str; 10] = [
+    "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+];
+fn words(n: u32) -> String {
+    match n {
+        0..20 => UNITS[n as usize].into(),
+        _ if n.is_multiple_of(10) => TENS[n as usize / 10].into(),
+        _ => format!("{}-{}", TENS[n as usize / 10], UNITS[n as usize % 10]),
+    }
+}
+fn ordinal(day: u32) -> String {
+    let irregular = |n: u32| match n {
+        1 => "first".into(),
+        2 => "second".into(),
+        3 => "third".into(),
+        5 => "fifth".into(),
+        8 => "eighth".into(),
+        9 => "ninth".into(),
+        12 => "twelfth".into(),
+        20 => "twentieth".into(),
+        30 => "thirtieth".into(),
+        n => format!("{}th", UNITS[n as usize]),
+    };
+    if day < 20 || day.is_multiple_of(10) {
+        irregular(day)
+    } else {
+        format!("{}-{}", TENS[day as usize / 10], irregular(day % 10))
+    }
+}
+/// A twentieth-century year as said aloud.
+fn year_words(year: u32) -> String {
+    assert_eq!(
+        year / 100,
+        19,
+        "the journey's fakes stay near their originals"
+    );
+    match year % 100 {
+        0 => "nineteen hundred".into(),
+        low @ 1..10 => format!("nineteen oh {}", UNITS[low as usize]),
+        low => format!("nineteen {}", words(low)),
+    }
+}
+/// A date that exists, from its ISO form.
+fn real_date(iso: &str) -> (u32, u32, u32) {
+    let parts: Vec<u32> = iso.split('-').map(|p| p.parse().unwrap()).collect();
+    let (y, m, d) = (parts[0], parts[1], parts[2]);
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    assert!(
+        (1..=12).contains(&m) && (1..=days[m as usize - 1]).contains(&d),
+        "{iso} is no date"
+    );
+    (y, m, d)
+}
+fn digits_of(text: &str) -> String {
+    text.chars().filter(char::is_ascii_digit).collect()
+}
+fn spoken_digits(text: &str) -> String {
+    text.split(|c: char| !c.is_alphabetic())
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let w = w.to_lowercase();
+            if w == "oh" {
+                '0'
+            } else {
+                char::from(b'0' + UNITS.iter().position(|u| *u == w).unwrap() as u8)
+            }
+        })
+        .collect()
+}
+
+/// `new`, read against `old` whose `planted` texts it replaced: what each became, in order,
+/// failing unless every byte around them is as it was.
+fn replaced_in(old: &str, new: &str, planted: &[&str]) -> Vec<(String, String)> {
+    let mut sorted: Vec<&str> = planted.to_vec();
+    sorted.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for p in sorted {
+        for (start, _) in old.match_indices(p) {
+            let end = start + p.len();
+            if !spans.iter().any(|(s, e)| *s < end && start < *e) {
+                spans.push((start, end));
+            }
+        }
+    }
+    spans.sort();
+    let mut pattern = String::from("(?s)^");
+    let mut last = 0;
+    for (start, end) in &spans {
+        pattern.push_str(&regex::escape(&old[last..*start]));
+        pattern.push_str("(.*?)");
+        last = *end;
+    }
+    pattern.push_str(&regex::escape(&old[last..]));
+    pattern.push('$');
+    let captures = regex::Regex::new(&pattern)
+        .unwrap()
+        .captures(new)
+        .unwrap_or_else(|| panic!("bytes outside the replaced values changed:\n{old}\n---\n{new}"));
+    spans
+        .iter()
+        .enumerate()
+        .map(|(i, (s, e))| (old[*s..*e].to_owned(), captures[i + 1].to_owned()))
+        .collect()
+}
+
+fn journey_workflow() -> Value {
+    json!({
+        "schema_version": 1,
+        "steps": {
+            "record": {"uses": "fields", "with": {"fields": [
+                {"path": "**.patient.name", "label": "PATIENT"},
+                {"path": "**.birth_date", "label": "BIRTH_DATE"},
+                {"path": "**.phone", "label": "PHONE"},
+                {"path": "**.email", "label": "EMAIL"},
+                {"path": "**.record_id", "label": "RECORD_ID"},
+                {"path": "**.note", "label": "NOTE"},
+                {"path": "**.clinic", "label": "CLINIC"},
+                {"path": "**.insurer", "label": "INSURER"}
+            ]}},
+            "ids": {"uses": "patterns", "with": {"regexes": [
+                {"regex": r"member (?<value>\d{9})", "label": "MEMBER_ID"},
+                {"regex": r"MRN-\d{6}", "label": "MRN"},
+                {"regex": r"\[\[(?<value>[^\]]+)\]\]", "label": "NOTE"}
+            ]}}
+        },
+        "replace": {
+            "PATIENT": {"with": "name"},
+            "BIRTH_DATE": {"with": "date"},
+            "PHONE": {"with": "phone"},
+            "EMAIL": {"with": "email"},
+            "RECORD_ID": {"with": "pattern", "match": "^rec_(?<value>.+)$", "generate": "[a-z0-9]{12}"},
+            "MEMBER_ID": {"with": "pattern", "generate": "[0-9]{9}"},
+            "MRN": {"with": "pattern", "generate": r"MRN-\d{6}"},
+            "INSURER": {"with": "token", "token": "[INSURER]"},
+            "NOTE": {"with": "remove"},
+            "CLINIC": {"with": "keep"}
+        }
+    })
+}
+
+const BATCH: [(&str, &str); 8] = [
+    (
+        "batch/a.json",
+        "{\r\n\t\"zeta\": \"\\u00e9t\\u00e9\",\r\n\t\"patient\" :  {\"name\": \"Rowan Thistlecombe\"},\r\n\t\"phone\":\"(415) 732-0198\", \"birth_date\": \"1984-07-09\",\r\n\t\t\"email\": \"rowan.t@mailbox.test\",\r\n\t\"record_id\": \"rec_7f3k2a\", \"memo\": \"member 804512337 seen; MRN-482913\",\r\n\t\"note\": \"prefers mornings\",\r\n\t\"clinic\": \"Harbor Lane Clinic\", \"insurer\": \"Bluefin Mutual\", \"visits\": [1, 2.5, true, null]\r\n}\r\n",
+    ),
+    (
+        "batch/b.yaml",
+        "# intake for Imogen Valewright, kept as written\npatients:\n  -   patient:\n        name: 'Imogen Valewright'\n      birth_date: \"03/22/1991\"     # slashes\n      phone: 646.208.3315\n      email: imogen.v@post.test\n      record_id: rec_q81mz0\n      memo: member 557201946 and MRN-118734\n      note: plain note text\n      insurer: Bluefin Mutual\n      clinic: Harbor Lane Clinic\n",
+    ),
+    (
+        "batch/c.yaml",
+        "patient:\n  name:\n    given: Rowan\n    family: Thistlecombe\n  birth_date: 1984-07-09\n",
+    ),
+    (
+        "batch/notes.md",
+        "# Visit notes\n\nRowan Thistlecombe (born July 9, 1984, or 07/09/1984) called from 415.732.0198.\nSpoken on the line: the ninth of July, nineteen eighty-four; number four one five, seven three two, zero one nine eight.\nThistlecombe, Rowan confirmed; reply to rowan.t@mailbox.test. Rowan said member 804512337 and MRN-482913.\nImogen Valewright, born March 22, 1991, that is March twenty-second, nineteen ninety-one, member 557201946.\nSealed: [[family history withheld]].\n",
+    ),
+    (
+        "batch/visits.csv",
+        "member,record,date,phone\r\nmember 804512337,rec_7f3k2a,07/09/1984,(415) 732-0198\r\nmember 557201946,rec_q81mz0,1991-03-22,six four six two zero eight three three one five\r\n",
+    ),
+    (
+        "batch/intake.py",
+        "# member 557201946 is a fixture account\nPATIENT = \"Imogen Valewright\"  # spelled out\nDOB = \"1991-03-22\"\n",
+    ),
+    ("batch/clean.txt", "Nothing identifying here.\n"),
+    ("batch/empty.json", "{\"visits\": []}\n"),
+];
+const PLANTED: [&str; 34] = [
+    "Rowan Thistlecombe",
+    "Thistlecombe, Rowan",
+    "Rowan",
+    "Thistlecombe",
+    "Imogen Valewright",
+    "1984-07-09",
+    "07/09/1984",
+    "July 9, 1984",
+    "the ninth of July, nineteen eighty-four",
+    "03/22/1991",
+    "March 22, 1991",
+    "March twenty-second, nineteen ninety-one",
+    "1991-03-22",
+    "(415) 732-0198",
+    "415.732.0198",
+    "four one five, seven three two, zero one nine eight",
+    "646.208.3315",
+    "six four six two zero eight three three one five",
+    "rowan.t@mailbox.test",
+    "imogen.v@post.test",
+    "rec_7f3k2a",
+    "rec_q81mz0",
+    "804512337",
+    "557201946",
+    "MRN-482913",
+    "MRN-118734",
+    "Bluefin Mutual",
+    "prefers mornings",
+    "plain note text",
+    "family history withheld",
+    "Imogen",
+    "Valewright",
+    "7f3k2a",
+    "q81mz0",
+];
+
+#[test]
+fn a_batch_is_replaced_by_its_rules_in_every_form_with_one_fake_per_value_across_runs() {
+    let repo = Repo::new();
+    repo.workflow("journey.yaml", journey_workflow());
+    for (path, text) in BATCH {
+        repo.write(path, text);
+    }
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "journey.yaml",
+        "--replacement-map",
+        "map.json",
+        "batch",
+    ]);
+    assert_exit(&out, 0);
+    let printed = format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
+    let map = repo.map();
+    let mut captured: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (path, original) in BATCH {
+        let now = repo.read(path);
+        for planted in PLANTED {
+            assert!(!now.contains(planted), "{planted} left in {path}:\n{now}");
+            assert!(!printed.contains(planted), "{planted} printed");
+        }
+        for (real, fake) in replaced_in(original, &now, &PLANTED) {
+            captured.entry(real).or_default().insert(fake);
+        }
+        if path.ends_with(".json") {
+            serde_json::from_str::<Value>(&now).unwrap();
+        } else if path.ends_with(".yaml") {
+            serde_saphyr::from_str::<Value>(&now).unwrap();
+        }
+    }
+    for path in ["batch/clean.txt", "batch/empty.json"] {
+        assert_eq!(
+            repo.read(path),
+            BATCH.iter().find(|(p, _)| *p == path).unwrap().1
+        );
+    }
+    let only = |real: &str| -> String {
+        let fakes = &captured[real];
+        assert_eq!(fakes.len(), 1, "{real} got {fakes:?}");
+        fakes.iter().next().unwrap().clone()
+    };
+
+    // name: the full name, its reversed form and each part alone share one fake person.
+    let person = only("Rowan Thistlecombe");
+    let (first, last) = person.split_once(' ').unwrap();
+    assert_ne!(first, "Rowan");
+    assert_ne!(last, "Thistlecombe");
+    assert_eq!(only("Rowan"), first);
+    assert_eq!(only("Thistlecombe"), last);
+    assert_eq!(only("Thistlecombe, Rowan"), format!("{last}, {first}"));
+    assert_eq!(map["Rowan Thistlecombe"], person);
+    let other = only("Imogen Valewright");
+    assert_ne!(other, person);
+    assert_eq!(map["Imogen"], other.split_once(' ').unwrap().0);
+
+    // date: each written form keeps its form and names the same real date.
+    let iso = only("1984-07-09");
+    let (y, m, d) = real_date(&iso);
+    assert_ne!(iso, "1984-07-09");
+    assert_eq!(only("07/09/1984"), format!("{m:02}/{d:02}/{y}"));
+    assert_eq!(
+        only("July 9, 1984"),
+        format!("{} {d}, {y}", MONTHS[m as usize - 1])
+    );
+    assert_eq!(
+        only("the ninth of July, nineteen eighty-four"),
+        format!(
+            "the {} of {}, {}",
+            ordinal(d),
+            MONTHS[m as usize - 1],
+            year_words(y)
+        )
+    );
+    let slashes = only("03/22/1991");
+    let (m2, d2, y2) = {
+        let p: Vec<u32> = slashes.split('/').map(|p| p.parse().unwrap()).collect();
+        (p[0], p[1], p[2])
+    };
+    real_date(&format!("{y2}-{m2:02}-{d2:02}"));
+    assert_eq!(only("1991-03-22"), format!("{y2}-{m2:02}-{d2:02}"));
+    assert_eq!(
+        only("March 22, 1991"),
+        format!("{} {d2}, {y2}", MONTHS[m2 as usize - 1])
+    );
+    assert_eq!(
+        only("March twenty-second, nineteen ninety-one"),
+        format!(
+            "{} {}, {}",
+            MONTHS[m2 as usize - 1],
+            ordinal(d2),
+            year_words(y2)
+        )
+    );
+
+    // phone: the punctuation or the spoken digits stay, the number is a fictional 555-01xx.
+    let phone = only("(415) 732-0198");
+    assert!(
+        regex::Regex::new(r"^\(\d{3}\) 555-01\d\d$")
+            .unwrap()
+            .is_match(&phone),
+        "{phone}"
+    );
+    let dotted = only("415.732.0198");
+    assert_eq!(digits_of(&dotted), digits_of(&phone));
+    assert!(
+        regex::Regex::new(r"^\d{3}\.555\.01\d\d$")
+            .unwrap()
+            .is_match(&dotted)
+    );
+    let said = only("four one five, seven three two, zero one nine eight");
+    assert_eq!(spoken_digits(&said), digits_of(&phone));
+    assert_eq!(said.matches(", ").count(), 2, "{said}");
+    let second = only("646.208.3315");
+    assert!(
+        regex::Regex::new(r"^\d{3}\.555\.01\d\d$")
+            .unwrap()
+            .is_match(&second)
+    );
+    assert_eq!(
+        spoken_digits(&only("six four six two zero eight three three one five")),
+        digits_of(&second)
+    );
+
+    // email: an address at a reserved domain.
+    let email = only("rowan.t@mailbox.test");
+    assert!(email.ends_with("@example.com"), "{email}");
+    assert!(only("imogen.v@post.test").ends_with("@example.com"));
+
+    // pattern: with match the prefix stays and the rest is new; without it all is new.
+    let record = only("rec_7f3k2a");
+    let tail = record.strip_prefix("rec_").unwrap();
+    assert!(
+        regex::Regex::new("^[a-z0-9]{12}$").unwrap().is_match(tail),
+        "{record}"
+    );
+    let member = only("804512337");
+    assert!(regex::Regex::new("^[0-9]{9}$").unwrap().is_match(&member));
+    assert_ne!(member, "804512337");
+    assert_ne!(only("557201946"), member);
+    let mrn = only("MRN-482913");
+    assert!(regex::Regex::new("^MRN-[0-9]{6}$").unwrap().is_match(&mrn));
+    assert_ne!(mrn, "MRN-482913");
+
+    assert_eq!(
+        captured["Bluefin Mutual"],
+        BTreeSet::from(["[INSURER]".to_owned(), "\"[INSURER]\"".to_owned()])
+    );
+    assert!(
+        repo.read("batch/b.yaml")
+            .contains("insurer: \"[INSURER]\"\n")
+    );
+    assert!(repo.read("batch/a.json").contains("\"note\": \"\",\r\n"));
+    assert!(repo.read("batch/b.yaml").contains("note: \"\"\n"));
+    assert!(repo.read("batch/notes.md").contains("Sealed: [[]].\n"));
+    assert_eq!(map["plain note text"], "[removed]");
+    assert!(
+        repo.read("batch/a.json")
+            .contains("\"clinic\": \"Harbor Lane Clinic\"")
+    );
+    assert!(
+        repo.read("batch/b.yaml")
+            .contains("clinic: Harbor Lane Clinic\n")
+    );
+    assert!(!map.contains_key("Harbor Lane Clinic"));
+
+    // A second run over new files gives every value seen before its fake, in other forms too.
+    repo.write(
+        "second/more.md",
+        "Rowan came back; records say Jul 9, 1984, or July ninth, nineteen eighty-four.\nImogen phoned from six four six, two zero eight, three three one five; mail IMOGEN.V@POST.TEST.\nValewright: member 557201946, rec_q81mz0, MRN-118734, 3/22/1991.\n",
+    );
+    let before_second = repo.read("second/more.md");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "journey.yaml",
+        "--replacement-map",
+        "map.json",
+        "second",
+    ]);
+    assert_exit(&out, 0);
+    let second_planted = [
+        "Rowan",
+        "Jul 9, 1984",
+        "July ninth, nineteen eighty-four",
+        "Imogen",
+        "six four six, two zero eight, three three one five",
+        "IMOGEN.V@POST.TEST",
+        "Valewright",
+        "557201946",
+        "rec_q81mz0",
+        "MRN-118734",
+        "3/22/1991",
+    ];
+    let again: BTreeMap<String, String> = replaced_in(
+        &before_second,
+        &repo.read("second/more.md"),
+        &second_planted,
+    )
+    .into_iter()
+    .collect();
+    assert_eq!(again["Rowan"], first);
+    assert_eq!(
+        again["Jul 9, 1984"],
+        format!("{} {d}, {y}", &MONTHS[m as usize - 1][..3])
+    );
+    assert_eq!(
+        again["July ninth, nineteen eighty-four"],
+        format!(
+            "{} {}, {}",
+            MONTHS[m as usize - 1],
+            ordinal(d),
+            year_words(y)
+        )
+    );
+    assert_eq!(again["Imogen"], map["Imogen"]);
+    assert_eq!(
+        spoken_digits(&again["six four six, two zero eight, three three one five"]),
+        digits_of(&second)
+    );
+    assert_eq!(
+        again["IMOGEN.V@POST.TEST"].to_lowercase(),
+        only("imogen.v@post.test")
+    );
+    assert_eq!(again["Valewright"], map["Valewright"]);
+    assert_eq!(again["557201946"], only("557201946"));
+    assert_eq!(again["rec_q81mz0"], only("rec_q81mz0"));
+    assert_eq!(again["MRN-118734"], only("MRN-118734"));
+    assert_eq!(again["3/22/1991"], format!("{m2}/{d2}/{y2}"));
+
+    // Finished files change no more, and today's readers accept the map as it is.
+    let finished: Vec<&str> = BATCH
+        .iter()
+        .map(|(p, _)| *p)
+        .chain(["second/more.md"])
+        .collect();
+    let snapshot = repo.snapshot(&finished);
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "journey.yaml",
+        "--replacement-map",
+        "map.json",
+        "batch",
+        "second",
+    ]);
+    assert_exit(&out, 0);
+    assert!(
+        stdout(&out).starts_with("0 replacement(s)"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(repo.snapshot(&finished), snapshot);
+    assert_exit(
+        &repo.cli(&["scan", "--replacement-map", "map.json", "batch", "second"]),
+        0,
+    );
+    assert_exit(
+        &repo.cli(&["ignores", "sync", "--replacement-map", "map.json"]),
+        0,
+    );
+    let ignores = repo.read(".oneanonymizer-ignore.yaml");
+    assert!(ignores.contains(&person) && !ignores.contains("[removed]"));
+}
+
+#[test]
+fn values_no_rule_can_replace_are_reported_and_the_rest_replaced() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {
+                "record": {"uses": "fields", "with": {"fields": [
+                    {"path": "patient", "label": "PATIENT"},
+                    {"path": "code", "label": "UNRULED"},
+                    {"path": "birth_date", "label": "BIRTH_DATE"},
+                    {"path": "record_id", "label": "RECORD_ID"},
+                    {"path": "alias", "label": "PATIENT"},
+                    {"path": "phone", "label": "PHONE"},
+                    {"path": "token", "label": "IMPOSSIBLE"}
+                ]}},
+                "named": {"uses": "patterns", "with": {"values": [{"value": "Harbor Lane Clinic", "label": "CLINIC"}]}}
+            },
+            "replace": {
+                "PATIENT": {"with": "name"},
+                "BIRTH_DATE": {"with": "date"},
+                "RECORD_ID": {"with": "pattern", "match": "^rec_(?<value>.+)$", "generate": "[a-z]{8}"},
+                "PHONE": {"with": "phone"},
+                // Too many texts to list, and no draw can match: a word boundary between letters.
+                "IMPOSSIBLE": {"with": "pattern", "generate": r"[a-z]{4}\b[a-z]"},
+                "CLINIC": {"with": "keep"}
+            }
+        }),
+    );
+    repo.write(
+        "rec.json",
+        r#"{"patient": "Wilder Ashgrove", "code": "ZX-99", "birth_date": "unknown", "record_id": "abc999", "site": "Harbor Lane Clinic", "alias": "lower case", "phone": "12", "token": "T-1"}"#,
+    );
+    let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "rec.json"]);
+    assert_exit(&out, 1);
+    let report = stdout(&out);
+    for line in [
+        "UNRULED fields \"ZX-99\" (no replace rule for label UNRULED)",
+        "CLINIC patterns \"Harbor Lane Clinic\" (CLINIC is kept, and keep never leaves a known real value)",
+        "BIRTH_DATE fields \"unknown\" (under date, but no date)",
+        "RECORD_ID fields \"abc999\" (does not fit its rule's match)",
+        "PATIENT fields \"lower case\" (under name, but no person's name)",
+        "PHONE fields \"12\" (under phone, but no phone number)",
+        "IMPOSSIBLE fields \"T-1\" (its rule's generate gave no unused text)",
+    ] {
+        assert!(report.contains(line), "{line} missing from {report}");
+    }
+    assert!(!report.contains("Wilder") && !repo.read("rec.json").contains("Wilder Ashgrove"));
+    assert!(repo.read("rec.json").contains("\"code\": \"ZX-99\""));
+
+    // A generate with fewer texts than values gives none twice and reports the rest.
+    repo.workflow(
+        "few.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"codes": {"uses": "patterns", "with": {"regexes": [{"regex": r"code-(?<value>\d)", "label": "CODE"}]}}},
+            "replace": {"CODE": {"with": "pattern", "generate": "[ab]"}}
+        }),
+    );
+    repo.write("codes.txt", "code-1 code-2 code-3 code-4\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "few.yaml",
+        "codes.txt",
+        "--format",
+        "json",
+    ]);
+    assert_exit(&out, 1);
+    let left: Vec<Value> = stdout(&out)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|row: &Value| row.get("label").is_some())
+        .collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(
+        left.iter()
+            .all(|row| row["reason"] == "its rule's generate gave no unused text")
+    );
+    let text = repo.read("codes.txt");
+    assert_eq!(
+        (
+            text.matches("code-a").count(),
+            text.matches("code-b").count()
+        ),
+        (1, 1),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_workflow_whose_rules_cannot_load_changes_nothing() {
+    let repo = Repo::new();
+    repo.write("notes.txt", "id rec_42 here\n");
+    for (rule, error) in [
+        (
+            json!({"with": "pattern", "generate": ".*"}),
+            "no length limit",
+        ),
+        (
+            json!({"with": "pattern", "generate": "["}),
+            "invalid generate regex",
+        ),
+        (
+            json!({"with": "pattern", "generate": "[a&&b]"}),
+            "matches no text",
+        ),
+        (
+            json!({"with": "pattern", "match": "^rec_.+$", "generate": "[a-z]{4}"}),
+            "group named value",
+        ),
+        (
+            json!({"with": "pattern", "match": "(", "generate": "[a-z]{4}"}),
+            "invalid match regex",
+        ),
+        (json!({"with": "token", "token": " "}), "empty token"),
+        (
+            json!({"with": "token", "token": "[removed]"}),
+            "what a map records for a deletion",
+        ),
+        (
+            json!({"with": "name", "generate": "[a-z]{4}"}),
+            "unknown field",
+        ),
+    ] {
+        repo.workflow(
+            "workflow.yaml",
+            json!({
+                "schema_version": 1,
+                "steps": {"ids": {"uses": "patterns", "with": {"regexes": [{"regex": r"rec_\d+", "label": "ID"}]}}},
+                "replace": {"ID": rule}
+            }),
+        );
+        let out = repo.cli(&[
+            "replace",
+            "--workflow",
+            "workflow.yaml",
+            "--replacement-map",
+            "map.json",
+            "notes.txt",
+        ]);
+        assert_exit(&out, 2);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(error),
+            "{rule}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(repo.read("notes.txt"), "id rec_42 here\n");
+        assert!(!repo.root().join("map.json").exists());
+        assert_exit(&repo.cli(&["workflow", "validate", "workflow.yaml"]), 2);
+    }
+}
+
+#[test]
+fn the_scan_after_replacing_reads_the_rewritten_text() {
+    let repo = Repo::new();
+    repo.workflow(
+        "exposed.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {
+                "codes": {"uses": "patterns", "with": {"regexes": [{"regex": "SECRET-[A-Z]+", "label": "CODE"}]}},
+                "words": {"uses": "patterns", "needs": ["codes"], "with": {"regexes": [{"regex": "BETA", "label": "WORD"}]}}
+            },
+            "replace": {"CODE": {"with": "pattern", "match": "^(?<value>SECRET)-[A-Z]+$", "generate": "[a-z]{6}"}}
+        }),
+    );
+    repo.write("note.txt", "id SECRET-BETA\n");
+    let out = repo.cli(&["replace", "--workflow", "exposed.yaml", "note.txt"]);
+    assert_exit(&out, 1);
+    assert!(
+        stdout(&out).contains(":1:11 WORD patterns \"BETA\" (found after replacing)"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(
+        regex::Regex::new(r"^id [a-z]{6}-BETA\n$")
+            .unwrap()
+            .is_match(&repo.read("note.txt"))
+    );
+
+    // A step that succeeds on the original and fails on the rewrite leaves everything as it was.
+    repo.workflow(
+        "failing.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {
+                "canary": {"uses": "patterns", "with": {"regexes": [{"regex": "CANARY", "label": "TOKEN"}]}},
+                "house": {"uses": "script", "with": {"command": [python(), house_rule()], "settings": {"fail_without": "CANARY"}}}
+            },
+            "replace": {"TOKEN": {"with": "token", "token": "[T]"}}
+        }),
+    );
+    repo.write("canary.txt", "a CANARY sings\n");
+    repo.write("map.json", "{\"Old Real\": \"Faye Cresswell\"}\n");
+    let before = repo.snapshot(&["canary.txt", "map.json"]);
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "failing.yaml",
+        "--replacement-map",
+        "map.json",
+        "canary.txt",
+    ]);
+    assert_exit(&out, 2);
+    assert_eq!(repo.snapshot(&["canary.txt", "map.json"]), before);
+}
+
+#[test]
+fn a_script_step_replaces_by_its_own_replacement_or_the_label_rule_and_fails_cleanly() {
+    let repo = Repo::new();
+    let workflow = |settings: Value| {
+        json!({
+            "schema_version": 1,
+            "steps": {
+                "house": {"uses": "script", "with": {"command": [python(), house_rule()], "settings": settings}},
+                "after": {"uses": "patterns", "needs": ["house"], "with": {"regexes": [{"regex": "Bramblecote|ZEBRA-7", "label": "SEEN"}]}},
+                "beside": {"uses": "patterns", "with": {"regexes": [{"regex": r"member (?<value>\d{4})", "label": "MEMBER"}]}}
+            },
+            "replace": {"MARKER": {"with": "token", "token": "[marker]"}, "HOUSE": {"with": "remove"}, "MEMBER": {"with": "pattern", "generate": "[0-9]{4}"}}
+        })
+    };
+    let markers = json!({"markers": [
+        {"text": "Bramblecote", "label": "HOUSE", "replacement": "Elmsworth"},
+        {"text": "ZEBRA-7", "label": "MARKER"}
+    ]});
+    repo.workflow("workflow.yaml", workflow(markers.clone()));
+    repo.write("note.md", "Bramblecote lives near ZEBRA-7, member 1234.\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "note.md",
+    ]);
+    assert_exit(&out, 0);
+    let text = repo.read("note.md");
+    assert!(
+        regex::Regex::new(r"^Elmsworth lives near \[marker\], member \d{4}\.\n$")
+            .unwrap()
+            .is_match(&text),
+        "{text}"
+    );
+    assert!(!text.contains("1234"));
+    assert_eq!(repo.map()["Bramblecote"], "Elmsworth");
+    // A value the map already holds keeps its fake over a plugin's new replacement.
+    repo.workflow(
+        "workflow.yaml",
+        workflow(json!({"markers": [
+            {"text": "Bramblecote", "label": "HOUSE", "replacement": "Oakhurst"}
+        ]})),
+    );
+    repo.write("again.md", "Bramblecote again\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "again.md",
+    ]);
+    assert_exit(&out, 0);
+    assert_eq!(repo.read("again.md"), "Elmsworth again\n");
+    assert_eq!(repo.map()["Bramblecote"], "Elmsworth");
+    let deletion = json!({"markers": [
+        {"text": "Bramblecote", "label": "HOUSE", "replacement": "[removed]"}
+    ]});
+    for settings in ["crash", "malformed", "timeout", "deletion"].map(|mode| {
+        if mode == "deletion" {
+            return deletion.clone();
+        }
+        let mut settings = markers.clone();
+        settings["mode"] = json!(mode);
+        settings
+    }) {
+        repo.workflow("workflow.yaml", workflow(settings.clone()));
+        repo.wait.set(if settings["mode"] == "timeout" {
+            HUNG_PLUGIN_WAIT_SECS
+        } else {
+            PLUGIN_WAIT_SECS
+        });
+        repo.write("other.md", "Bramblecote again\n");
+        let before = repo.snapshot(&["other.md", "map.json"]);
+        let out = repo.cli(&[
+            "replace",
+            "--workflow",
+            "workflow.yaml",
+            "--replacement-map",
+            "map.json",
+            "other.md",
+        ]);
+        assert_exit(&out, 2);
+        assert_eq!(
+            repo.snapshot(&["other.md", "map.json"]),
+            before,
+            "{settings}"
+        );
+    }
+}
+
+#[test]
+fn finished_text_is_checked_against_the_map_alone_in_every_form() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"record": {"uses": "fields", "with": {"fields": [
+                {"path": "**.name", "label": "PATIENT"},
+                {"path": "**.born", "label": "BIRTH_DATE"},
+                {"path": "**.phone", "label": "PHONE"},
+                {"path": "**.remark", "label": "NOTE"}
+            ]}}},
+            "replace": {"PATIENT": {"with": "name"}, "BIRTH_DATE": {"with": "date"}, "PHONE": {"with": "phone"}, "NOTE": {"with": "remove"}}
+        }),
+    );
+    repo.workflow(
+        "forms.yaml",
+        json!({"schema_version": 1, "steps": {"known": {"uses": "known-values", "with": {"forms": true}}}}),
+    );
+    repo.workflow(
+        "plain.yaml",
+        json!({"schema_version": 1, "steps": {"known": {"uses": "known-values"}}}),
+    );
+    repo.write(
+        "done/record.yaml",
+        "name: Wilder Ashgrove\nborn: 1979-11-30\nphone: (312) 448-9071\nremark: sealed remark text\n",
+    );
+    assert_exit(
+        &repo.cli(&[
+            "replace",
+            "--workflow",
+            "workflow.yaml",
+            "--replacement-map",
+            "map.json",
+            "done",
+        ]),
+        0,
+    );
+    assert_eq!(repo.map()["sealed remark text"], "[removed]");
+    let check = |workflow: &str| {
+        repo.cli(&[
+            "scan",
+            "--workflow",
+            workflow,
+            "--replacement-map",
+            "map.json",
+            "done",
+        ])
+    };
+    assert_exit(&check("forms.yaml"), 0);
+    let mut ignores = String::from("schema_version: 1\nignores:\n");
+    for (text, in_plain) in [
+        ("Wilder Ashgrove", true),
+        ("Wilder", true),
+        ("November 30, 1979", true),
+        ("three one two, four four eight, nine zero seven one", false),
+        ("sealed remark text", true),
+    ] {
+        ignores.push_str(&format!(
+            "  - {{value: {text:?}, reason: \"synthetic: reviewed\"}}\n"
+        ));
+        repo.write(".oneanonymizer-ignore.yaml", &ignores);
+        repo.write("done/put-back.md", &format!("Line one.\nSaid: {text}.\n"));
+        let out = check("forms.yaml");
+        assert_exit(&out, 1);
+        assert!(
+            stdout(&out).contains(&format!(
+                "put-back.md:2:7 KNOWN_VALUE known-values {text:?}"
+            )),
+            "{text}: {}",
+            stdout(&out)
+        );
+        assert_exit(&check("plain.yaml"), if in_plain { 1 } else { 0 });
+    }
+    std::fs::remove_file(repo.root().join("done/put-back.md")).unwrap();
+    assert_exit(&check("plain.yaml"), 0);
+    assert_exit(
+        &repo.cli(&["ignores", "sync", "--replacement-map", "map.json"]),
+        0,
+    );
+}
+
+#[test]
+fn fakes_in_the_map_are_no_finding_and_real_values_win_over_them() {
+    let repo = Repo::new();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/fixture");
+    for entry in std::fs::read_dir(&fixture).unwrap() {
+        let entry = entry.unwrap();
+        repo.write(
+            &format!(".plugins/fixture/{}", entry.file_name().to_string_lossy()),
+            &std::fs::read_to_string(entry.path()).unwrap(),
+        );
+    }
+    assert_exit(&repo.cli(&["plugins", "install", "fixture"]), 0);
+    repo.write(
+        "map.json",
+        "{\"Wilder Ashgrove\": \"Faye Cresswell\", \"Wilder\": \"Faye\", \"Ashgrove\": \"Cresswell\", \"sealed remark\": \"[removed]\"}\n",
+    );
+    let steps = |marker: &str| {
+        [
+            json!({"detector": {"uses": "fixture", "with": {"markers": [marker]}}}),
+            json!({"regex": {"uses": "patterns", "with": {"regexes": [{"regex": regex::escape(marker), "label": "MARKER"}]}}}),
+            json!({"house": {"uses": "script", "with": {"command": [python(), house_rule()], "settings": {"markers": [{"text": marker, "label": "MARKER"}]}}}}),
+        ]
+    };
+    repo.write("seen.txt", "Faye Cresswell, then Cresswell Quorra.\n");
+    for (marker, code) in [
+        ("Faye Cresswell", 0),
+        ("Cresswell", 0),
+        ("Cresswell Quorra", 1),
+    ] {
+        for steps in steps(marker) {
+            repo.workflow(
+                "workflow.yaml",
+                json!({"schema_version": 1, "steps": steps}),
+            );
+            let out = repo.cli(&[
+                "replace",
+                "--workflow",
+                "workflow.yaml",
+                "--replacement-map",
+                "map.json",
+                "seen.txt",
+            ]);
+            assert_exit(&out, code);
+            if code == 1 {
+                assert!(stdout(&out).contains("MARKER"), "{steps}: {}", stdout(&out));
+            }
+        }
+    }
+    let out = repo.cli(&["fakes", "--replacement-map", "map.json"]);
+    assert_exit(&out, 0);
+    assert_eq!(stdout(&out), "Cresswell\nFaye\nFaye Cresswell\n");
+    assert_eq!(
+        sdk::fakes(repo.root(), Path::new("map.json")).unwrap(),
+        ["Cresswell", "Faye", "Faye Cresswell"]
+    );
+
+    // An installed plugin's own replacement is written, with no rule for its label.
+    repo.workflow(
+        "plugin.yaml",
+        json!({"schema_version": 1, "steps": {"detector": {"uses": "fixture", "with": {"markers": ["Quorra"], "replacement": "[q]"}}}}),
+    );
+    repo.write("plugin.txt", "Quorra again\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "plugin.yaml",
+        "--replacement-map",
+        "map.json",
+        "plugin.txt",
+    ]);
+    assert_exit(&out, 0);
+    assert_eq!(repo.read("plugin.txt"), "[q] again\n");
+    assert_eq!(repo.map()["Quorra"], "[q]");
+
+    // A real value equal to an earlier fake is replaced, and its earlier owner refaked.
+    repo.workflow(
+        "real.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"named": {"uses": "patterns", "with": {"values": [{"value": "Faye Cresswell", "label": "PATIENT"}]}}},
+            "replace": {"PATIENT": {"with": "name"}}
+        }),
+    );
+    repo.write("real.txt", "Faye Cresswell is a real person here.\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "real.yaml",
+        "--replacement-map",
+        "map.json",
+        "real.txt",
+    ]);
+    assert_exit(&out, 0);
+    let map = repo.map();
+    let text = repo.read("real.txt");
+    assert!(
+        !text.contains("Faye") && !text.contains("Cresswell"),
+        "{text}"
+    );
+    let normal = |s: &str| s.to_lowercase();
+    let reals: BTreeSet<String> = map.keys().map(|k| normal(k)).collect();
+    for (real, fake) in &map {
+        assert!(
+            !reals.contains(&normal(fake)),
+            "{fake} is both real and fake"
+        );
+        assert!(!text.contains(real.as_str()), "{real} left");
+    }
+    assert!(map.contains_key("Faye Cresswell") && map["Wilder Ashgrove"] != "Faye Cresswell");
+    assert_exit(
+        &repo.cli(&["ignores", "sync", "--replacement-map", "map.json"]),
+        0,
+    );
+}
+
+#[test]
+fn a_git_diff_replaces_only_added_lines_and_untracked_files_when_asked() {
+    let repo = Repo::new();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(repo.root())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "--quiet"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    repo.write(
+        ".gitignore",
+        ".data/\n.plugins/\n.fallback/\n.config/\nmap.json\n",
+    );
+    repo.write(
+        "notes.txt",
+        "Wilder Ashgrove was here before.\nmember\nlast line\n",
+    );
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {
+                "ids": {"uses": "patterns", "with": {"regexes": [{"regex": r"member\s+(?<value>\d{9})", "label": "MEMBER_ID"}]}},
+                "named": {"uses": "patterns", "with": {"values": [{"value": "Wilder Ashgrove", "label": "PATIENT"}]}}
+            },
+            "replace": {"MEMBER_ID": {"with": "pattern", "generate": "[0-9]{9}"}, "PATIENT": {"with": "name"}}
+        }),
+    );
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "base"]);
+    repo.write(
+        "notes.txt",
+        "Wilder Ashgrove was here before.\nmember\n804512337 is the new id\nWilder Ashgrove came back\nlast line\n",
+    );
+    repo.write("new.txt", "member 557201946 untracked\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--git-diff",
+        "HEAD",
+        "--replacement-map",
+        "map.json",
+    ]);
+    assert_exit(&out, 0);
+    let notes = repo.read("notes.txt");
+    let lines: Vec<&str> = notes.lines().collect();
+    assert_eq!(lines[0], "Wilder Ashgrove was here before.");
+    assert_eq!(lines[1], "member");
+    assert!(
+        regex::Regex::new(r"^\d{9} is the new id$")
+            .unwrap()
+            .is_match(lines[2])
+    );
+    assert!(!lines[2].starts_with("804512337"));
+    assert_eq!(
+        lines[3],
+        format!("{} came back", repo.map()["Wilder Ashgrove"])
+    );
+    assert_eq!(lines[4], "last line");
+    assert_eq!(repo.read("new.txt"), "member 557201946 untracked\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--git-diff",
+        "HEAD",
+        "--include-untracked",
+        "--replacement-map",
+        "map.json",
+    ]);
+    assert_exit(&out, 0);
+    assert!(
+        regex::Regex::new(r"^member \d{9} untracked\n$")
+            .unwrap()
+            .is_match(&repo.read("new.txt"))
+    );
+    assert!(!repo.read("new.txt").contains("557201946"));
+    assert_eq!(repo.read("notes.txt"), notes);
+}
+
+#[test]
+fn the_sdk_replaces_reports_and_fails_as_the_command_does() {
+    let workflow = json!({
+        "schema_version": 1,
+        "steps": {
+            "record": {"uses": "fields", "with": {"fields": [{"path": "**.name", "label": "PATIENT"}, {"path": "**.note", "label": "NOTE"}, {"path": "**.code", "label": "UNRULED"}]}},
+            "codes": {"uses": "patterns", "with": {"regexes": [{"regex": "SECRET-[A-Z]{4}", "label": "CODE"}]}},
+            "words": {"uses": "patterns", "needs": ["codes"], "with": {"regexes": [{"regex": "BETA", "label": "WORD"}]}}
+        },
+        "replace": {
+            "PATIENT": {"with": "name"},
+            "NOTE": {"with": "remove"},
+            "CODE": {"with": "token", "token": "[code]"}
+        }
+    });
+    let map = "{\"Wilder Ashgrove\": \"Faye Cresswell\", \"Wilder\": \"Faye\", \"Ashgrove\": \"Cresswell\"}\n";
+    let files = [
+        (
+            "docs/r.json",
+            "{\"name\": \"Wilder Ashgrove\", \"note\": \"x y\", \"code\": \"Q-1\"}\n",
+        ),
+        (
+            "docs/n.md",
+            "Ashgrove, Wilder and SECRET-BETABETA here; WILDER.\n",
+        ),
+    ];
+    let (cli, sdk_repo) = (Repo::new(), Repo::new());
+    for repo in [&cli, &sdk_repo] {
+        repo.workflow("workflow.yaml", workflow.clone());
+        repo.write("map.json", map);
+        for (path, text) in files {
+            repo.write(path, text);
+        }
+    }
+    let out = cli.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "docs",
+        "--format",
+        "json",
+    ]);
+    assert_exit(&out, 1);
+    let options = sdk::ReplaceOptions {
+        workflow: "workflow.yaml".into(),
+        replacement_map: Some("map.json".into()),
+        input: sdk::ReplaceInput::Paths(vec![sdk_repo.root().join("docs")]),
+    };
+    let result = sdk::replace(sdk_repo.root(), &sdk_repo.settings(), &options).unwrap();
+    assert_eq!(result.exit_code(), 1);
+    let rows: Vec<Value> = stdout(&out)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let (summary, printed) = rows.split_last().unwrap();
+    assert_eq!(
+        printed.to_vec(),
+        result
+            .findings
+            .iter()
+            .map(|r| serde_json::to_value(r).unwrap())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(summary["summary"]["replaced"], result.replaced);
+    assert_eq!(summary["summary"]["changed"], json!(result.changed));
+    let labels: BTreeSet<&str> = result
+        .findings
+        .iter()
+        .map(|r| r.finding.label.as_str())
+        .collect();
+    assert_eq!(labels, BTreeSet::from(["UNRULED", "WORD"]));
+    for (path, _) in files {
+        assert_eq!(cli.read(path), sdk_repo.read(path), "{path}");
+    }
+    assert_eq!(
+        cli.read("docs/n.md"),
+        "Cresswell, Faye and [code]BETA here; FAYE.\n"
+    );
+    assert_eq!(cli.read("map.json"), sdk_repo.read("map.json"));
+    let printed_fakes = stdout(&cli.cli(&["fakes", "--replacement-map", "map.json"]));
+    assert_eq!(
+        printed_fakes.lines().collect::<Vec<_>>(),
+        sdk::fakes(sdk_repo.root(), Path::new("map.json")).unwrap()
+    );
+
+    let mut broken = workflow.clone();
+    broken["replace"]["CODE"] = json!({"with": "pattern", "generate": "[a-z]+"});
+    for repo in [&cli, &sdk_repo] {
+        repo.workflow("workflow.yaml", broken.clone());
+    }
+    let out = cli.cli(&["replace", "--workflow", "workflow.yaml", "docs"]);
+    assert_exit(&out, 2);
+    let error = sdk::replace(sdk_repo.root(), &sdk_repo.settings(), &options)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        String::from_utf8_lossy(&out.stderr).starts_with(&error),
+        "{error}"
+    );
+}
+
+/// A workflow that finds nothing itself, so only the map's real values are replaced.
+fn map_only() -> Value {
+    json!({
+        "schema_version": 1,
+        "steps": {"none": {"uses": "patterns", "with": {"values": [{"value": "QQQ-ABSENT", "label": "X"}]}}}
+    })
+}
+
+#[test]
+fn every_form_of_a_mapped_value_is_rewritten_and_lookalikes_are_not() {
+    let repo = Repo::new();
+    repo.workflow("workflow.yaml", map_only());
+    repo.write(
+        "map.json",
+        &json!({
+            "1984-07-09": "1990-03-14",
+            "2010-05-02": "2012-11-20",
+            "732-0198": "555-0142",
+            "(415) 732-0198": "(202) 555-0111",
+            "rowan.t@mailbox.test": "ava7@example.com",
+            "1971-04-03": "2101-01-01",
+            "1983-06-01": "2005-03-14",
+            "Kirkwood Close": "Elm Row"
+        })
+        .to_string(),
+    );
+    repo.write(
+        "forms.md",
+        "1984-07-09 | 07/09/1984 | 7/9/1984 | 07-09-1984 | 7-9-1984\n\
+         July 9, 1984 | Jul 9, 1984 | 9 July 1984 | 9 Jul 1984\n\
+         July 9th, 1984 | Jul 9th, 1984 | 9th July 1984\n\
+         July ninth, nineteen eighty-four | the ninth of July, nineteen eighty-four\n\
+         May second, two thousand ten | the second of May, two thousand ten\n\
+         call 732 0198, 415.732.0198, +1 415 732 0198, 1-415-732-0198 or four one five, seven three two, zero one nine eight\n\
+         mail ROWAN.T@MAILBOX.TEST\n\
+         not 19840709123, 41573201989, xrowan.t@mailbox.test or rowan.t@mailbox.testing\n\
+         born 1971-04-03, April third, nineteen seventy-one\n\
+         June first, nineteen eighty-three\n\
+         KIRKWOOD CLOSE, \u{212A}irkwood Close, Kirkwood Clo\u{17F}e\n",
+    );
+    // Alone in its file, a value written with letters a case-insensitive match folds to
+    // ASCII, KELVIN SIGN and LONG S, is still found.
+    repo.write("folded.md", "at \u{212A}irkwood Clo\u{17F}e\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "forms.md",
+        "folded.md",
+    ]);
+    assert_exit(&out, 1);
+    assert_eq!(repo.read("folded.md"), "at Elm Row\n");
+    assert_eq!(
+        repo.read("forms.md"),
+        "1990-03-14 | 03/14/1990 | 3/14/1990 | 03-14-1990 | 3-14-1990\n\
+         March 14, 1990 | Mar 14, 1990 | 14 March 1990 | 14 Mar 1990\n\
+         March 14th, 1990 | Mar 14th, 1990 | 14th March 1990\n\
+         March fourteenth, nineteen ninety | the fourteenth of March, nineteen ninety\n\
+         November twentieth, two thousand twelve | the twentieth of November, two thousand twelve\n\
+         call 555 0142, 202.555.0111, +1 202 555 0111, 1-202-555-0111 or two zero two, five five five, zero one one one\n\
+         mail AVA7@EXAMPLE.COM\n\
+         not 19840709123, 41573201989, xrowan.t@mailbox.test or rowan.t@mailbox.testing\n\
+         born 2101-01-01, April third, nineteen seventy-one\n\
+         March fourteenth, two thousand five\n\
+         ELM ROW, Elm Row, Elm Row\n"
+    );
+    // A fake with no spoken year leaves the spoken date as written, reported rather than missed.
+    let report = stdout(&out);
+    assert!(
+        report.contains(
+            "KNOWN_VALUE known-values \"April third, nineteen seventy-one\" (its fake cannot be written in this form)"
+        ),
+        "{report}"
+    );
+    assert!(
+        report.ends_with("1 finding(s) left in 2 source(s)\n"),
+        "{report}"
+    );
+}
+
+#[test]
+fn generated_fakes_take_every_shape_their_regex_allows() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"ids": {"uses": "patterns", "with": {"regexes": [
+                {"regex": r"ref (?<value>R-\d+)", "label": "REF"},
+                {"regex": r"tag (?<value>T\d)", "label": "TAG"},
+                {"regex": r"id(?<value>\d+)?", "label": "ID"},
+                {"regex": r"seq(?<value>\d*)", "label": "SEQ"}
+            ]}}},
+            "replace": {
+                "REF": {"with": "pattern", "generate": r"(?:ZQ|XK)-(?<n>[0-9]{3,30})\b"},
+                "TAG": {"with": "pattern", "generate": "[éü]{2}"},
+                "ID": {"with": "pattern", "generate": "[0-9]{3}"},
+                "SEQ": {"with": "pattern", "generate": "[0-9]{3}"}
+            }
+        }),
+    );
+    repo.write("ids.txt", "ref R-1 ref R-22 tag T1 id id42 seq seq7\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "ids.txt",
+    ]);
+    // A fake a step finds inside a word, as `id` then digits, is still a fake.
+    assert_exit(&out, 0);
+    let text = repo.read("ids.txt");
+    let shape = regex::Regex::new(
+        r"^ref (?:ZQ|XK)-[0-9]{3,30} ref (?:ZQ|XK)-[0-9]{3,30} tag [éü]{2} id id[0-9]{3} seq seq[0-9]{3}\n$",
+    )
+    .unwrap();
+    assert!(shape.is_match(&text), "{text}");
+    let map = repo.map();
+    // An absent or empty `value` group is no finding: only the digits were replaced.
+    assert_eq!(
+        map.keys().collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            &"R-1".to_owned(),
+            &"R-22".to_owned(),
+            &"T1".to_owned(),
+            &"42".to_owned(),
+            &"7".to_owned()
+        ])
+    );
+    assert_ne!(map["R-1"], map["R-22"]);
+}
+
+#[test]
+fn a_script_that_breaks_the_protocol_fails_the_run_and_changes_nothing() {
+    let repo = Repo::new();
+    repo.write("note.txt", "MARKER here\n");
+    repo.write("map.json", "{\"Old Real\": \"Faye Cresswell\"}\n");
+    let before = repo.snapshot(&["note.txt", "map.json"]);
+    for (argument, markers, message) in [
+        (Some("protocol-2"), json!([]), "no common protocol"),
+        (Some("empty-label"), json!([]), "empty pattern label"),
+        (
+            None,
+            json!([{"text": "MARKER", "label": "MARKER", "replacement": "  "}]),
+            "empty plugin finding replacement",
+        ),
+        (
+            None,
+            json!([{"text": "MARKER", "label": "UNDECLARED"}]),
+            "invalid plugin finding span, label or score",
+        ),
+    ] {
+        let mut command = vec![json!(python()), json!(house_rule())];
+        command.extend(argument.map(|a| json!(a)));
+        repo.workflow(
+            "workflow.yaml",
+            json!({
+                "schema_version": 1,
+                "steps": {"house": {"uses": "script", "with": {"command": command, "settings": {"markers": markers}}}},
+                "replace": {"MARKER": {"with": "token", "token": "[m]"}}
+            }),
+        );
+        let out = repo.cli(&[
+            "replace",
+            "--workflow",
+            "workflow.yaml",
+            "--replacement-map",
+            "map.json",
+            "note.txt",
+        ]);
+        assert_exit(&out, 2);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(message), "{message}: {stderr}");
+        assert_eq!(repo.snapshot(&["note.txt", "map.json"]), before);
+    }
+}
+
+#[test]
+fn structured_files_stay_valid_or_report_what_cannot_be_written() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {
+                "named": {"uses": "patterns", "with": {
+                    "values": [
+                        {"value": "Wren Halloway", "label": "PATIENT"},
+                        {"value": "Quill Lane", "label": "PLACE"},
+                        {"value": "Fern Row", "label": "SPOT"},
+                        {"value": "Ash Vale", "label": "VALE"}
+                    ],
+                    "regexes": [{"regex": "Pike\", \"b", "label": "CROSS"}]
+                }},
+                "record": {"uses": "fields", "with": {"fields": [
+                    {"path": "**.code", "label": "CODE"},
+                    {"path": "n", "label": "NUMBER"},
+                    {"path": "flag", "label": "FLAG"},
+                    {"path": "none", "label": "FLAG"}
+                ]}},
+                "house": {"uses": "script", "with": {"command": [python(), house_rule()], "settings": {
+                    "markers": [{"text": "Mira", "label": "HOUSE", "replacement": "two\nlines"}]
+                }}}
+            },
+            "replace": {
+                "PATIENT": {"with": "name"},
+                "PLACE": {"with": "token", "token": "say \"hi\" \\ there"},
+                "CROSS": {"with": "token", "token": "[x]"},
+                "CODE": {"with": "token", "token": "[code]"},
+                "SPOT": {"with": "token", "token": "O'Neil's"},
+                "VALE": {"with": "token", "token": "Vale, Ash [x]"},
+                "NUMBER": {"with": "pattern", "generate": "[1-9][0-9]{5}"},
+                "FLAG": {"with": "token", "token": "[flag]"}
+            }
+        }),
+    );
+    repo.write(
+        "r.json",
+        "{\"a\": \"Wren Halloway\", \"p\": \"Quill Lane\", \"c\": \"Pike\", \"b\": 1, \"deep\": [{\"code\": \"Z9\"}], \"n\": 123456, \"flag\": true, \"none\": null}\n",
+    );
+    let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "--json", "r.json"]);
+    assert_exit(&out, 1);
+    let rewritten: Value = serde_json::from_str(&repo.read("r.json")).unwrap();
+    assert_eq!(rewritten["p"], "say \"hi\" \\ there");
+    assert_eq!(rewritten["c"], "Pike");
+    assert_eq!(rewritten["deep"][0]["code"], "[code]");
+    assert!(!rewritten["a"].as_str().unwrap().contains("Wren"));
+    // A number stays a number when its fake is one; other primitives become strings.
+    let number = rewritten["n"].as_u64().unwrap();
+    assert!((100_000..1_000_000).contains(&number) && number != 123_456);
+    assert_eq!(rewritten["flag"], "[flag]");
+    assert_eq!(rewritten["none"], "[flag]");
+    assert!(
+        stdout(&out)
+            .contains("CROSS patterns \"Pike\\\", \\\"b\" (it crosses the document's structure)"),
+        "{}",
+        stdout(&out)
+    );
+
+    repo.write(
+        "y.yaml",
+        "flow: {name: Wren Halloway, list: [Wren Halloway, 'Quill Lane']}\n\
+         block: |\n  Wren Halloway lives here\n\
+         folded: >\n  near Quill Lane\n\
+         anchor: &who Wren Halloway\nagain: *who\nempty:\n\
+         plain: Quill Lane\nquoted: 'Mira'\nspot: 'Fern Row'\nnote: |\n  Mira here\n\
+         vale: {at: Ash Vale, in: [Ash Vale, x]}\nbare: Ash Vale\n",
+    );
+    let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "y.yaml"]);
+    assert_exit(&out, 1);
+    let yaml = repo.read("y.yaml");
+    let parsed: Value = serde_saphyr::from_str(&yaml).unwrap();
+    let fake = parsed["flow"]["name"].as_str().unwrap().to_owned();
+    assert!(!fake.contains("Wren"), "{yaml}");
+    assert_eq!(parsed["flow"]["list"], json!([fake, "say \"hi\" \\ there"]));
+    assert_eq!(parsed["block"], format!("{fake} lives here\n"));
+    assert_eq!(parsed["folded"], "near say \"hi\" \\ there\n");
+    assert_eq!(parsed["anchor"], fake);
+    assert_eq!(parsed["again"], fake);
+    assert_eq!(parsed["empty"], Value::Null);
+    assert_eq!(parsed["plain"], "say \"hi\" \\ there");
+    assert_eq!(parsed["quoted"], "Mira");
+    assert_eq!(parsed["spot"], "O'Neil's");
+    assert!(yaml.contains("spot: 'O''Neil''s'"), "{yaml}");
+    assert_eq!(parsed["note"], "Mira here\n");
+    // Inside `{}` or `[]` a comma or bracket ends a plain scalar, so the fake is quoted there.
+    assert_eq!(
+        parsed["vale"],
+        json!({"at": "Vale, Ash [x]", "in": ["Vale, Ash [x]", "x"]})
+    );
+    assert_eq!(parsed["bare"], "Vale, Ash [x]");
+    // A fake with a line break fits neither a single-quoted nor a block scalar.
+    assert_eq!(
+        stdout(&out)
+            .matches("HOUSE script \"Mira\" (its fake cannot be written in this scalar)")
+            .count(),
+        2,
+        "{}",
+        stdout(&out)
+    );
+
+    // What cannot be read as its format, or from stdin, is refused before anything is written,
+    // even where no step reads its structure and nothing in it would be replaced.
+    repo.write("bad.json", "{\"a\": \"no value here\",}\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--json",
+        "bad.json",
+    ]);
+    assert_exit(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("bad.json; nothing was written"));
+    assert_eq!(repo.read("bad.json"), "{\"a\": \"no value here\",}\n");
+    repo.write("k.yaml", "? [complex, key]\n: Wren Halloway\n");
+    let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "k.yaml"]);
+    assert_exit(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("as keys are not supported"));
+    assert_eq!(repo.read("k.yaml"), "? [complex, key]\n: Wren Halloway\n");
+    let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "--json", "-"]);
+    assert_exit(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot read JSON from stdin"));
+}
+
+#[test]
+fn a_fake_that_turns_out_real_is_replaced_by_a_fresh_one_of_its_kind() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"named": {"uses": "patterns", "with": {"values": [
+                {"value": "1990-03-14", "label": "DATE"},
+                {"value": "(202) 555-0111", "label": "PHONE"},
+                {"value": "ava7@example.com", "label": "EMAIL"},
+                {"value": "QX-2", "label": "CODE"},
+                {"value": "Q-7", "label": "CODE"}
+            ]}}},
+            "replace": {
+                "DATE": {"with": "date"},
+                "PHONE": {"with": "phone"},
+                "EMAIL": {"with": "email"},
+                "CODE": {"with": "pattern", "generate": "QX-[3-9]"}
+            }
+        }),
+    );
+    // Each earlier fake is one of the values this run finds as real.
+    repo.write(
+        "map.json",
+        &json!({
+            "1984-07-09": "1990-03-14",
+            "(415) 732-0198": "(202) 555-0111",
+            "rowan@mailbox.test": "ava7@example.com",
+            "ZK-9": "QX-2",
+            "~~~": "Q-7"
+        })
+        .to_string(),
+    );
+    repo.write(
+        "new.md",
+        "new reals: 1990-03-14 (202) 555-0111 ava7@example.com QX-2 Q-7\n",
+    );
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "new.md",
+    ]);
+    assert_exit(&out, 0);
+    let map = repo.map();
+    let reals: BTreeSet<&String> = map.keys().collect();
+    for (old, shape) in [
+        ("1984-07-09", r"^\d{4}-\d{2}-\d{2}$"),
+        ("(415) 732-0198", r"^\(\d{3}\) 555-01\d{2}$"),
+        ("rowan@mailbox.test", r"^[a-z]+\d+@example\.com$"),
+        ("ZK-9", r"^[A-Z]{2}-\d$"),
+    ] {
+        let fake = &map[old];
+        assert!(
+            regex::Regex::new(shape).unwrap().is_match(fake),
+            "{old} -> {fake}"
+        );
+        assert!(
+            !reals.contains(fake),
+            "{old} kept the real value {fake} as its fake"
+        );
+    }
+    assert_ne!(map["1984-07-09"], "1990-03-14");
+    // A value with no letter or digit to vary has no stand-in left but removal.
+    assert_eq!(map["~~~"], "[removed]");
+    assert!(!repo.read("new.md").contains("1990-03-14"));
+}
+
+#[test]
+fn collisions_and_repeats_are_reported_without_echoing_a_replaced_value() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {
+                "named": {"uses": "patterns", "with": {"values": [
+                    {"value": "Ash", "label": "A"},
+                    {"value": "ACME", "label": "ORG"},
+                    {"value": "Northwind", "label": "BRAND"},
+                    {"value": "Southwind", "label": "BRAND"}
+                ], "regexes": [{"regex": "Harbor Lane", "label": "PLACE"}]}},
+                "house": {"uses": "script", "with": {"command": [python(), house_rule()], "settings": {"markers": [
+                    {"text": "X1", "label": "HOUSE", "replacement": "Ashgrove"},
+                    {"text": "X2", "label": "HOUSE", "replacement": "ACME"},
+                    {"text": "X3", "label": "HOUSE", "replacement": "Faye Cresswell"}
+                ]}}}
+            },
+            "replace": {
+                "A": {"with": "token", "token": "[a]"},
+                "BRAND": {"with": "token", "token": "[brand]"},
+                "ORG": {"with": "token", "token": "Ash"},
+                "PLACE": {"with": "keep"}
+            }
+        }),
+    );
+    repo.write(
+        "note.md",
+        "Ash met X1 at ACME by X2 on Harbor Lane. X3 sells Northwind and Southwind.\n",
+    );
+    repo.write("map.json", "{\"Old Real\": \"Faye Cresswell\"}\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "note.md",
+    ]);
+    assert_exit(&out, 1);
+    let report = stdout(&out);
+    for line in [
+        // A step's replacement that is a real value or another value's fake, and a token
+        // that is a real value, are refused.
+        "HOUSE script \"X2\" (its step's replacement is a real value or another value's fake)",
+        "HOUSE script \"X3\" (its step's replacement is a real value or another value's fake)",
+        "ORG patterns \"ACME\" (its token is a real value)",
+        // `Ash` found again inside a step's replacement is shown without its text.
+        "A patterns \"[replaced]\" (found after replacing)",
+    ] {
+        assert!(report.contains(line), "{line} missing from {report}");
+    }
+    assert!(!report.contains("Harbor Lane"), "{report}");
+    // One token may stand for any number of values.
+    assert_eq!(
+        repo.read("note.md"),
+        "[a] met Ashgrove at ACME by X2 on Harbor Lane. X3 sells [brand] and [brand].\n"
+    );
+    assert_eq!(repo.map()["Northwind"], "[brand]");
+    assert_eq!(repo.map()["Southwind"], "[brand]");
+
+    // A plain scan honors keep as well: the label is left alone, a known real value never.
+    let out = repo.cli(&["scan", "--workflow", "workflow.yaml", "note.md"]);
+    assert_exit(&out, 1);
+    assert!(!stdout(&out).contains("PLACE"), "{}", stdout(&out));
+    repo.write("known.txt", "Harbor Lane\n");
+    let out = repo.cli(&[
+        "scan",
+        "--workflow",
+        "workflow.yaml",
+        "--known-values",
+        "known.txt",
+        "note.md",
+    ]);
+    assert!(stdout(&out).contains("\"Harbor Lane\""), "{}", stdout(&out));
+}
+
+#[test]
+fn built_in_step_settings_are_checked_before_anything_runs() {
+    let repo = Repo::new();
+    repo.write("note.txt", "nothing to see\n");
+    for (step, message) in [
+        (
+            json!({"uses": "known-values", "with": {"forms": "yes"}}),
+            "known-values accepts only",
+        ),
+        (
+            json!({"uses": "fields", "with": {"fields": [{"path": "a..b", "label": "X"}]}}),
+            "empty segment",
+        ),
+        (
+            json!({"uses": "fields", "with": {"paths": []}}),
+            "fields accepts",
+        ),
+        (
+            json!({"uses": "script", "with": {"command": []}}),
+            "script command must not be empty",
+        ),
+        (
+            json!({"uses": "script", "with": {"command": [python(), ""]}}),
+            "arguments must not be empty",
+        ),
+        (
+            json!({"uses": "script", "with": {"command": [python()], "env": {}}}),
+            "script accepts",
+        ),
+    ] {
+        repo.workflow(
+            "workflow.yaml",
+            json!({"schema_version": 1, "steps": {"step": step}}),
+        );
+        for command in ["replace", "scan"] {
+            let out = repo.cli(&[command, "--workflow", "workflow.yaml", "note.txt"]);
+            assert_exit(&out, 2);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains(message), "{command} {step}: {stderr}");
+        }
+        assert_eq!(repo.read("note.txt"), "nothing to see\n");
+    }
+}
+
+#[test]
+fn a_write_that_cannot_finish_leaves_every_file_as_it_was() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"named": {"uses": "patterns", "with": {"values": [{"value": "Wren Halloway", "label": "PATIENT"}]}}},
+            "replace": {"PATIENT": {"with": "name"}}
+        }),
+    );
+    repo.write("a.md", "Wren Halloway\n");
+    repo.write("b.md", "and Wren Halloway\n");
+    // The map's directory does not exist, so the last write would fail after the documents.
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "missing/map.json",
+        "a.md",
+        "b.md",
+    ]);
+    assert_exit(&out, 2);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("nothing was written"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(repo.read("a.md"), "Wren Halloway\n");
+    assert_eq!(repo.read("b.md"), "and Wren Halloway\n");
+    assert!(!repo.root().join("missing").exists());
+    let leftovers: Vec<_> = std::fs::read_dir(repo.root())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".oneanonymizer-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+
+    // A map that is also a document would overwrite the rewritten text with the map.
+    repo.write("both.json", "{\"Wren Halloway\": \"Faye Cresswell\"}\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "both.json",
+        "a.md",
+        "both.json",
+    ]);
+    assert_exit(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is also a document to replace"));
+    assert_eq!(
+        repo.read("both.json"),
+        "{\"Wren Halloway\": \"Faye Cresswell\"}\n"
+    );
+    assert_eq!(repo.read("a.md"), "Wren Halloway\n");
+
+    // A rewritten file keeps who may read, write and run it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &str| {
+            std::fs::metadata(repo.root().join(path))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        std::fs::set_permissions(
+            repo.root().join("a.md"),
+            std::fs::Permissions::from_mode(0o751),
+        )
+        .unwrap();
+        let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "a.md"]);
+        assert_exit(&out, 0);
+        assert!(!repo.read("a.md").contains("Wren"));
+        assert_eq!(mode("a.md"), 0o751);
+    }
+}
+
+#[test]
+fn a_git_diff_reports_a_value_that_reaches_into_an_unchanged_line() {
+    let repo = Repo::new();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(repo.root())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "--quiet"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    repo.write(".gitignore", ".data/\n.plugins/\n.fallback/\n.config/\n");
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"named": {"uses": "patterns", "with": {"regexes": [{"regex": r"Wilder\s+Ashgrove", "label": "PATIENT"}]}}},
+            "replace": {"PATIENT": {"with": "token", "token": "[patient]"}}
+        }),
+    );
+    repo.write("notes.txt", "seen by Wilder\nend\n");
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "base"]);
+    repo.write("notes.txt", "seen by Wilder\nAshgrove today\nend\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--git-diff",
+        "HEAD",
+    ]);
+    assert_exit(&out, 1);
+    assert!(
+        stdout(&out).contains("(it reaches into a line the branch did not add)"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(
+        repo.read("notes.txt"),
+        "seen by Wilder\nAshgrove today\nend\n"
+    );
+}
+
+#[test]
+fn a_rule_out_of_unused_fakes_reports_the_rest_and_keeps_those_it_made() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"named": {"uses": "patterns", "with": {"regexes": [
+                {"regex": r"\bZq[a-z]{2}\b", "label": "PATIENT"},
+                {"regex": r"\b\d{3}-\d{4}\b", "label": "PHONE"},
+                {"regex": r"Tobiah Halloway", "label": "PATIENT"}
+            ]}}},
+            "replace": {"PATIENT": {"with": "name"}, "PHONE": {"with": "phone"}}
+        }),
+    );
+    // More one-word names than the given-name list holds.
+    let names: Vec<String> = (0..45)
+        .map(|i| format!("Zq{}{}", (b'a' + i / 26) as char, (b'a' + i % 26) as char))
+        .collect();
+    // Every fictional seven-digit number is already another value's fake, and `Tobiah`'s
+    // fake is a token, which no fake full name can be built from.
+    let mut map: BTreeMap<String, String> = (0..100)
+        .map(|i| (format!("R{i}"), format!("555-01{i:02}")))
+        .collect();
+    map.insert("Tobiah".into(), "[t]".into());
+    repo.write("map.json", &serde_json::to_string(&map).unwrap());
+    repo.write(
+        "roster.md",
+        &format!("{}\ncall 732-0198\nTobiah Halloway\n", names.join(" ")),
+    );
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "roster.md",
+        "--format",
+        "json",
+    ]);
+    assert_exit(&out, 1);
+    let rows: Vec<Value> = stdout(&out)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|row: &Value| row.get("label").is_some())
+        .collect();
+    let reasons = |reason: &str| rows.iter().filter(|r| r["reason"] == reason).count();
+    assert_eq!(reasons("no unused fake name was found"), 5, "{rows:?}");
+    assert_eq!(
+        reasons("no unused fictional number was found"),
+        1,
+        "{rows:?}"
+    );
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    let after = repo.map();
+    let named: Vec<&String> = names.iter().filter(|n| after.contains_key(*n)).collect();
+    assert_eq!(named.len(), 40);
+    let fakes: BTreeSet<&String> = named.iter().map(|n| &after[*n]).collect();
+    assert_eq!(fakes.len(), 40, "two names share a fake");
+    // The full name has no fake of its own, yet each of its words is replaced by its own.
+    assert!(!after.contains_key("Tobiah Halloway"));
+    let roster = repo.read("roster.md");
+    assert!(
+        roster.ends_with(&format!("\ncall 732-0198\n[t] {}\n", after["Halloway"])),
+        "{roster}"
+    );
+}
+
+#[test]
+fn a_date_whose_every_nearby_date_is_taken_is_reported_and_left() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"born": {"uses": "patterns", "with": {"regexes": [
+                {"regex": r"born (?<value>\d{4}-\d{2}-\d{2})", "label": "BIRTH_DATE"}
+            ]}}},
+            "replace": {"BIRTH_DATE": {"with": "date"}}
+        }),
+    );
+    // Every date a fake is drawn from, 30 to 1500 days either side, is another value's fake.
+    let (year, month, day) = (1984, 7, 9);
+    let days_from_civil = |y: i64, m: i64, d: i64| {
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+        era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy
+    };
+    let civil_from_days = |z: i64| {
+        let z = z + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        (yoe + era * 400 + i64::from(m <= 2), m, d)
+    };
+    let real = days_from_civil(year, month, day) - 719_468;
+    let map: BTreeMap<String, String> = (-1500i64..=1500)
+        .filter(|offset| offset.abs() >= 30)
+        .map(|offset| {
+            let (y, m, d) = civil_from_days(real + offset);
+            (format!("R{offset}"), format!("{y:04}-{m:02}-{d:02}"))
+        })
+        .collect();
+    assert_eq!(map["R30"], "1984-08-08");
+    repo.write("map.json", &serde_json::to_string(&map).unwrap());
+    repo.write("note.md", "born 1984-07-09\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "note.md",
+    ]);
+    assert_exit(&out, 1);
+    assert!(
+        stdout(&out)
+            .contains("BIRTH_DATE patterns \"1984-07-09\" (no unused fake date was found near it)"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(repo.read("note.md"), "born 1984-07-09\n");
+}
+
+/// A script named by a path relative to the repository root runs from any directory in it.
+#[cfg(unix)]
+#[test]
+fn a_script_named_by_a_relative_path_runs_from_a_nested_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new();
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(repo.root())
+        .output()
+        .unwrap();
+    assert!(git.status.success());
+    repo.write(
+        "tools/rule",
+        &format!(
+            "#!/usr/bin/env python3\n{}",
+            std::fs::read_to_string(house_rule()).unwrap()
+        ),
+    );
+    let rule = repo.root().join("tools/rule");
+    std::fs::set_permissions(&rule, std::fs::Permissions::from_mode(0o755)).unwrap();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"house": {"uses": "script", "with": {"command": ["tools/rule"], "settings": {
+                "markers": [{"text": "Quorra", "label": "MARKER"}]
+            }}}},
+            "replace": {"MARKER": {"with": "token", "token": "[marker]"}}
+        }),
+    );
+    repo.write("notes/deep/visit.txt", "Quorra came by.\n");
+    let out = repo.cli_in(
+        "notes/deep",
+        &[
+            "replace",
+            "--workflow",
+            "../../workflow.yaml",
+            "--replacement-map",
+            "../../map.json",
+            "visit.txt",
+        ],
+    );
+    assert_exit(&out, 0);
+    assert_eq!(repo.read("notes/deep/visit.txt"), "[marker] came by.\n");
+}
+
+/// Small `generate` spaces are listed whole, alternatives and optional parts included; a name
+/// of three or four words gets a fake of as many, each word its own pair; a spoken number
+/// with a country code and `oh` keeps its length and is the same value as its digits.
+#[test]
+fn listed_fakes_long_names_and_spoken_country_codes_are_replaced_whole() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"named": {"uses": "patterns", "with": {
+                "values": [
+                    {"value": "Wren Ada Halloway", "label": "PATIENT"},
+                    {"value": "Corin Bea Mae Ashgrove", "label": "PATIENT"},
+                    {"value": "one five five five oh one two three four five six", "label": "PHONE"}
+                ],
+                "regexes": [{"regex": r"code (?<value>q\d)", "label": "CODE"}]
+            }}},
+            "replace": {
+                "PATIENT": {"with": "name"},
+                "PHONE": {"with": "phone"},
+                "CODE": {"with": "pattern", "generate": "(ab|cd)x?"}
+            }
+        }),
+    );
+    let spoken = "one five five five oh one two three four five six";
+    let old = format!(
+        "Wren Ada Halloway and Halloway, Wren Ada; Corin Bea Mae Ashgrove. Ada.\n\
+         Call {spoken} or 555-012-3456.\ncode q1 code q2 code q3 code q4 code q5 code q6\n"
+    );
+    repo.write("note.txt", &old);
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "note.txt",
+    ]);
+    assert_exit(&out, 1);
+    let report = stdout(&out);
+    for code in ["q5", "q6"] {
+        assert!(
+            report.contains(&format!(
+                "CODE patterns \"{code}\" (its rule's generate gave no unused text)"
+            )),
+            "{report}"
+        );
+    }
+    let map = repo.map();
+    let codes: BTreeSet<&str> = ["q1", "q2", "q3", "q4"]
+        .iter()
+        .map(|code| map[*code].as_str())
+        .collect();
+    assert_eq!(codes, BTreeSet::from(["ab", "abx", "cd", "cdx"]));
+
+    let three: Vec<&str> = map["Wren Ada Halloway"].split(' ').collect();
+    let four: Vec<&str> = map["Corin Bea Mae Ashgrove"].split(' ').collect();
+    assert_eq!((three.len(), four.len()), (3, 4), "{map:?}");
+    for (real, fake) in ["Wren", "Ada", "Halloway"]
+        .iter()
+        .zip(&three)
+        .chain(["Corin", "Bea", "Mae", "Ashgrove"].iter().zip(&four))
+    {
+        assert_eq!(map[*real], *fake);
+    }
+    let phone = &map[spoken];
+    let digits = spoken_digits(phone);
+    assert!(phone.starts_with("one ") && digits.len() == 11, "{phone}");
+    let expected = format!(
+        "{} and {}, {} {}; {}. {}.\nCall {phone} or {}-{}-{}.\n\
+         code {} code {} code {} code {} code q5 code q6\n",
+        three.join(" "),
+        three[2],
+        three[0],
+        three[1],
+        four.join(" "),
+        three[1],
+        &digits[1..4],
+        &digits[4..7],
+        &digits[7..],
+        map["q1"],
+        map["q2"],
+        map["q3"],
+        map["q4"],
+    );
+    assert_eq!(repo.read("note.txt"), expected);
+}
+
+/// `fields` reads whole JSON and YAML files: `replace` always gives it one, while a scan of
+/// `--json` leaves, standard input or `--git-diff` lines gives it none to read.
+#[test]
+fn fields_label_whole_files_and_skip_leaves_and_diff_lines() {
+    let repo = Repo::new();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(repo.root())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "--quiet"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    repo.write(
+        ".gitignore",
+        ".data/\n.plugins/\n.fallback/\n.config/\nmap.json\n",
+    );
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"record": {"uses": "fields", "with": {"fields": [{"path": "name", "label": "PATIENT"}]}}},
+            "replace": {"PATIENT": {"with": "token", "token": "[patient]"}}
+        }),
+    );
+    repo.write("record.json", "{\"id\": 1}\n");
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "base"]);
+    let record = "{\"id\": 1,\n\"name\": \"Wren Halloway\"}\n";
+    repo.write("record.json", record);
+    for args in [
+        &[
+            "scan",
+            "--workflow",
+            "workflow.yaml",
+            "--json",
+            "record.json",
+        ][..],
+        &["scan", "--workflow", "workflow.yaml", "--git-diff", "HEAD"],
+    ] {
+        let out = repo.cli(args);
+        assert_exit(&out, 0);
+        assert!(
+            stdout(&out).starts_with("0 finding(s)"),
+            "{args:?}: {}",
+            stdout(&out)
+        );
+    }
+    let out = repo.cli_with_stdin(&["scan", "--workflow", "workflow.yaml"], record);
+    assert_exit(&out, 0);
+    assert!(stdout(&out).starts_with("0 finding(s)"), "{}", stdout(&out));
+    let out = repo.cli(&["scan", "--workflow", "workflow.yaml", "record.json"]);
+    assert_exit(&out, 1);
+    assert!(
+        stdout(&out).contains("PATIENT fields \"Wren Halloway\""),
+        "{}",
+        stdout(&out)
+    );
+    for args in [
+        &[
+            "replace",
+            "--workflow",
+            "workflow.yaml",
+            "--git-diff",
+            "HEAD",
+        ][..],
+        &[
+            "replace",
+            "--workflow",
+            "workflow.yaml",
+            "--json",
+            "record.json",
+        ],
+    ] {
+        repo.write("record.json", record);
+        let out = repo.cli(args);
+        assert_exit(&out, 0);
+        assert_eq!(
+            repo.read("record.json"),
+            "{\"id\": 1,\n\"name\": \"[patient]\"}\n",
+            "{args:?}"
+        );
+    }
+}
+
+/// With a diff, a finding left is reported only on an added line, though replacing earlier
+/// on that line or before it moved where every later line now starts.
+#[test]
+fn a_git_diff_reports_what_is_left_on_added_lines_after_replacing_moved_them() {
+    let repo = Repo::new();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(repo.root())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "--quiet"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    repo.write(
+        ".gitignore",
+        ".data/\n.plugins/\n.fallback/\n.config/\nmap.json\n",
+    );
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"found": {"uses": "patterns", "with": {
+                "values": [{"value": "Wilder Ashgrove", "label": "PATIENT"}],
+                "regexes": [{"regex": r"ZX-\d\d", "label": "UNRULED"}]
+            }}},
+            "replace": {"PATIENT": {"with": "token", "token": "[p]"}}
+        }),
+    );
+    repo.write("notes.txt", "ZX-10 stays as it was.\nZX-12 old tail\n");
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "base"]);
+    repo.write(
+        "notes.txt",
+        "ZX-10 stays as it was.\nWilder Ashgrove, Wilder Ashgrove, Wilder Ashgrove.\nZX-41 is new.\nZX-12 old tail\n",
+    );
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--git-diff",
+        "HEAD",
+        "--replacement-map",
+        "map.json",
+    ]);
+    assert_exit(&out, 1);
+    assert_eq!(
+        repo.read("notes.txt"),
+        "ZX-10 stays as it was.\n[p], [p], [p].\nZX-41 is new.\nZX-12 old tail\n"
+    );
+    let report = stdout(&out);
+    assert!(report.contains("UNRULED patterns \"ZX-41\""), "{report}");
+    // Only ZX-41 is left; a line not added, as ZX-10 and ZX-12 are, is reported in no form.
+    assert!(
+        report.ends_with("3 replacement(s) in 1 file(s); 1 finding(s) left in 1 source(s)\n"),
+        "{report}"
+    );
+}
+
+/// Replacing through a symbolic link rewrites the file it points to and keeps the link.
+#[cfg(unix)]
+#[test]
+fn replacing_through_a_link_rewrites_its_target_and_keeps_the_link() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"named": {"uses": "patterns", "with": {"values": [{"value": "Wilder Ashgrove", "label": "PATIENT"}]}}},
+            "replace": {"PATIENT": {"with": "token", "token": "[p]"}}
+        }),
+    );
+    repo.write("records/real.md", "Wilder Ashgrove\n");
+    std::os::unix::fs::symlink("records/real.md", repo.root().join("link.md")).unwrap();
+    let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "link.md"]);
+    assert_exit(&out, 0);
+    assert!(
+        std::fs::symlink_metadata(repo.root().join("link.md"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(repo.read("records/real.md"), "[p]\n");
+    let left: Vec<_> = std::fs::read_dir(repo.root().join("records"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["real.md"]);
+}
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]
