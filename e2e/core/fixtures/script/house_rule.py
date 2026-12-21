@@ -1,13 +1,21 @@
-"""A workflow's own protocol-1 rule: finds each configured marker, optionally naming its replacement."""
+"""A workflow's own protocol-1 rule: finds each configured marker, optionally naming its replacement.
+
+Its one optional argument breaks the handshake, which comes before any settings:
+`protocol-2` offers only protocol 2, and `empty-label` declares an empty label.
+"""
 import json
 import re
 import sys
 import time
 
+HELLO = sys.argv[1] if len(sys.argv) > 1 else None
+
 for line in sys.stdin:
     request = json.loads(line)
     if request["op"] == "hello":
-        print(json.dumps(dict(protocol=1, name="house-rule", version="0.0.0", labels=["HOUSE", "MARKER"])), flush=True)
+        labels = ["HOUSE", "MARKER", ""] if HELLO == "empty-label" else ["HOUSE", "MARKER"]
+        protocol = 2 if HELLO == "protocol-2" else 1
+        print(json.dumps(dict(protocol=protocol, name="house-rule", version="0.0.0", labels=labels)), flush=True)
     elif request["op"] == "shutdown":
         break
     else:

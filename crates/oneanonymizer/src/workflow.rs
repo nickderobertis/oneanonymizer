@@ -69,36 +69,11 @@ pub(crate) enum Extent {
     Narrowed,
 }
 
-/// A real value a scan is given, with what a replacement map holds for it.
+/// A real value a scan is given, named or from a replacement map, found in every form a
+/// step looks for whether or not its fake can be written there.
 #[derive(Debug, Clone)]
 pub(crate) struct KnownValue {
     pub(crate) real: String,
-    pub(crate) stand_in: StandIn,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum StandIn {
-    /// Given as real with no replacement, as through `--known-values`.
-    Unmapped,
-    Fake(String),
-    /// Deleted wherever it was written: the map's `[removed]`.
-    Removed,
-}
-impl StandIn {
-    /// What a replacement map's value for a real value means.
-    pub(crate) fn of(fake: String) -> Self {
-        if fake == forms::REMOVED {
-            Self::Removed
-        } else {
-            Self::Fake(fake)
-        }
-    }
-    fn as_fake(&self) -> Option<&str> {
-        match self {
-            Self::Unmapped => None,
-            Self::Fake(fake) => Some(fake),
-            Self::Removed => Some(forms::REMOVED),
-        }
-    }
 }
 /// Whether known values are found only as written, or in every form `replace` writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -595,7 +570,7 @@ fn known_form_hits(
     let label = Label::try_from("KNOWN_VALUE".to_owned())?;
     let matchers = known
         .iter()
-        .map(|value| forms::Matcher::new(&value.real, value.stand_in.as_fake()))
+        .map(|value| forms::Matcher::new(&value.real, None))
         .collect::<Result<Vec<_>>>()?;
     for input in inputs {
         for matcher in &matchers {
@@ -916,15 +891,11 @@ pub fn scan(
                 .filter(|s| !s.trim().is_empty())
                 .map(|real| KnownValue {
                     real: real.to_owned(),
-                    stand_in: StandIn::Unmapped,
                 }),
         );
     }
     for map in read_maps(root, &options.replacement_maps)? {
-        known.extend(map.into_iter().map(|(real, fake)| KnownValue {
-            real,
-            stand_in: StandIn::of(fake),
-        }));
+        known.extend(map.into_keys().map(|real| KnownValue { real }));
     }
     let detected = execute(
         root,

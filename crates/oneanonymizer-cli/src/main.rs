@@ -210,6 +210,7 @@ fn run_replace(
             workflow: cwd.join(replace.workflow),
             replacement_map: replace.replacement_map.map(|p| cwd.join(p)),
             input: match (replace.json, replace.git_diff) {
+                (Some(json), _) if json.as_os_str() == "-" => sdk::ReplaceInput::Json(json),
                 (Some(json), _) => sdk::ReplaceInput::Json(cwd.join(json)),
                 (None, Some(base)) => sdk::ReplaceInput::GitDiff {
                     base,

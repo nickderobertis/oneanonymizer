@@ -5,12 +5,11 @@ use crate::{
     generate::Rng,
     matching::normalized,
     structured::{self, Format},
-    workflow::{
-        self, Detected, Extent, KnownValue, Mode, Origin, Rule, StandIn, ValidatedWorkflow,
-    },
+    workflow::{self, Detected, Extent, KnownValue, Mode, Origin, Rule, ValidatedWorkflow},
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
+use std::io::Write;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -390,11 +389,8 @@ struct Book {
 impl Book {
     fn known(&self) -> Vec<KnownValue> {
         self.entries
-            .iter()
-            .map(|(real, fake)| KnownValue {
-                real: real.clone(),
-                stand_in: StandIn::of(fake.clone()),
-            })
+            .keys()
+            .map(|real| KnownValue { real: real.clone() })
             .collect()
     }
     fn real_identities(&self) -> BTreeSet<Identity> {
@@ -570,11 +566,14 @@ fn answerable(
     inputs: &[Input],
     detected: Vec<Detected>,
 ) -> Result<Vec<Detected>> {
-    let fakes = book
+    let fake_texts: BTreeSet<&String> = book
         .entries
         .values()
         .filter(|fake| fake.as_str() != REMOVED)
-        .collect::<BTreeSet<_>>()
+        .collect();
+    // A fake is one wherever a step finds exactly it, even inside a word.
+    let whole_fakes: BTreeSet<String> = fake_texts.iter().map(|f| normalized(f)).collect();
+    let fakes = fake_texts
         .into_iter()
         .map(|fake| forms::Matcher::new(fake, None))
         .collect::<Result<Vec<_>>>()?;
@@ -591,6 +590,9 @@ fn answerable(
         if let Some(text) = texts.get(source) {
             d.finding.value = text[d.finding.start..d.finding.end].iter().collect();
         }
+        // Judged as its step found it: a `match` group that is a fake beside real text
+        // left as written still exposes that text.
+        let whole_fake = whole_fakes.contains(&normalized(&d.finding.value));
         if let Some(Rule::Pattern {
             matches: Some(regex),
             ..
@@ -608,9 +610,10 @@ fn answerable(
         }
         let ranges = &covered[source];
         let only_fakes = d.finding.value.chars().any(char::is_alphanumeric)
-            && (d.finding.start..d.finding.end).all(|i| {
-                !texts[source][i].is_alphanumeric() || ranges.iter().any(|r| r.contains(&i))
-            });
+            && (whole_fake
+                || (d.finding.start..d.finding.end).all(|i| {
+                    !texts[source][i].is_alphanumeric() || ranges.iter().any(|r| r.contains(&i))
+                }));
         if d.finding.value.trim().is_empty()
             || (only_fakes && d.origin != Origin::Declared && d.finding.plugin != "known-values")
         {
@@ -1055,25 +1058,57 @@ pub fn replace(
         );
     }
     let mut changed = Vec::new();
+    let mut writes = Vec::new();
     for (document, text) in documents.iter().zip(&texts) {
         if *text != document.text {
-            std::fs::write(&document.file, text)
-                .with_context(|| format!("writing {}", document.file.display()))?;
+            writes.push((document.file.clone(), text.clone()));
             changed.push(document.source.as_str().into_owned());
         }
     }
     if let Some(path) = map_path
         && (book.entries != before || !path.exists())
     {
-        std::fs::write(&path, serde_json::to_string_pretty(&book.entries)? + "\n")
-            .with_context(|| format!("writing replacement map {}", path.display()))?;
+        writes.push((path, serde_json::to_string_pretty(&book.entries)? + "\n"));
     }
+    write_all(&writes)?;
     Ok(ReplaceResult {
         findings,
         replaced: edits.iter().map(Vec::len).sum(),
         changed,
         sources: documents.len(),
     })
+}
+
+/// Write every file or none: each text is staged beside its file, keeping its permissions,
+/// and the files are replaced only once every text is staged.
+fn write_all(writes: &[(PathBuf, String)]) -> Result<()> {
+    let mut staged = Vec::new();
+    for (path, text) in writes {
+        let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        let directory = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let stage = || -> std::io::Result<tempfile::NamedTempFile> {
+            let mut file = tempfile::Builder::new()
+                .prefix(".oneanonymizer-")
+                .tempfile_in(directory)?;
+            file.write_all(text.as_bytes())?;
+            if let Ok(metadata) = std::fs::metadata(&target) {
+                file.as_file().set_permissions(metadata.permissions())?;
+            }
+            Ok(file)
+        };
+        let file =
+            stage().with_context(|| format!("writing {}; nothing was written", path.display()))?;
+        staged.push((file, target));
+    }
+    for (file, target) in staged {
+        file.persist(&target)
+            .map_err(|e| e.error)
+            .with_context(|| format!("writing {}", target.display()))?;
+    }
+    Ok(())
 }
 
 /// Every fake `replacement_map` holds, once each, never a real value or the removal marker.
