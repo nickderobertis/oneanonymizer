@@ -765,9 +765,18 @@ pub(crate) struct Hit {
     pub(crate) form: Form,
 }
 
-/// One value compiled once into a pattern per form it can be written in.
+/// One value, with a pattern per form it can be written in, each compiled only once a text
+/// holds every literal its matches must contain.
 pub(crate) struct Matcher {
-    patterns: Vec<(Regex, Form, Edge)>,
+    patterns: Vec<Lazy>,
+    fake: Option<String>,
+}
+struct Lazy {
+    pattern: Pattern,
+    /// ASCII literals, lowercase, that every match contains.
+    needles: Vec<String>,
+    /// The compiled regex, or `None` once the pattern proves unusable for the fake.
+    compiled: std::cell::OnceCell<Option<Regex>>,
 }
 /// One pattern of a matcher, with the value as that pattern finds it written.
 struct Pattern {
@@ -783,6 +792,25 @@ fn flexible(text: &str) -> String {
         .collect::<Vec<_>>()
         .join(r"[\s,.\-]+")
 }
+/// Each ASCII word of `text`, lowercase: literals any case-insensitive match contains.
+fn needles<'a>(words: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    words
+        .into_iter()
+        .filter(|w| !w.is_empty() && w.is_ascii())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+/// `text` as needles are sought in it: ASCII lowercased, with the two other characters a
+/// case-insensitive regex folds to an ASCII letter, KELVIN SIGN and LONG S, folded too.
+pub(crate) fn fold(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{212A}' => 'k',
+            '\u{17F}' => 's',
+            c => c.to_ascii_lowercase(),
+        })
+        .collect()
+}
 impl Matcher {
     /// Every form of `real`; with `fake`, only those `fake` can be written in.
     pub(crate) fn new(real: &str, fake: Option<&str>) -> Result<Self> {
@@ -794,98 +822,155 @@ impl Matcher {
             .join(r"\s+");
         anyhow::ensure!(!words.is_empty(), "known values must not be empty");
         let (kind, _) = analyze(real);
-        let mut patterns = vec![Pattern {
-            regex: format!("(?i){words}"),
-            form: Form::Exact,
-            edge: if kind == Kind::Email {
-                Edge::Email
-            } else {
-                Edge::Word
+        let mut patterns = vec![(
+            Pattern {
+                regex: format!("(?i){words}"),
+                form: Form::Exact,
+                edge: if kind == Kind::Email {
+                    Edge::Email
+                } else {
+                    Edge::Word
+                },
+                written: real.into(),
             },
-            written: real.into(),
-        }];
+            needles(real.split_whitespace()),
+        )];
         match &kind {
             Kind::Date(date) => {
                 for style in DATE_STYLES {
                     if let Some(written) = render_date(*date, style) {
                         let numeric = matches!(style, DateStyle::Iso | DateStyle::Numeric { .. });
-                        patterns.push(Pattern {
-                            regex: if numeric {
-                                regex::escape(&written)
-                            } else {
-                                format!("(?i){}", flexible(&written))
+                        let literals = if numeric {
+                            vec![written.clone()]
+                        } else {
+                            needles(tokens(&written).iter().map(|(s, e)| &written[*s..*e]))
+                        };
+                        patterns.push((
+                            Pattern {
+                                regex: if numeric {
+                                    regex::escape(&written)
+                                } else {
+                                    format!("(?i){}", flexible(&written))
+                                },
+                                form: Form::Date(style),
+                                edge: if numeric { Edge::Digits } else { Edge::Word },
+                                written,
                             },
-                            form: Form::Date(style),
-                            edge: if numeric { Edge::Digits } else { Edge::Word },
-                            written,
-                        });
+                            literals,
+                        ));
                     }
                 }
             }
             Kind::Phone(number) => {
                 let digits = number.digits();
-                patterns.push(Pattern {
-                    regex: digits
-                        .chars()
-                        .map(|c| c.to_string())
-                        .collect::<Vec<_>>()
-                        .join(r"[\s().+\-]{0,3}"),
-                    form: Form::PhoneDigits,
-                    edge: Edge::Digits,
-                    written: digits.into(),
-                });
+                patterns.push((
+                    Pattern {
+                        regex: digits
+                            .chars()
+                            .map(|c| c.to_string())
+                            .collect::<Vec<_>>()
+                            .join(r"[\s().+\-]{0,3}"),
+                        form: Form::PhoneDigits,
+                        edge: Edge::Digits,
+                        written: digits.into(),
+                    },
+                    Vec::new(),
+                ));
                 let said: Vec<&str> = digits
                     .chars()
                     .map(|c| UNITS[c.to_digit(10).unwrap_or_default() as usize])
                     .collect();
-                patterns.push(Pattern {
-                    regex: format!(
-                        "(?i){}",
-                        said.iter()
-                            .map(|w| if *w == "zero" { "(?:zero|oh)" } else { w })
-                            .collect::<Vec<_>>()
-                            .join(r"[\s,.\-]+")
-                    ),
-                    form: Form::PhoneSpoken,
-                    edge: Edge::Word,
-                    written: said.join(" "),
-                });
+                patterns.push((
+                    Pattern {
+                        regex: format!(
+                            "(?i){}",
+                            said.iter()
+                                .map(|w| if *w == "zero" { "(?:zero|oh)" } else { w })
+                                .collect::<Vec<_>>()
+                                .join(r"[\s,.\-]+")
+                        ),
+                        form: Form::PhoneSpoken,
+                        edge: Edge::Word,
+                        written: said.join(" "),
+                    },
+                    needles(said.iter().copied().filter(|w| *w != "zero")),
+                ));
             }
             Kind::Name(name) => {
                 let words = name.words();
                 let escaped: Vec<_> = words.iter().map(|w| regex::escape(w)).collect();
                 let (last, rest) = escaped.split_last().unwrap_or((&escaped[0], &[]));
                 let (said_last, said_rest) = words.split_last().unwrap_or((&words[0], &[]));
-                patterns.push(Pattern {
-                    regex: format!(r"(?i){}", escaped.join(r"\s+")),
-                    form: Form::NameForward,
-                    edge: Edge::Word,
-                    written: words.join(" "),
-                });
-                patterns.push(Pattern {
-                    regex: format!(r"(?i){last}\s*,\s*{}", rest.join(r"\s+")),
-                    form: Form::NameReversed,
-                    edge: Edge::Word,
-                    written: format!("{said_last}, {}", said_rest.join(" ")),
-                });
+                let literals = needles(words.iter().map(String::as_str));
+                patterns.push((
+                    Pattern {
+                        regex: format!(r"(?i){}", escaped.join(r"\s+")),
+                        form: Form::NameForward,
+                        edge: Edge::Word,
+                        written: words.join(" "),
+                    },
+                    literals.clone(),
+                ));
+                patterns.push((
+                    Pattern {
+                        regex: format!(r"(?i){last}\s*,\s*{}", rest.join(r"\s+")),
+                        form: Form::NameReversed,
+                        edge: Edge::Word,
+                        written: format!("{said_last}, {}", said_rest.join(" ")),
+                    },
+                    literals,
+                ));
             }
             Kind::Email | Kind::Text => {}
         }
-        let mut compiled: Vec<(Regex, Form, Edge)> = Vec::new();
-        for pattern in patterns {
-            let writable =
-                fake.is_none_or(|fake| render(fake, pattern.form, &pattern.written).is_some());
-            if writable && !compiled.iter().any(|(r, _, _)| r.as_str() == pattern.regex) {
-                compiled.push((Regex::new(&pattern.regex)?, pattern.form, pattern.edge));
+        let mut lazy: Vec<Lazy> = Vec::new();
+        for (pattern, needles) in patterns {
+            if !lazy.iter().any(|l| l.pattern.regex == pattern.regex) {
+                lazy.push(Lazy {
+                    pattern,
+                    needles,
+                    compiled: std::cell::OnceCell::new(),
+                });
             }
         }
-        Ok(Self { patterns: compiled })
+        Ok(Self {
+            patterns: lazy,
+            fake: fake.map(str::to_owned),
+        })
+    }
+
+    /// The regexes `folded` could hold a match of, compiled on first use.
+    fn candidates<'a>(&'a self, folded: &str) -> Result<Vec<(&'a Regex, Form, Edge)>> {
+        let mut usable = Vec::new();
+        for lazy in &self.patterns {
+            if !lazy.needles.iter().all(|n| folded.contains(n.as_str())) {
+                continue;
+            }
+            let pattern = &lazy.pattern;
+            if lazy.compiled.get().is_none() {
+                let writable = self
+                    .fake
+                    .as_deref()
+                    .is_none_or(|fake| render(fake, pattern.form, &pattern.written).is_some());
+                let regex = if writable {
+                    Some(Regex::new(&pattern.regex)?)
+                } else {
+                    None
+                };
+                let _ = lazy.compiled.set(regex);
+            }
+            if let Some(Some(regex)) = lazy.compiled.get() {
+                usable.push((regex, pattern.form, pattern.edge));
+            }
+        }
+        Ok(usable)
     }
 
     /// Every occurrence in `text`, earlier forms first where two cover the same place.
-    pub(crate) fn hits(&self, text: &str) -> Vec<Hit> {
+    /// `folded` is `text` through [`fold`], made once per text for every matcher.
+    pub(crate) fn hits(&self, text: &str, folded: &str) -> Result<Vec<Hit>> {
         let mut hits: Vec<Hit> = Vec::new();
-        for (pattern, form, edge) in &self.patterns {
+        for (pattern, form, edge) in self.candidates(folded)? {
             for found in pattern.find_iter(text) {
                 let before = text[..found.start()].chars().next_back();
                 let after = text[found.end()..].chars().next();
@@ -907,11 +992,11 @@ impl Matcher {
                 hits.push(Hit {
                     start: found.start(),
                     end: found.end(),
-                    form: *form,
+                    form,
                 });
             }
         }
         hits.sort_by_key(|h| h.start);
-        hits
+        Ok(hits)
     }
 }

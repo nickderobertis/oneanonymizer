@@ -1066,6 +1066,26 @@ fn sdk_cli_verbs_and_generated_contract_cannot_drift() {
     assert_eq!(serde_json::from_str::<Value>(golden).unwrap(), schemas);
 }
 
+/// The README's Rust is the SDK's examples, which every lint compiles, quoted whole.
+#[test]
+fn the_readme_quotes_the_compiled_sdk_examples() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+    let quoted: Vec<&str> = readme
+        .split("```rust\n")
+        .skip(1)
+        .map(|block| block.split("```").next().unwrap())
+        .collect();
+    let examples: Vec<String> = ["scan", "replace"]
+        .iter()
+        .map(|name| {
+            std::fs::read_to_string(root.join(format!("crates/oneanonymizer/examples/{name}.rs")))
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(quoted, examples);
+}
+
 #[test]
 fn known_value_date_and_street_variants_follow_spike_evidence() {
     let h = Harness::new();

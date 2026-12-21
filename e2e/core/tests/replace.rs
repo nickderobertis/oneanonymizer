@@ -751,6 +751,10 @@ fn a_workflow_whose_rules_cannot_load_changes_nothing() {
             "invalid generate regex",
         ),
         (
+            json!({"with": "pattern", "generate": "[a&&b]"}),
+            "matches no text",
+        ),
+        (
             json!({"with": "pattern", "match": "^rec_.+$", "generate": "[a-z]{4}"}),
             "group named value",
         ),
@@ -1297,7 +1301,9 @@ fn every_form_of_a_mapped_value_is_rewritten_and_lookalikes_are_not() {
             "732-0198": "555-0142",
             "(415) 732-0198": "(202) 555-0111",
             "rowan.t@mailbox.test": "ava7@example.com",
-            "1971-04-03": "2101-01-01"
+            "1971-04-03": "2101-01-01",
+            "1983-06-01": "2005-03-14",
+            "Kirkwood Close": "Elm Row"
         })
         .to_string(),
     );
@@ -1311,8 +1317,13 @@ fn every_form_of_a_mapped_value_is_rewritten_and_lookalikes_are_not() {
          call 732 0198, 415.732.0198, +1 415 732 0198, 1-415-732-0198 or four one five, seven three two, zero one nine eight\n\
          mail ROWAN.T@MAILBOX.TEST\n\
          not 19840709123, 41573201989, xrowan.t@mailbox.test or rowan.t@mailbox.testing\n\
-         born 1971-04-03, April third, nineteen seventy-one\n",
+         born 1971-04-03, April third, nineteen seventy-one\n\
+         June first, nineteen eighty-three\n\
+         KIRKWOOD CLOSE, \u{212A}irkwood Close, Kirkwood Clo\u{17F}e\n",
     );
+    // Alone in its file, a value written with letters a case-insensitive match folds to
+    // ASCII, KELVIN SIGN and LONG S, is still found.
+    repo.write("folded.md", "at \u{212A}irkwood Clo\u{17F}e\n");
     let out = repo.cli(&[
         "replace",
         "--workflow",
@@ -1320,8 +1331,10 @@ fn every_form_of_a_mapped_value_is_rewritten_and_lookalikes_are_not() {
         "--replacement-map",
         "map.json",
         "forms.md",
+        "folded.md",
     ]);
     assert_exit(&out, 1);
+    assert_eq!(repo.read("folded.md"), "at Elm Row\n");
     assert_eq!(
         repo.read("forms.md"),
         "1990-03-14 | 03/14/1990 | 3/14/1990 | 03-14-1990 | 3-14-1990\n\
@@ -1332,7 +1345,9 @@ fn every_form_of_a_mapped_value_is_rewritten_and_lookalikes_are_not() {
          call 555 0142, 202.555.0111, +1 202 555 0111, 1-202-555-0111 or two zero two, five five five, zero one one one\n\
          mail AVA7@EXAMPLE.COM\n\
          not 19840709123, 41573201989, xrowan.t@mailbox.test or rowan.t@mailbox.testing\n\
-         born 2101-01-01, April third, nineteen seventy-one\n"
+         born 2101-01-01, April third, nineteen seventy-one\n\
+         March fourteenth, two thousand five\n\
+         ELM ROW, Elm Row, Elm Row\n"
     );
     // A fake with no spoken year leaves the spoken date as written, reported rather than missed.
     let report = stdout(&out);
@@ -1343,7 +1358,7 @@ fn every_form_of_a_mapped_value_is_rewritten_and_lookalikes_are_not() {
         "{report}"
     );
     assert!(
-        report.ends_with("1 finding(s) left in 1 source(s)\n"),
+        report.ends_with("1 finding(s) left in 2 source(s)\n"),
         "{report}"
     );
 }
@@ -1541,7 +1556,19 @@ fn structured_files_stay_valid_or_report_what_cannot_be_written() {
         stdout(&out)
     );
 
-    // What cannot be read as its format, or from stdin, is refused before anything is written.
+    // What cannot be read as its format, or from stdin, is refused before anything is written,
+    // even where no step reads its structure and nothing in it would be replaced.
+    repo.write("bad.json", "{\"a\": \"no value here\",}\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--json",
+        "bad.json",
+    ]);
+    assert_exit(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("bad.json; nothing was written"));
+    assert_eq!(repo.read("bad.json"), "{\"a\": \"no value here\",}\n");
     repo.write("k.yaml", "? [complex, key]\n: Wren Halloway\n");
     let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "k.yaml"]);
     assert_exit(&out, 2);
@@ -1943,4 +1970,66 @@ fn a_rule_out_of_unused_fakes_reports_the_rest_and_keeps_those_it_made() {
         roster.ends_with(&format!("\ncall 732-0198\n[t] {}\n", after["Halloway"])),
         "{roster}"
     );
+}
+
+#[test]
+fn a_date_whose_every_nearby_date_is_taken_is_reported_and_left() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"born": {"uses": "patterns", "with": {"regexes": [
+                {"regex": r"born (?<value>\d{4}-\d{2}-\d{2})", "label": "BIRTH_DATE"}
+            ]}}},
+            "replace": {"BIRTH_DATE": {"with": "date"}}
+        }),
+    );
+    // Every date a fake is drawn from, 30 to 1500 days either side, is another value's fake.
+    let (year, month, day) = (1984, 7, 9);
+    let days_from_civil = |y: i64, m: i64, d: i64| {
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+        era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy
+    };
+    let civil_from_days = |z: i64| {
+        let z = z + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        (yoe + era * 400 + i64::from(m <= 2), m, d)
+    };
+    let real = days_from_civil(year, month, day) - 719_468;
+    let map: BTreeMap<String, String> = (-1500i64..=1500)
+        .filter(|offset| offset.abs() >= 30)
+        .map(|offset| {
+            let (y, m, d) = civil_from_days(real + offset);
+            (format!("R{offset}"), format!("{y:04}-{m:02}-{d:02}"))
+        })
+        .collect();
+    assert_eq!(map["R30"], "1984-08-08");
+    repo.write("map.json", &serde_json::to_string(&map).unwrap());
+    repo.write("note.md", "born 1984-07-09\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "note.md",
+    ]);
+    assert_exit(&out, 1);
+    assert!(
+        stdout(&out)
+            .contains("BIRTH_DATE patterns \"1984-07-09\" (no unused fake date was found near it)"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(repo.read("note.md"), "born 1984-07-09\n");
 }

@@ -39,7 +39,7 @@ impl ScanResult {
 pub(crate) struct Detected {
     pub(crate) finding: Finding,
     /// The text the reporting step asks to be written in its place.
-    pub(crate) replacement: Option<String>,
+    pub(crate) replacement: Option<Replacement>,
     pub(crate) origin: Origin,
     pub(crate) extent: Extent,
 }
@@ -70,10 +70,29 @@ pub(crate) enum Extent {
 }
 
 /// A real value a scan is given, named or from a replacement map, found in every form a
-/// step looks for whether or not its fake can be written there.
+/// step looks for whether or not its fake can be written there; never blank.
 #[derive(Debug, Clone)]
 pub(crate) struct KnownValue {
-    pub(crate) real: String,
+    real: String,
+}
+impl KnownValue {
+    pub(crate) fn new(real: String) -> Option<Self> {
+        (!real.trim().is_empty()).then_some(Self { real })
+    }
+    pub(crate) fn real(&self) -> &str {
+        &self.real
+    }
+}
+/// The text a step asks to be written in place of a finding; never blank.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Replacement(String);
+impl Replacement {
+    pub(crate) fn new(text: String) -> Option<Self> {
+        (!text.trim().is_empty()).then_some(Self(text))
+    }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 /// Whether known values are found only as written, or in every form `replace` writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -188,7 +207,6 @@ impl std::ops::Deref for GraphStep {
     }
 }
 
-/// One label's replacement, its regexes compiled.
 /// A `token` rule's text, never blank.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Token(String);
@@ -202,6 +220,7 @@ impl Token {
     }
 }
 
+/// One label's replacement, its regexes compiled.
 pub(crate) enum Rule {
     Name,
     Date,
@@ -409,13 +428,15 @@ pub(crate) fn prepare(
 pub(crate) fn read_map(path: &Path) -> Result<ReplacementMap> {
     let map: ReplacementMap =
         serde_json::from_value(crate::strict_json::parse(&std::fs::read_to_string(path)?)?)?;
+    let reals: BTreeSet<String> = map.keys().map(|key| normalized(key)).collect();
     for (real, fake) in &map {
+        let fake = normalized(fake);
         ensure!(
-            !normalized(real).is_empty() && !normalized(fake).is_empty(),
+            !normalized(real).is_empty() && !fake.is_empty(),
             "replacement map values must not be empty"
         );
         ensure!(
-            !map.keys().any(|key| normalized(key) == normalized(fake)),
+            !reals.contains(&fake),
             "replacement map fake equals a real value"
         );
     }
@@ -591,11 +612,12 @@ fn known_form_hits(
     let label = Label::try_from("KNOWN_VALUE".to_owned())?;
     let matchers = known
         .iter()
-        .map(|value| forms::Matcher::new(&value.real, None))
+        .map(|value| forms::Matcher::new(value.real(), None))
         .collect::<Result<Vec<_>>>()?;
     for input in inputs {
+        let folded = forms::fold(&input.text);
         for matcher in &matchers {
-            for hit in matcher.hits(&input.text) {
+            for hit in matcher.hits(&input.text, &folded)? {
                 findings.push(crate::matching::finding(
                     input,
                     input.text[..hit.start].chars().count(),
@@ -619,7 +641,7 @@ fn known_hits(
     if forms == Forms::Every {
         known_form_hits(inputs, known, plugin)
     } else {
-        let values: Vec<String> = known.iter().map(|k| k.real.clone()).collect();
+        let values: Vec<String> = known.iter().map(|k| k.real().to_owned()).collect();
         known_value_hits(inputs, &values, plugin)
     }
 }
@@ -909,14 +931,11 @@ pub fn scan(
         known.extend(
             std::fs::read_to_string(root.join(path))?
                 .lines()
-                .filter(|s| !s.trim().is_empty())
-                .map(|real| KnownValue {
-                    real: real.to_owned(),
-                }),
+                .filter_map(|real| KnownValue::new(real.to_owned())),
         );
     }
     for map in read_maps(root, &options.replacement_maps)? {
-        known.extend(map.into_keys().map(|real| KnownValue { real }));
+        known.extend(map.into_keys().filter_map(KnownValue::new));
     }
     let detected = execute(
         root,
@@ -929,7 +948,7 @@ pub fn scan(
     )?;
     let identities = known
         .iter()
-        .map(|k| forms::primary_identity(&k.real))
+        .map(|k| forms::primary_identity(k.real()))
         .collect();
     Ok(ScanResult {
         findings: without_kept(&workflow, detected, &identities)

@@ -53,12 +53,12 @@ impl Generator {
             &regex_syntax::parse(pattern)
                 .with_context(|| format!("invalid generate regex {pattern:?}"))?,
         );
+        let count = count(&hir);
+        ensure!(count > 0, "generate regex {pattern:?} matches no text");
         ensure!(
             hir.properties().maximum_len().is_some(),
             "generate regex {pattern:?} has no length limit; bound every repetition, as in [a-z0-9]{{12}}"
         );
-        let count = count(&hir);
-        ensure!(count > 0, "generate regex {pattern:?} matches no text");
         Ok(Self {
             whole: Regex::new(&format!("^(?:{pattern})$"))?,
             hir,

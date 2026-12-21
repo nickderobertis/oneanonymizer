@@ -32,7 +32,7 @@ steps:
   known:
     uses: known-values             # runs on every scan given real values, named or not
     with: {forms: true}            # also find each value's other written forms
-replace:                           # `oneanonymizer replace` only; a label with no rule is reported
+replace:                           # how `replace` rewrites each label; a label with no rule is reported
   PATIENT: {with: name}            # a fake person, in every form the name is written
   MRN: {with: pattern, generate: 'MRN-\d{7}'}                 # every repetition bounded
   MEMBER_ID: {with: pattern, match: '^QX-(?P<value>\d{6})$', generate: '9\d{5}'}

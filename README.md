@@ -31,11 +31,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         workflow: Some("workflow.yaml".into()),
         ..Default::default()
     };
-    let result = scan(root, &settings, &[Input {
-        source: "<stdin>".into(),
-        text: "synthetic example".into(),
-        line: None,
-    }], &options)?;
+    let result = scan(
+        root,
+        &settings,
+        &[Input {
+            source: "<stdin>".into(),
+            text: "synthetic example".into(),
+            line: None,
+        }],
+        &options,
+    )?;
     for finding in &result.findings {
         println!("{}: {}", finding.label, finding.value);
     }
@@ -57,15 +62,27 @@ use std::{collections::BTreeMap, path::Path};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new(".");
     let settings = config_show(root, &BTreeMap::new())?;
-    let result = replace(root, &settings, &ReplaceOptions {
-        workflow: "workflow.yaml".into(),
-        replacement_map: Some("map.json".into()),
-        input: ReplaceInput::Paths(vec!["notes".into()]),
-    })?;
+    let result = replace(
+        root,
+        &settings,
+        &ReplaceOptions {
+            workflow: "workflow.yaml".into(),
+            replacement_map: Some("map.json".into()),
+            input: ReplaceInput::Paths(vec!["notes".into()]),
+        },
+    )?;
     for left in &result.findings {
-        println!("{}: {} ({})", left.finding.label, left.finding.value, left.reason);
+        println!(
+            "{}: {} ({})",
+            left.finding.label,
+            left.finding.value,
+            left.message()
+        );
     }
-    println!("{} fake(s) in the map", fakes(root, Path::new("map.json"))?.len());
+    println!(
+        "{} fake(s) in the map",
+        fakes(root, Path::new("map.json"))?.len()
+    );
     std::process::exit(result.exit_code());
 }
 ```

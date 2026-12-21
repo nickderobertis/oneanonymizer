@@ -520,7 +520,7 @@ impl Session {
         id: &RequestId,
         settings: &BTreeMap<String, Value>,
         labels: &[Label],
-    ) -> Result<Vec<(Finding, Option<String>)>> {
+    ) -> Result<Vec<(Finding, Option<crate::workflow::Replacement>)>> {
         self.send(&PluginRequest::Detect {
             protocol: 1,
             id: id.as_str().into(),
@@ -543,13 +543,16 @@ impl Session {
                         && labels.contains(&label),
                     "invalid plugin finding span, label or score"
                 );
-                ensure!(
-                    f.replacement.as_ref().is_none_or(|r| !r.trim().is_empty()),
-                    "empty plugin finding replacement"
-                );
+                let replacement = f
+                    .replacement
+                    .map(|text| {
+                        crate::workflow::Replacement::new(text)
+                            .context("empty plugin finding replacement")
+                    })
+                    .transpose()?;
                 Ok((
                     crate::matching::finding(input, f.start, f.end, &label, &self.name, f.score),
-                    f.replacement,
+                    replacement,
                 ))
             })
             .collect()

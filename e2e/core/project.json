@@ -41,6 +41,8 @@
         "{workspaceRoot}/Cargo.lock",
         "{workspaceRoot}/.github/ci-tool-versions",
         "{workspaceRoot}/rust-toolchain.toml",
+        "{workspaceRoot}/README.md",
+        "{workspaceRoot}/docs/contract.md",
         {
           "runtime": "node -p process.platform"
         }

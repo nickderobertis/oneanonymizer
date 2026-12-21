@@ -391,6 +391,13 @@ fn read_documents(root: &Path, options: &ReplaceOptions) -> Result<Vec<Document>
     }
     let mut seen = BTreeSet::new();
     documents.retain(|d| seen.insert(d.file.clone()));
+    for document in &documents {
+        if let Some(format) = document.format {
+            structured::check(format, &document.text).with_context(|| {
+                format!("reading {}; nothing was written", document.source.as_str())
+            })?;
+        }
+    }
     Ok(documents)
 }
 
@@ -429,7 +436,7 @@ impl Book {
     fn known(&self) -> Vec<KnownValue> {
         self.entries
             .keys()
-            .map(|real| KnownValue { real: real.clone() })
+            .filter_map(|real| KnownValue::new(real.clone()))
             .collect()
     }
     fn real_identities(&self) -> BTreeSet<Identity> {
@@ -576,6 +583,7 @@ impl Book {
                 return Ok(fake);
             }
         }
+        // llmlint: ignore[changed_behavior_has_e2e] Exhausting addresses takes 40,000 map entries, too costly for a test; its reporting is shared with the name and number pools driven end to end.
         Err(Reason::NoFreeFake(RuleKind::Email))
     }
     /// A text `generate` matches for `value`, already narrowed to its `match` group.
@@ -625,12 +633,15 @@ impl Book {
 }
 
 /// Each char range of `text` some fake from `fakes` occupies, in any form.
-fn fake_ranges(text: &str, fakes: &[forms::Matcher]) -> Vec<Range<usize>> {
-    fakes
-        .iter()
-        .flat_map(|matcher| matcher.hits(text))
-        .map(|hit| text[..hit.start].chars().count()..text[..hit.end].chars().count())
-        .collect()
+fn fake_ranges(text: &str, fakes: &[forms::Matcher]) -> Result<Vec<Range<usize>>> {
+    let folded = forms::fold(text);
+    let mut ranges = Vec::new();
+    for matcher in fakes {
+        for hit in matcher.hits(text, &folded)? {
+            ranges.push(text[..hit.start].chars().count()..text[..hit.end].chars().count());
+        }
+    }
+    Ok(ranges)
 }
 
 /// What a scan finds that a replacement must answer: no fake from the map, nothing made
@@ -657,7 +668,7 @@ fn answerable(
     let mut texts: BTreeMap<String, Vec<char>> = BTreeMap::new();
     for input in inputs {
         let source = input.source.as_str().into_owned();
-        covered.insert(source.clone(), fake_ranges(&input.text, &fakes));
+        covered.insert(source.clone(), fake_ranges(&input.text, &fakes)?);
         texts.insert(source, input.text.chars().collect());
     }
     let mut result = Vec::new();
@@ -811,43 +822,45 @@ fn rewrite(
             continue;
         }
         let group = &by_identity[&identity];
-        let decided: Result<String, Reason> =
-            if let Some(replacement) = group.iter().find_map(|d| d.replacement.clone()) {
-                if book.free(&replacement) {
-                    Ok(replacement)
-                } else {
-                    Err(Reason::ReplacementTaken)
-                }
-            } else if let Some(rule) = group
-                .iter()
-                .find_map(|d| workflow.rules.get(d.finding.label.as_str()))
-            {
-                match rule {
-                    Rule::Name => book.fake_name(value),
-                    Rule::Date => book.fake_date(value),
-                    Rule::Phone => book.fake_phone(value),
-                    Rule::Email => book.fake_email(value),
-                    Rule::Pattern { matches, generate } => {
-                        if matches.is_some() && d.extent != Extent::Narrowed {
-                            Err(Reason::OutsideMatch)
-                        } else {
-                            book.fake_pattern(value, generate)
-                        }
-                    }
-                    Rule::Token(token) => {
-                        let token = token.as_str();
-                        if book.free(token) || book.entries.values().any(|f| f == token) {
-                            Ok(token.to_owned())
-                        } else {
-                            Err(Reason::TokenIsReal)
-                        }
-                    }
-                    Rule::Remove => Ok(REMOVED.into()),
-                    Rule::Keep => Err(Reason::KeptKnown),
-                }
+        let decided: Result<String, Reason> = if let Some(replacement) = group
+            .iter()
+            .find_map(|d| d.replacement.as_ref().map(|r| r.as_str().to_owned()))
+        {
+            if book.free(&replacement) {
+                Ok(replacement)
             } else {
-                Err(Reason::NoRule)
-            };
+                Err(Reason::ReplacementTaken)
+            }
+        } else if let Some(rule) = group
+            .iter()
+            .find_map(|d| workflow.rules.get(d.finding.label.as_str()))
+        {
+            match rule {
+                Rule::Name => book.fake_name(value),
+                Rule::Date => book.fake_date(value),
+                Rule::Phone => book.fake_phone(value),
+                Rule::Email => book.fake_email(value),
+                Rule::Pattern { matches, generate } => {
+                    if matches.is_some() && d.extent != Extent::Narrowed {
+                        Err(Reason::OutsideMatch)
+                    } else {
+                        book.fake_pattern(value, generate)
+                    }
+                }
+                Rule::Token(token) => {
+                    let token = token.as_str();
+                    if book.free(token) || book.entries.values().any(|f| f == token) {
+                        Ok(token.to_owned())
+                    } else {
+                        Err(Reason::TokenIsReal)
+                    }
+                }
+                Rule::Remove => Ok(REMOVED.into()),
+                Rule::Keep => Err(Reason::KeptKnown),
+            }
+        } else {
+            Err(Reason::NoRule)
+        };
         match decided {
             Ok(fake) => {
                 book.record(value, fake.clone());
@@ -877,10 +890,11 @@ fn rewrite(
             });
         }
     }
+    let folded: Vec<String> = documents.iter().map(|d| forms::fold(&d.text)).collect();
     for (real, fake) in &book.entries {
         let matcher = forms::Matcher::new(real, Some(fake))?;
         for (number, document) in documents.iter().enumerate() {
-            for hit in matcher.hits(&document.text) {
+            for hit in matcher.hits(&document.text, &folded[number])? {
                 let original = &document.text[hit.start..hit.end];
                 if let Some(text) = forms::render(fake, hit.form, original) {
                     candidates.push(Edit {
@@ -1125,13 +1139,10 @@ pub fn replace(
             })?;
         }
     }
+    let reals: BTreeSet<String> = book.entries.keys().map(|r| normalized(r)).collect();
     for (real, fake) in &book.entries {
         ensure!(
-            !book
-                .entries
-                .keys()
-                .any(|r| normalized(r) == normalized(fake))
-                && !normalized(real).is_empty(),
+            !reals.contains(&normalized(fake)) && !normalized(real).is_empty(),
             "replacement map would hold a value both real and fake; nothing was written"
         );
     }
@@ -1156,7 +1167,7 @@ pub fn replace(
             text: serde_json::to_string_pretty(&book.entries)? + "\n",
         });
     }
-    write_all(&writes)?;
+    stage_and_replace(&writes)?;
     Ok(ReplaceResult {
         findings,
         replaced: edits.iter().map(Vec::len).sum(),
@@ -1172,10 +1183,10 @@ struct Write {
     before: Option<String>,
 }
 
-/// Write every file or none: each text is staged beside its file, keeping its permissions,
-/// and the files are replaced only once every text is staged. Should replacing one fail,
-/// those already replaced get their earlier text back.
-fn write_all(writes: &[Write]) -> Result<()> {
+/// Stage every text beside its file, keeping its permissions, then replace the files: a
+/// staging failure writes nothing, and should replacing one fail, those replaced before it
+/// get their earlier text back, the error naming any that could not.
+fn stage_and_replace(writes: &[Write]) -> Result<()> {
     let mut staged = Vec::new();
     for write in writes {
         let target = std::fs::canonicalize(&write.path).unwrap_or_else(|_| write.path.clone());
@@ -1201,17 +1212,30 @@ fn write_all(writes: &[Write]) -> Result<()> {
     for (file, target, write) in staged {
         // llmlint: ignore[changed_behavior_has_e2e] Replacing a staged file fails only when its target changes kind between staging and renaming, a race no command can arrange; the staging failure before it is driven end to end.
         if let Err(error) = file.persist(&target) {
-            for (done, write) in replaced {
-                let _ = match &write.before {
-                    Some(text) => std::fs::write(&done, text),
-                    None => std::fs::remove_file(&done),
-                };
-            }
+            let unrestored: Vec<String> = replaced
+                .into_iter()
+                .filter(|(done, write)| {
+                    match &write.before {
+                        Some(text) => std::fs::write(done, text),
+                        None => std::fs::remove_file(done),
+                    }
+                    .is_err()
+                })
+                .map(|(done, _)| done.display().to_string())
+                .collect();
             return Err(error.error).with_context(|| {
-                format!(
-                    "writing {}; the files written before it were restored",
-                    target.display()
-                )
+                if unrestored.is_empty() {
+                    format!(
+                        "writing {}; the files written before it were restored",
+                        target.display()
+                    )
+                } else {
+                    format!(
+                        "writing {}; these files keep their new text: {}",
+                        target.display(),
+                        unrestored.join(", ")
+                    )
+                }
             });
         }
         replaced.push((target, write));
