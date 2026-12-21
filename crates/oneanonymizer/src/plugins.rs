@@ -413,7 +413,54 @@ impl Session {
             plugin.manifest.name,
             plugin.manifest.name
         );
-        let mut cmd = plugin_command(plugin, &env, &plugin.manifest.command)?;
+        let cmd = plugin_command(plugin, &env, &plugin.manifest.command)?;
+        let mut session = Self::spawn(cmd, settings, plugin.manifest.name.parse()?)?;
+        let value = session.hello()?;
+        let offered = value.get("protocol").cloned().unwrap_or(Value::Null);
+        ensure!(
+            offered == 1 && plugin.manifest.protocols.contains(&1),
+            "no common protocol: core [1], plugin {} [{}] (manifest {:?})",
+            session.name,
+            offered,
+            plugin.manifest.protocols
+        );
+        let hello: HelloResponse =
+            serde_json::from_value(value).context("malformed plugin handshake")?;
+        ensure!(
+            hello.name == plugin.manifest.name
+                && hello.version == plugin.manifest.version
+                && hello.labels == plugin.manifest.labels,
+            "plugin handshake does not match manifest"
+        );
+        Ok(session)
+    }
+    /// A workflow's own command speaking protocol 1, started from the repository root with
+    /// no manifest or environment; its handshake declares the labels it may report.
+    pub(crate) fn script(
+        root: &Path,
+        settings: &Settings,
+        command: &[String],
+    ) -> Result<(Self, Vec<Label>)> {
+        let (program, args) = command.split_first().context("empty script command")?;
+        let mut cmd = Command::new(program);
+        cmd.args(args).current_dir(root);
+        let mut session = Self::spawn(cmd, settings, "script".parse()?)
+            .with_context(|| format!("starting script {program}"))?;
+        let value = session.hello()?;
+        ensure!(
+            value.get("protocol") == Some(&Value::from(1)),
+            "no common protocol: core [1], script {program}"
+        );
+        let hello: HelloResponse =
+            serde_json::from_value(value).context("malformed script handshake")?;
+        let labels = hello
+            .labels
+            .into_iter()
+            .map(Label::try_from)
+            .collect::<Result<Vec<_>>>()?;
+        Ok((session, labels))
+    }
+    fn spawn(mut cmd: Command, settings: &Settings, name: PluginName) -> Result<Self> {
         for key in [
             "HTTP_PROXY",
             "HTTPS_PROXY",
@@ -440,32 +487,17 @@ impl Session {
                 }
             }
         });
-        let mut session = Self {
+        Ok(Self {
             child,
             stdin,
             lines,
             timeout: Duration::from_secs(settings.timeout()),
-            name: plugin.manifest.name.parse()?,
-        };
-        session.send(&PluginRequest::Hello { protocols: vec![1] })?;
-        let value = session.receive()?;
-        let offered = value.get("protocol").cloned().unwrap_or(Value::Null);
-        ensure!(
-            offered == 1 && plugin.manifest.protocols.contains(&1),
-            "no common protocol: core [1], plugin {} [{}] (manifest {:?})",
-            session.name,
-            offered,
-            plugin.manifest.protocols
-        );
-        let hello: HelloResponse =
-            serde_json::from_value(value).context("malformed plugin handshake")?;
-        ensure!(
-            hello.name == plugin.manifest.name
-                && hello.version == plugin.manifest.version
-                && hello.labels == plugin.manifest.labels,
-            "plugin handshake does not match manifest"
-        );
-        Ok(session)
+            name,
+        })
+    }
+    fn hello(&mut self) -> Result<Value> {
+        self.send(&PluginRequest::Hello { protocols: vec![1] })?;
+        self.receive()
     }
     fn send(&mut self, request: &PluginRequest) -> Result<()> {
         serde_json::to_writer(&mut self.stdin, request)?;
@@ -488,7 +520,7 @@ impl Session {
         id: &RequestId,
         settings: &BTreeMap<String, Value>,
         labels: &[Label],
-    ) -> Result<Vec<Finding>> {
+    ) -> Result<Vec<(Finding, Option<String>)>> {
         self.send(&PluginRequest::Detect {
             protocol: 1,
             id: id.as_str().into(),
@@ -511,8 +543,13 @@ impl Session {
                         && labels.contains(&label),
                     "invalid plugin finding span, label or score"
                 );
-                Ok(crate::matching::finding(
-                    input, f.start, f.end, &label, &self.name, f.score,
+                ensure!(
+                    f.replacement.as_ref().is_none_or(|r| !r.trim().is_empty()),
+                    "empty plugin finding replacement"
+                );
+                Ok((
+                    crate::matching::finding(input, f.start, f.end, &label, &self.name, f.score),
+                    f.replacement,
                 ))
             })
             .collect()

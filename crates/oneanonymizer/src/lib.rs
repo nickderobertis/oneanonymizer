@@ -2,10 +2,14 @@
 mod config;
 mod contract;
 mod domain;
+mod forms;
+mod generate;
 mod inputs;
 mod matching;
 mod plugins;
+mod replace;
 mod strict_json;
+mod structured;
 mod workflow;
 
 pub use config::{
@@ -15,11 +19,14 @@ pub use contract::*;
 pub use domain::{DiffBase, PluginName};
 pub use inputs::{Input, InputOptions, Source, read_inputs, repository_root};
 pub use plugins::{InstallationState, PluginStatus, plugins_check, plugins_install, plugins_list};
+pub use replace::{Remaining, ReplaceOptions, ReplaceResult, fakes, replace};
 pub use workflow::{ScanOptions, ScanResult, ignores_sync, scan, workflow_validate};
 
 /// Public SDK verbs, held in parity with the CLI's command tree by the e2e suite.
 pub const OPERATIONS: &[&str] = &[
     "scan",
+    "replace",
+    "fakes",
     "workflow validate",
     "ignores sync",
     "plugins install",

@@ -28,6 +28,41 @@ pub struct Workflow {
     pub schema_version: u32,
     // llmlint: ignore[invalid_states_unrepresentable] Workflow.steps keys are schema-1 wire step IDs; workflow validation rejects invalid IDs before constructing the execution graph. (a109/a110)
     pub steps: BTreeMap<String, Step>,
+    /// How `replace` rewrites each label's findings; a label with no rule is reported.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    // llmlint: ignore[invalid_states_unrepresentable] Workflow.replace keys are schema-1 wire labels, matched against validated finding labels. (a109/a110)
+    pub replace: BTreeMap<String, ReplaceRule>,
+}
+
+/// One label's replacement, chosen by `with`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "with", rename_all = "lowercase", deny_unknown_fields)]
+pub enum ReplaceRule {
+    /// A fake full name; a first or last name alone gets the matching part.
+    Name,
+    /// Another real date, written as the original is.
+    Date,
+    /// A number that cannot be dialled, in the original's punctuation or spoken digits.
+    Phone,
+    /// An address at a reserved domain.
+    Email,
+    /// Random text matching `generate`; with `match`, only its `value` group is replaced.
+    Pattern {
+        #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
+        // llmlint: ignore[invalid_states_unrepresentable] Schema-1 wire regex; the workflow loader compiles it and requires its value group before any step runs.
+        matches: Option<String>,
+        // llmlint: ignore[invalid_states_unrepresentable] Schema-1 wire regex; the workflow loader compiles it and refuses one without a length limit before any step runs.
+        generate: String,
+    },
+    /// This fixed text.
+    Token {
+        // llmlint: ignore[invalid_states_unrepresentable] Schema-1 wire text; the workflow loader refuses an empty token.
+        token: String,
+    },
+    /// The field emptied, or the text deleted.
+    Remove,
+    /// Left as it is and no finding, unless it is a known real value.
+    Keep,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -232,6 +267,9 @@ pub struct SpanFinding {
     // llmlint: ignore[invalid_states_unrepresentable] SpanFinding.label is a protocol-1 wire field; the session checks declared labels and span bounds before accepting it. (a109/a110)
     pub label: String,
     pub score: f64,
+    /// The text to write in place of this finding, used before its label's rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

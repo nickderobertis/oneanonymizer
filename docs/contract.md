@@ -47,6 +47,13 @@ and [layered settings](oneanonymizer.yaml). All examples use synthetic values.
         "additionalProperties": {
           "$ref": "#/$defs/Step"
         }
+      },
+      "replace": {
+        "description": "How `replace` rewrites each label's findings; a label with no rule is reported.",
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/$defs/ReplaceRule"
+        }
       }
     },
     "additionalProperties": false,
@@ -105,6 +112,137 @@ and [layered settings](oneanonymizer.yaml). All examples use synthetic values.
           }
         },
         "additionalProperties": false
+      },
+      "ReplaceRule": {
+        "description": "One label's replacement, chosen by `with`.",
+        "oneOf": [
+          {
+            "description": "A fake full name; a first or last name alone gets the matching part.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "name"
+              }
+            },
+            "required": [
+              "with"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Another real date, written as the original is.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "date"
+              }
+            },
+            "required": [
+              "with"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "A number that cannot be dialled, in the original's punctuation or spoken digits.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "phone"
+              }
+            },
+            "required": [
+              "with"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "An address at a reserved domain.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "email"
+              }
+            },
+            "required": [
+              "with"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Random text matching `generate`; with `match`, only its `value` group is replaced.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "pattern"
+              },
+              "match": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "generate": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "with",
+              "generate"
+            ]
+          },
+          {
+            "description": "This fixed text.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "token"
+              },
+              "token": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "with",
+              "token"
+            ]
+          },
+          {
+            "description": "The field emptied, or the text deleted.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "remove"
+              }
+            },
+            "required": [
+              "with"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Left as it is and no finding, unless it is a known real value.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "keep"
+              }
+            },
+            "required": [
+              "with"
+            ],
+            "additionalProperties": false
+          }
+        ]
       }
     }
   },
@@ -449,6 +587,13 @@ and [layered settings](oneanonymizer.yaml). All examples use synthetic values.
           "score": {
             "type": "number",
             "format": "double"
+          },
+          "replacement": {
+            "description": "The text to write in place of this finding, used before its label's rule.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false,

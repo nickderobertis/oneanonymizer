@@ -1,0 +1,983 @@
+//! Replace what a workflow finds by its rules, then scan the rewritten text with it again.
+use crate::{
+    DiffBase, Finding, Input, InputOptions, ReplacementMap, Settings, Source,
+    forms::{self, Form, Kind, REMOVED},
+    generate::Rng,
+    matching::normalized,
+    structured::{self, Format},
+    workflow::{self, Detected, KnownValue, Mode, Rule, ValidatedWorkflow},
+};
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+#[derive(Debug, Default, Clone)]
+pub struct ReplaceOptions {
+    pub workflow: PathBuf,
+    /// Read when it exists, and written back with every replacement this run made.
+    pub replacement_map: Option<PathBuf>,
+    pub paths: Vec<PathBuf>,
+    /// One JSON document, replaced in place.
+    pub json: Option<PathBuf>,
+    /// Replace only in the lines added since this revision, reading whole files for context.
+    pub git_diff: Option<DiffBase>,
+    /// With `git_diff`, replace in untracked files too.
+    pub include_untracked: bool,
+}
+
+/// A finding left after replacing, and why it was not replaced.
+#[derive(Debug, Clone, Serialize)]
+pub struct Remaining {
+    #[serde(flatten)]
+    pub finding: Finding,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReplaceResult {
+    /// What the scan of the rewritten text still finds.
+    pub findings: Vec<Remaining>,
+    /// How many places were rewritten.
+    pub replaced: usize,
+    /// The sources rewritten, each once.
+    pub changed: Vec<String>,
+    pub sources: usize,
+}
+impl ReplaceResult {
+    pub fn exit_code(&self) -> i32 {
+        if self.findings.is_empty() { 0 } else { 1 }
+    }
+}
+
+/// Shown in place of a remaining finding's value when the same value was replaced elsewhere.
+const REDACTED: &str = "[replaced]";
+
+const FIRST_NAMES: [&str; 40] = [
+    "Avery", "Blair", "Calla", "Darcy", "Elian", "Faye", "Gideon", "Halle", "Ivo", "Juno", "Kai",
+    "Lorna", "Milo", "Nadia", "Orrin", "Pia", "Quinn", "Rhea", "Soren", "Tamsin", "Ulric", "Vera",
+    "Wren", "Xavi", "Yara", "Zane", "Bryn", "Cleo", "Dov", "Esme", "Finn", "Greta", "Hugo", "Isla",
+    "Jory", "Kira", "Lev", "Mira", "Noel", "Opal",
+];
+const LAST_NAMES: [&str; 40] = [
+    "Ashdown",
+    "Birchall",
+    "Calloway",
+    "Dunmore",
+    "Ellery",
+    "Fairbank",
+    "Glenholm",
+    "Hartwell",
+    "Ingram",
+    "Jessop",
+    "Kestrel",
+    "Larkspur",
+    "Merriweather",
+    "Northcott",
+    "Oakhurst",
+    "Pemberton",
+    "Quarrie",
+    "Redfern",
+    "Stanmore",
+    "Thistlewood",
+    "Upton",
+    "Vantreight",
+    "Westbrook",
+    "Yardley",
+    "Zephyrine",
+    "Ambridge",
+    "Bellamy",
+    "Cresswell",
+    "Delacourt",
+    "Everleigh",
+    "Fenwick",
+    "Gallant",
+    "Holloway",
+    "Ivesdale",
+    "Juniper",
+    "Kingsley",
+    "Lockridge",
+    "Marlowe",
+    "Netherby",
+    "Ormsby",
+];
+/// Area codes in service, so a fake reads as a real number while its `555-01xx` line is
+/// one the North American Numbering Plan reserves for fiction and never connects.
+const AREA_CODES: [&str; 12] = [
+    "202", "213", "305", "312", "404", "415", "503", "602", "617", "702", "808", "919",
+];
+
+/// A file to replace in, with the characters this run may change.
+struct Document {
+    source: Source,
+    file: PathBuf,
+    text: String,
+    format: Option<Format>,
+    /// `None`: all of it.
+    editable: Option<Vec<Range<usize>>>,
+}
+impl Document {
+    fn input(&self, text: &str) -> Input {
+        Input {
+            source: self.source.clone(),
+            text: text.into(),
+            line: None,
+        }
+    }
+    fn editable(&self, range: &Range<usize>) -> bool {
+        self.editable.as_ref().is_none_or(|ranges| {
+            ranges
+                .iter()
+                .any(|r| r.start <= range.start && range.end <= r.end)
+        })
+    }
+    fn touches_editable(&self, range: &Range<usize>) -> bool {
+        self.editable.as_ref().is_none_or(|ranges| {
+            ranges
+                .iter()
+                .any(|r| r.start < range.end.max(range.start + 1) && range.start < r.end)
+        })
+    }
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .arg("--literal-pathspecs")
+        .args(args)
+        .current_dir(root)
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "git {} failed: {}",
+        args.first().copied().unwrap_or_default(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+/// Character ranges of the lines `diff --unified=0` reports added.
+fn added_ranges(text: &str, diff: &str) -> Result<Vec<Range<usize>>> {
+    let header = regex::Regex::new(r"^@@ [^+]*\+(\d+)(?:,(\d+))? @@")?;
+    let mut starts = vec![0];
+    for (index, c) in text.chars().enumerate() {
+        if c == '\n' {
+            starts.push(index + 1);
+        }
+    }
+    let length = text.chars().count();
+    let mut ranges = Vec::new();
+    for line in diff.lines() {
+        if let Some(c) = header.captures(line) {
+            let first: usize = c[1].parse()?;
+            let count: usize = c.get(2).map_or(Ok(1), |n| n.as_str().parse())?;
+            if count > 0 && first > 0 {
+                let start = starts.get(first - 1).copied().unwrap_or(length);
+                let end = starts.get(first - 1 + count).copied().unwrap_or(length);
+                ranges.push(start..end);
+            }
+        }
+    }
+    Ok(ranges)
+}
+
+fn read_documents(root: &Path, options: &ReplaceOptions) -> Result<Vec<Document>> {
+    let chosen = [
+        !options.paths.is_empty(),
+        options.json.is_some(),
+        options.git_diff.is_some(),
+    ];
+    ensure!(
+        chosen.iter().filter(|c| **c).count() == 1,
+        "replace needs exactly one of paths, a JSON file or a Git diff base"
+    );
+    ensure!(
+        !options.include_untracked || options.git_diff.is_some(),
+        "include_untracked needs a Git diff base"
+    );
+    let mut documents = Vec::new();
+    if let Some(path) = &options.json {
+        ensure!(
+            path.as_os_str() != "-",
+            "replace rewrites files in place; it cannot read JSON from stdin"
+        );
+        let file = root.join(path);
+        documents.push(Document {
+            source: Source::Path(path.clone()),
+            text: std::fs::read_to_string(&file)
+                .with_context(|| format!("reading {}", file.display()))?,
+            file,
+            format: Some(Format::Json),
+            editable: None,
+        });
+    }
+    if let Some(base) = &options.git_diff {
+        let changed = git(
+            root,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--name-only",
+                "-z",
+                base.as_ref(),
+                "--",
+            ],
+        )?;
+        for path in changed.split('\0').filter(|p| !p.is_empty()) {
+            let file = root.join(path);
+            if !file.is_file() {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading {}", file.display()))?;
+            let diff = git(
+                root,
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--unified=0",
+                    base.as_ref(),
+                    "--",
+                    path,
+                ],
+            )?;
+            documents.push(Document {
+                editable: Some(added_ranges(&text, &diff)?),
+                source: Source::Path(path.into()),
+                format: Format::of(Path::new(path)),
+                text,
+                file,
+            });
+        }
+        if options.include_untracked {
+            let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+            for path in untracked.split('\0').filter(|p| !p.is_empty()) {
+                let file = root.join(path);
+                documents.push(Document {
+                    text: std::fs::read_to_string(&file)
+                        .with_context(|| format!("reading {}", file.display()))?,
+                    source: Source::Path(path.into()),
+                    format: Format::of(Path::new(path)),
+                    file,
+                    editable: None,
+                });
+            }
+        }
+    }
+    if !options.paths.is_empty() {
+        let inputs = crate::read_inputs(
+            root,
+            &InputOptions {
+                paths: options.paths.clone(),
+                ..Default::default()
+            },
+        )?;
+        for input in inputs {
+            let Source::Path(path) = &input.source else {
+                continue;
+            };
+            documents.push(Document {
+                file: root.join(path),
+                format: Format::of(path),
+                source: input.source.clone(),
+                text: input.text,
+                editable: None,
+            });
+        }
+    }
+    let mut seen = BTreeSet::new();
+    documents.retain(|d| seen.insert(d.file.clone()));
+    Ok(documents)
+}
+
+/// The replacement map as this run grows it, and what it knows about real and fake values.
+struct Book {
+    entries: ReplacementMap,
+    /// Every identity of every real value: the map's and those this run found.
+    reals: BTreeSet<String>,
+    rng: Rng,
+}
+impl Book {
+    fn known(&self) -> Vec<KnownValue> {
+        self.entries
+            .iter()
+            .map(|(real, fake)| KnownValue {
+                real: real.clone(),
+                fake: Some(fake.clone()),
+            })
+            .collect()
+    }
+    fn real_identities(&self) -> BTreeSet<String> {
+        self.entries
+            .keys()
+            .map(|real| forms::primary_identity(real))
+            .collect()
+    }
+    /// The map's real value written the way `value` is, by identity.
+    fn lookup(&self, value: &str) -> Option<(&String, &String)> {
+        let identity = forms::primary_identity(value);
+        self.entries
+            .iter()
+            .find(|(real, _)| forms::primary_identity(real) == identity)
+    }
+    /// Whether `candidate` is no real value in any form and no fake another value holds.
+    fn free(&self, candidate: &str) -> bool {
+        let key = normalized(candidate);
+        !key.is_empty()
+            && forms::identities(candidate)
+                .iter()
+                .all(|identity| !self.reals.contains(identity))
+            && !self.entries.values().any(|fake| normalized(fake) == key)
+    }
+    fn record(&mut self, real: &str, fake: String) {
+        self.reals.extend(forms::identities(real));
+        self.entries.insert(real.trim().to_owned(), fake);
+    }
+
+    /// A fake word for one name word, reused wherever the same word was seen before.
+    fn name_word(&mut self, word: &str, last: bool) -> Option<String> {
+        if let Some((_, fake)) = self.lookup(word) {
+            return Some(fake.clone());
+        }
+        let list: &[&str] = if last { &LAST_NAMES } else { &FIRST_NAMES };
+        let free: Vec<&str> = list.iter().copied().filter(|n| self.free(n)).collect();
+        let fake = (*self.rng.pick(&free)?).to_owned();
+        self.record(word, fake.clone());
+        Some(fake)
+    }
+    fn fake_name(&mut self, value: &str) -> Result<String, String> {
+        let (words, form) = forms::parse_name(value).ok_or("under name, but no person's name")?;
+        let mut fake = Vec::new();
+        for (index, word) in words.iter().enumerate() {
+            let last = words.len() > 1 && index == words.len() - 1;
+            fake.push(
+                self.name_word(word, last)
+                    .ok_or("no unused fake name is left")?,
+            );
+        }
+        if words.len() == 1 {
+            return forms::render(&fake[0], Form::Exact, value).ok_or_else(String::new);
+        }
+        forms::render(&fake.join(" "), form, value)
+            .ok_or_else(|| "cannot be written as a name".into())
+    }
+    fn fake_date(&mut self, value: &str) -> Result<String, String> {
+        let (date, style) = forms::parse_date(value).ok_or("under date, but no date")?;
+        for _ in 0..256 {
+            let days = 30 + self.rng.below(1471) as i64;
+            let days = if self.rng.below(2) == 0 { days } else { -days };
+            let Ok(candidate) = date.checked_add(jiff::Span::new().days(days)) else {
+                continue;
+            };
+            let Some(fake) = forms::render(&candidate.to_string(), Form::Date(style), value) else {
+                continue;
+            };
+            if self.free(&fake) && self.free(&candidate.to_string()) {
+                return Ok(fake);
+            }
+        }
+        Err("no unused fake date is left near it".into())
+    }
+    fn fake_phone(&mut self, value: &str) -> Result<String, String> {
+        let (digits, form) = forms::parse_phone(value).ok_or("under phone, but no phone number")?;
+        for _ in 0..256 {
+            let line = format!("55501{:02}", self.rng.below(100));
+            let candidate = if digits.len() == 7 {
+                line
+            } else {
+                format!(
+                    "{}{line}",
+                    self.rng.pick(&AREA_CODES).copied().unwrap_or("202")
+                )
+            };
+            let Some(fake) = forms::render(&candidate, form, value) else {
+                continue;
+            };
+            if self.free(&fake) {
+                return Ok(fake);
+            }
+        }
+        Err("no unused fictional number is left".into())
+    }
+    fn fake_email(&mut self, value: &str) -> Result<String, String> {
+        for _ in 0..256 {
+            let name = self.rng.pick(&FIRST_NAMES).copied().unwrap_or("user");
+            let candidate = format!(
+                "{}{}@example.com",
+                name.to_lowercase(),
+                self.rng.below(1000)
+            );
+            let fake = forms::render(&candidate, Form::Exact, value).unwrap_or(candidate);
+            if self.free(&fake) {
+                return Ok(fake);
+            }
+        }
+        Err("no unused fake address is left".into())
+    }
+    fn fake_pattern(
+        &mut self,
+        value: &str,
+        matches: Option<&regex::Regex>,
+        generate: &crate::generate::Generator,
+    ) -> Result<String, String> {
+        let value = value.trim();
+        let (prefix, original, suffix) = match matches {
+            None => ("", value, ""),
+            Some(regex) => {
+                let group = regex
+                    .captures(value)
+                    .and_then(|c| c.name("value"))
+                    .ok_or("does not fit its rule's match")?;
+                (
+                    &value[..group.start()],
+                    group.as_str(),
+                    &value[group.end()..],
+                )
+            }
+        };
+        let mut rng = Rng::new();
+        let fake = generate
+            .fresh(&mut rng, |text| {
+                text == original || !self.free(&format!("{prefix}{text}{suffix}"))
+            })
+            .ok_or("its rule's generate has no unused text left")?;
+        Ok(format!("{prefix}{fake}{suffix}"))
+    }
+    /// A stand-in for a fake no longer usable, drawn by the kind of value it replaced.
+    fn refresh(&mut self, real: &str) -> String {
+        let attempt = match forms::analyze(real).0 {
+            Kind::Name(_) => self.fake_name(real),
+            Kind::Date(_) => self.fake_date(real),
+            Kind::Phone(_) => self.fake_phone(real),
+            Kind::Email => self.fake_email(real),
+            Kind::Text => Err(String::new()),
+        };
+        if let Ok(fake) = attempt {
+            return fake;
+        }
+        for _ in 0..256 {
+            let fake: String = real
+                .chars()
+                .map(|c| {
+                    let mut pick =
+                        |from: u8, count: u128| char::from(from + self.rng.below(count) as u8);
+                    match c {
+                        'a'..='z' => pick(b'a', 26),
+                        'A'..='Z' => pick(b'A', 26),
+                        '0'..='9' => pick(b'0', 10),
+                        c => c,
+                    }
+                })
+                .collect();
+            if fake != real && self.free(&fake) {
+                return fake;
+            }
+        }
+        REMOVED.into()
+    }
+}
+
+/// Each char range of `text` some fake from `fakes` occupies, in any form.
+fn fake_ranges(text: &str, fakes: &[forms::Matcher]) -> Vec<Range<usize>> {
+    fakes
+        .iter()
+        .flat_map(|matcher| matcher.hits(text))
+        .map(|hit| text[..hit.start].chars().count()..text[..hit.end].chars().count())
+        .collect()
+}
+
+/// What a scan finds that a replacement must answer: no fake from the map, nothing made
+/// only of fakes, and nothing a `keep` rule leaves alone, each with its value read from the
+/// unmasked text.
+fn answerable(
+    workflow: &ValidatedWorkflow,
+    book: &Book,
+    inputs: &[Input],
+    detected: Vec<Detected>,
+) -> Result<Vec<Detected>> {
+    let fakes = book
+        .entries
+        .values()
+        .filter(|fake| fake.as_str() != REMOVED)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|fake| forms::Matcher::new(fake, None))
+        .collect::<Result<Vec<_>>>()?;
+    let mut covered: BTreeMap<String, Vec<Range<usize>>> = BTreeMap::new();
+    let mut texts: BTreeMap<String, Vec<char>> = BTreeMap::new();
+    for input in inputs {
+        let source = input.source.as_str().into_owned();
+        covered.insert(source.clone(), fake_ranges(&input.text, &fakes));
+        texts.insert(source, input.text.chars().collect());
+    }
+    let mut result = Vec::new();
+    for mut d in detected {
+        let source = &d.finding.source;
+        if let Some(text) = texts.get(source) {
+            d.finding.value = text[d.finding.start..d.finding.end].iter().collect();
+        }
+        let ranges = &covered[source];
+        let only_fakes = d.finding.value.chars().any(char::is_alphanumeric)
+            && (d.finding.start..d.finding.end).all(|i| {
+                !texts[source][i].is_alphanumeric() || ranges.iter().any(|r| r.contains(&i))
+            });
+        if d.finding.value.trim().is_empty()
+            || (only_fakes && !d.declared && d.finding.plugin != "known-values")
+        {
+            continue;
+        }
+        result.push(d);
+    }
+    Ok(workflow::without_kept(
+        workflow,
+        result,
+        &book.real_identities(),
+    ))
+}
+
+/// One rewrite of one document's characters.
+struct Edit {
+    document: usize,
+    range: Range<usize>,
+    text: String,
+}
+
+/// The value written in `occurrence`'s form, `real`'s fake being `fake`.
+fn written_like(real: &str, fake: &str, occurrence: &str) -> Option<String> {
+    let form = if normalized(real) == normalized(occurrence) {
+        Form::Exact
+    } else {
+        forms::analyze(occurrence).1
+    };
+    forms::render(fake, form, occurrence)
+}
+
+/// What rewriting the documents did.
+struct Rewrite {
+    texts: Vec<String>,
+    /// Per document, each rewritten range of the original and its new length.
+    edits: Vec<Vec<(Range<usize>, usize)>>,
+    /// Why each value left alone, by identity, was not replaced.
+    reasons: BTreeMap<String, String>,
+}
+
+/// Rewrite every document by `workflow`, recording each value's fake in `book`.
+fn rewrite(
+    workflow: &ValidatedWorkflow,
+    book: &mut Book,
+    documents: &[Document],
+    detected: &[Detected],
+) -> Result<Rewrite> {
+    let mut reasons: BTreeMap<String, String> = BTreeMap::new();
+    let index: BTreeMap<String, usize> = documents
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d.source.as_str().into_owned(), i))
+        .collect();
+    let subjects: Vec<&Detected> = detected
+        .iter()
+        .filter(|d| {
+            let document = &documents[index[&d.finding.source]];
+            document.touches_editable(&(d.finding.start..d.finding.end))
+        })
+        .collect();
+    // A value this run replaces is real, so a fake from an earlier run that is also this
+    // value, in any form, is a fake no longer.
+    let new_reals: BTreeSet<String> = subjects
+        .iter()
+        .filter(|d| book.lookup(&d.finding.value).is_none())
+        .flat_map(|d| forms::identities(&d.finding.value))
+        .collect();
+    book.reals.extend(new_reals.iter().cloned());
+    let stale: Vec<String> = book
+        .entries
+        .iter()
+        .filter(|(_, fake)| {
+            forms::identities(fake)
+                .iter()
+                .any(|identity| new_reals.contains(identity))
+        })
+        .map(|(real, _)| real.clone())
+        .collect();
+    for real in &stale {
+        book.entries.remove(real);
+    }
+    let mut order: Vec<&Detected> = subjects.clone();
+    order.sort_by_key(|d| std::cmp::Reverse(d.finding.value.split_whitespace().count()));
+    // By identity: the real value as the map holds it, and its fake.
+    let mut fakes: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut by_identity: BTreeMap<String, Vec<&Detected>> = BTreeMap::new();
+    for d in &order {
+        by_identity
+            .entry(forms::primary_identity(&d.finding.value))
+            .or_default()
+            .push(d);
+    }
+    for d in &order {
+        let identity = forms::primary_identity(&d.finding.value);
+        if fakes.contains_key(&identity) || reasons.contains_key(&identity) {
+            continue;
+        }
+        let value = d.finding.value.trim();
+        if let Some((real, fake)) = book.lookup(value) {
+            let (real, fake) = (real.clone(), fake.clone());
+            if written_like(&real, &fake, value).is_some() {
+                fakes.insert(identity, (real, fake));
+            } else {
+                reasons.insert(identity, "its fake cannot be written in this form".into());
+            }
+            continue;
+        }
+        let group = &by_identity[&identity];
+        let decided: Result<String, String> =
+            if let Some(replacement) = group.iter().find_map(|d| d.replacement.clone()) {
+                if book.free(&replacement) {
+                    Ok(replacement)
+                } else {
+                    Err("its step's replacement is a real value or another value's fake".into())
+                }
+            } else if let Some((label, rule)) = group.iter().find_map(|d| {
+                workflow
+                    .rules
+                    .get(&d.finding.label)
+                    .map(|r| (&d.finding.label, r))
+            }) {
+                match rule {
+                    Rule::Name => book.fake_name(value),
+                    Rule::Date => book.fake_date(value),
+                    Rule::Phone => book.fake_phone(value),
+                    Rule::Email => book.fake_email(value),
+                    Rule::Pattern { matches, generate } => {
+                        book.fake_pattern(value, matches.as_ref(), generate)
+                    }
+                    Rule::Token(token) => {
+                        if book.free(token) || book.entries.values().any(|f| f == token) {
+                            Ok(token.clone())
+                        } else {
+                            Err("its token is a real value".into())
+                        }
+                    }
+                    Rule::Remove => Ok(REMOVED.into()),
+                    Rule::Keep => Err(format!(
+                        "{label} is kept, and keep never leaves a known real value"
+                    )),
+                }
+            } else {
+                Err(format!("no replace rule for label {}", d.finding.label))
+            };
+        match decided {
+            Ok(fake) => {
+                book.record(value, fake.clone());
+                fakes.insert(identity, (value.to_owned(), fake));
+            }
+            Err(reason) => {
+                reasons.insert(identity, reason);
+            }
+        }
+    }
+    for real in stale {
+        if !book.entries.contains_key(&real) {
+            let fake = book.refresh(&real);
+            book.record(&real, fake);
+        }
+    }
+
+    let mut candidates: Vec<Edit> = Vec::new();
+    for d in &subjects {
+        if let Some((real, fake)) = fakes.get(&forms::primary_identity(&d.finding.value))
+            && let Some(text) = written_like(real, fake, &d.finding.value)
+        {
+            candidates.push(Edit {
+                document: index[&d.finding.source],
+                range: d.finding.start..d.finding.end,
+                text,
+            });
+        }
+    }
+    for (real, fake) in &book.entries {
+        let matcher = forms::Matcher::new(real, Some(fake))?;
+        for (number, document) in documents.iter().enumerate() {
+            for hit in matcher.hits(&document.text) {
+                let original = &document.text[hit.start..hit.end];
+                if let Some(text) = forms::render(fake, hit.form, original) {
+                    candidates.push(Edit {
+                        document: number,
+                        range: document.text[..hit.start].chars().count()
+                            ..document.text[..hit.end].chars().count(),
+                        text,
+                    });
+                }
+            }
+        }
+    }
+    candidates.sort_by_key(|e| (std::cmp::Reverse(e.range.len()), e.document, e.range.start));
+    let mut chosen: Vec<Vec<(Range<usize>, String)>> = vec![Vec::new(); documents.len()];
+    for edit in candidates {
+        let document = &documents[edit.document];
+        let original: String = document
+            .text
+            .chars()
+            .skip(edit.range.start)
+            .take(edit.range.len())
+            .collect();
+        if !document.editable(&edit.range) {
+            reasons
+                .entry(forms::primary_identity(&original))
+                .or_insert_with(|| "it reaches into a line the branch did not add".into());
+            continue;
+        }
+        let taken = &mut chosen[edit.document];
+        if taken
+            .iter()
+            .any(|(r, _)| r.start < edit.range.end && edit.range.start < r.end)
+        {
+            continue;
+        }
+        taken.push((edit.range, edit.text));
+    }
+    let mut texts = Vec::new();
+    let mut applied = Vec::new();
+    for (document, mut edits) in documents.iter().zip(chosen) {
+        edits.sort_by_key(|(r, _)| r.start);
+        let chars: Vec<char> = document.text.chars().collect();
+        if let Some(format) = document.format
+            && !edits.is_empty()
+        {
+            edits = encoded(format, document, &chars, edits, &mut reasons)?;
+        }
+        applied.push(
+            edits
+                .iter()
+                .map(|(r, t)| (r.clone(), t.chars().count()))
+                .collect(),
+        );
+        let mut text = String::new();
+        let mut last = 0;
+        for (range, replacement) in &edits {
+            text.extend(&chars[last..range.start]);
+            text.push_str(replacement);
+            last = range.end;
+        }
+        text.extend(&chars[last..]);
+        texts.push(text);
+    }
+    Ok(Rewrite {
+        texts,
+        edits: applied,
+        reasons,
+    })
+}
+
+/// `edits` written so the document stays valid: escaped inside quotes, or the whole scalar
+/// quoted where an unquoted one cannot hold its new text. An edit that would cross the
+/// document's structure is left out, its reason recorded.
+fn encoded(
+    format: Format,
+    document: &Document,
+    chars: &[char],
+    edits: Vec<(Range<usize>, String)>,
+    reasons: &mut BTreeMap<String, String>,
+) -> Result<Vec<(Range<usize>, String)>> {
+    let scalars = structured::scalars(format, &document.text)
+        .with_context(|| format!("reading {}", document.source.as_str()))?;
+    let mut grouped: BTreeMap<usize, Vec<(Range<usize>, String)>> = BTreeMap::new();
+    let mut result = Vec::new();
+    for (range, replacement) in edits {
+        let original: String = chars[range.clone()].iter().collect();
+        if let Some(at) = scalars
+            .iter()
+            .position(|s| s.content.start <= range.start && range.end <= s.content.end)
+        {
+            grouped.entry(at).or_default().push((range, replacement));
+        } else if format == Format::Yaml
+            && !replacement.contains('\n')
+            && !scalars
+                .iter()
+                .any(|s| s.token.start < range.end && range.start < s.token.end)
+            && !original.contains(['\n', ':', '-', '[', ']', '{', '}', ','])
+        {
+            result.push((range, replacement));
+        } else {
+            reasons
+                .entry(forms::primary_identity(&original))
+                .or_insert_with(|| "it crosses the document's structure".into());
+        }
+    }
+    for (at, edits) in grouped {
+        match structured::encode(format, &scalars[at], chars, &edits) {
+            Some(encoded) => result.extend(encoded),
+            None => {
+                for (range, _) in edits {
+                    let original: String = chars[range].iter().collect();
+                    reasons
+                        .entry(forms::primary_identity(&original))
+                        .or_insert_with(|| "its fake cannot be written in this scalar".into());
+                }
+            }
+        }
+    }
+    result.sort_by_key(|(r, _)| r.start);
+    Ok(result)
+}
+
+/// Where `position` of the original text lands after `edits`.
+fn moved(position: usize, edits: &[(Range<usize>, usize)]) -> usize {
+    let mut shifted = position as isize;
+    for (range, length) in edits {
+        if range.end <= position {
+            shifted += *length as isize - range.len() as isize;
+        }
+    }
+    shifted.max(0) as usize
+}
+
+/// Replace every finding `options` names by its label's rule, in every form it is written,
+/// then scan the rewritten text with the same workflow. Nothing is written when a step
+/// fails, before or after replacing.
+pub fn replace(
+    root: &Path,
+    settings: &Settings,
+    options: &ReplaceOptions,
+) -> Result<ReplaceResult> {
+    let workflow = workflow::prepare(root, settings, Some(&options.workflow))?;
+    let ignores =
+        workflow::read_ignores(&settings.path(crate::config::SettingKey::IgnoresPath, root))?;
+    let map_path = options.replacement_map.as_ref().map(|path| root.join(path));
+    let entries = match &map_path {
+        Some(path) if path.exists() => workflow::read_map(path)
+            .with_context(|| format!("reading replacement map {}", path.display()))?,
+        _ => ReplacementMap::new(),
+    };
+    let before = entries.clone();
+    let mut book = Book {
+        reals: entries.keys().flat_map(|r| forms::identities(r)).collect(),
+        entries,
+        rng: Rng::new(),
+    };
+    let documents = read_documents(root, options)?;
+    let inputs: Vec<Input> = documents.iter().map(|d| d.input(&d.text)).collect();
+    let detected = workflow::execute(
+        root,
+        settings,
+        &workflow,
+        &ignores,
+        &inputs,
+        &book.known(),
+        Mode::Replace,
+    )?;
+    let detected = answerable(&workflow, &book, &inputs, detected)?;
+    let replaced_reals: BTreeSet<String> = detected
+        .iter()
+        .map(|d| forms::primary_identity(&d.finding.value))
+        .collect();
+    let Rewrite {
+        texts,
+        edits,
+        reasons,
+    } = rewrite(&workflow, &mut book, &documents, &detected)?;
+
+    let rewritten: Vec<Input> = documents
+        .iter()
+        .zip(&texts)
+        .map(|(d, text)| d.input(text))
+        .collect();
+    let after = workflow::execute(
+        root,
+        settings,
+        &workflow,
+        &ignores,
+        &rewritten,
+        &book.known(),
+        Mode::Replace,
+    )?;
+    let after = answerable(&workflow, &book, &rewritten, after)?;
+    let mut findings = Vec::new();
+    for d in after {
+        let number = documents
+            .iter()
+            .position(|doc| d.finding.source == doc.source)
+            .context("finding from an unknown source")?;
+        let document = &documents[number];
+        if let Some(ranges) = &document.editable {
+            let moved: Vec<Range<usize>> = ranges
+                .iter()
+                .map(|r| moved(r.start, &edits[number])..moved(r.end, &edits[number]))
+                .collect();
+            let span = d.finding.start..d.finding.end.max(d.finding.start + 1);
+            if !moved
+                .iter()
+                .any(|r| r.start < span.end && span.start < r.end)
+            {
+                continue;
+            }
+        }
+        let identity = forms::primary_identity(&d.finding.value);
+        let reason = reasons
+            .get(&identity)
+            .cloned()
+            .unwrap_or_else(|| "found after replacing".into());
+        let mut finding = d.finding;
+        if replaced_reals.contains(&identity) && !reasons.contains_key(&identity) {
+            finding.value = REDACTED.into();
+        }
+        findings.push(Remaining { finding, reason });
+    }
+
+    for (document, text) in documents.iter().zip(&texts) {
+        if let Some(format) = document.format
+            && *text != document.text
+        {
+            structured::check(format, text).with_context(|| {
+                format!(
+                    "replacing would leave {} unreadable; nothing was written",
+                    document.source.as_str()
+                )
+            })?;
+        }
+    }
+    for (real, fake) in &book.entries {
+        ensure!(
+            !book
+                .entries
+                .keys()
+                .any(|r| normalized(r) == normalized(fake))
+                && !normalized(real).is_empty(),
+            "replacement map would hold a value both real and fake; nothing was written"
+        );
+    }
+    let mut changed = Vec::new();
+    for (document, text) in documents.iter().zip(&texts) {
+        if *text != document.text {
+            std::fs::write(&document.file, text)
+                .with_context(|| format!("writing {}", document.file.display()))?;
+            changed.push(document.source.as_str().into_owned());
+        }
+    }
+    if let Some(path) = map_path
+        && (book.entries != before || !path.exists())
+    {
+        std::fs::write(&path, serde_json::to_string_pretty(&book.entries)? + "\n")
+            .with_context(|| format!("writing replacement map {}", path.display()))?;
+    }
+    Ok(ReplaceResult {
+        findings,
+        replaced: edits.iter().map(Vec::len).sum(),
+        changed,
+        sources: documents.len(),
+    })
+}
+
+/// Every fake `replacement_map` holds, once each, never a real value or the removal marker.
+pub fn fakes(root: &Path, replacement_map: &Path) -> Result<Vec<String>> {
+    let map = workflow::read_map(&root.join(replacement_map))?;
+    Ok(map
+        .into_values()
+        .filter(|fake| fake != REMOVED)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect())
+}

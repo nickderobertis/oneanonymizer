@@ -14,6 +14,8 @@ serde_json.workspace = true
 serde-saphyr.workspace = true
 schemars.workspace = true
 regex.workspace = true
+regex-syntax = "0.8"
+granit-parser = "3"
 toml.workspace = true
 privateterms = "=0.2.0"
 ignore = "0.4"
