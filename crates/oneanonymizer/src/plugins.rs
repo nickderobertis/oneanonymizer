@@ -436,11 +436,11 @@ impl Session {
     }
     /// A workflow's own command speaking protocol 1, started from the repository root with
     /// no manifest or environment; its handshake declares the labels it may report.
-    pub(crate) fn script(
+    pub(crate) fn script<'a>(
         root: &Path,
         settings: &Settings,
         program: &str,
-        args: &[String],
+        args: impl IntoIterator<Item = &'a str>,
     ) -> Result<(Self, Vec<Label>)> {
         let mut cmd = Command::new(program);
         cmd.args(args).current_dir(root);

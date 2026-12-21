@@ -525,7 +525,6 @@ fn a_batch_is_replaced_by_its_rules_in_every_form_with_one_fake_per_value_across
     assert!(regex::Regex::new("^MRN-[0-9]{6}$").unwrap().is_match(&mrn));
     assert_ne!(mrn, "MRN-482913");
 
-    // token, remove and keep.
     assert_eq!(
         captured["Bluefin Mutual"],
         BTreeSet::from(["[INSURER]".to_owned(), "\"[INSURER]\"".to_owned()])
@@ -659,7 +658,10 @@ fn values_no_rule_can_replace_are_reported_and_the_rest_replaced() {
                     {"path": "patient", "label": "PATIENT"},
                     {"path": "code", "label": "UNRULED"},
                     {"path": "birth_date", "label": "BIRTH_DATE"},
-                    {"path": "record_id", "label": "RECORD_ID"}
+                    {"path": "record_id", "label": "RECORD_ID"},
+                    {"path": "alias", "label": "PATIENT"},
+                    {"path": "phone", "label": "PHONE"},
+                    {"path": "token", "label": "IMPOSSIBLE"}
                 ]}},
                 "named": {"uses": "patterns", "with": {"values": [{"value": "Harbor Lane Clinic", "label": "CLINIC"}]}}
             },
@@ -667,13 +669,16 @@ fn values_no_rule_can_replace_are_reported_and_the_rest_replaced() {
                 "PATIENT": {"with": "name"},
                 "BIRTH_DATE": {"with": "date"},
                 "RECORD_ID": {"with": "pattern", "match": "^rec_(?<value>.+)$", "generate": "[a-z]{8}"},
+                "PHONE": {"with": "phone"},
+                // Too many texts to list, and no draw can match: a word boundary between letters.
+                "IMPOSSIBLE": {"with": "pattern", "generate": r"[a-z]{4}\b[a-z]"},
                 "CLINIC": {"with": "keep"}
             }
         }),
     );
     repo.write(
         "rec.json",
-        r#"{"patient": "Wilder Ashgrove", "code": "ZX-99", "birth_date": "unknown", "record_id": "abc999", "site": "Harbor Lane Clinic"}"#,
+        r#"{"patient": "Wilder Ashgrove", "code": "ZX-99", "birth_date": "unknown", "record_id": "abc999", "site": "Harbor Lane Clinic", "alias": "lower case", "phone": "12", "token": "T-1"}"#,
     );
     let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "rec.json"]);
     assert_exit(&out, 1);
@@ -683,6 +688,9 @@ fn values_no_rule_can_replace_are_reported_and_the_rest_replaced() {
         "CLINIC patterns \"Harbor Lane Clinic\" (CLINIC is kept, and keep never leaves a known real value)",
         "BIRTH_DATE fields \"unknown\" (under date, but no date)",
         "RECORD_ID fields \"abc999\" (does not fit its rule's match)",
+        "PATIENT fields \"lower case\" (under name, but no person's name)",
+        "PHONE fields \"12\" (under phone, but no phone number)",
+        "IMPOSSIBLE fields \"T-1\" (its rule's generate gave no unused text)",
     ] {
         assert!(report.contains(line), "{line} missing from {report}");
     }
@@ -716,7 +724,7 @@ fn values_no_rule_can_replace_are_reported_and_the_rest_replaced() {
     assert_eq!(left.len(), 2, "{left:?}");
     assert!(
         left.iter()
-            .all(|row| row["reason"] == "its rule's generate has no unused text left")
+            .all(|row| row["reason"] == "its rule's generate gave no unused text")
     );
     let text = repo.read("codes.txt");
     assert_eq!(
@@ -1732,6 +1740,47 @@ fn a_write_that_cannot_finish_leaves_every_file_as_it_was() {
         .filter(|name| name.starts_with(".oneanonymizer-"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
+
+    // A map that is also a document would overwrite the rewritten text with the map.
+    repo.write("both.json", "{\"Wren Halloway\": \"Faye Cresswell\"}\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "both.json",
+        "a.md",
+        "both.json",
+    ]);
+    assert_exit(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is also a document to replace"));
+    assert_eq!(
+        repo.read("both.json"),
+        "{\"Wren Halloway\": \"Faye Cresswell\"}\n"
+    );
+    assert_eq!(repo.read("a.md"), "Wren Halloway\n");
+
+    // A rewritten file keeps who may read, write and run it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &str| {
+            std::fs::metadata(repo.root().join(path))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        std::fs::set_permissions(
+            repo.root().join("a.md"),
+            std::fs::Permissions::from_mode(0o751),
+        )
+        .unwrap();
+        let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "a.md"]);
+        assert_exit(&out, 0);
+        assert!(!repo.read("a.md").contains("Wren"));
+        assert_eq!(mode("a.md"), 0o751);
+    }
 }
 
 #[test]

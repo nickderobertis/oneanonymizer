@@ -235,7 +235,7 @@ fn run_replace(
                     finding.label,
                     finding.plugin,
                     serde_json::to_string(&finding.value)?,
-                    remaining.reason
+                    remaining.message()
                 );
             }
         }

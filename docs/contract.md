@@ -90,12 +90,15 @@ YAML scalar that cannot hold its replacement is quoted.
 Each finding left is reported with its reason:
 
 - no replace rule for the label;
-- `generate` exhausted;
-- a fake that cannot be written in that form;
+- a value that is not of its rule's kind;
+- no unused fake found, as when `generate` runs out;
+- a fake that cannot be written in that form or scalar;
+- an occurrence that crosses a JSON or YAML structure, or a line the diff did not add;
 - a value found only after replacing.
 
 A value that was replaced elsewhere is shown as `[replaced]`. Exits: 0 when nothing is left,
-1 when something is, and 2 on an error, with no file or map changed. The SDK's `replace`
+1 when something is, and 2 on an error, with no file or map changed: every file is
+staged before any is replaced, and a map that is also a document is refused. The SDK's `replace`
 and `fakes` do the same.
 
 A worked example, with a workflow `workflow.yaml`:

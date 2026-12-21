@@ -22,10 +22,16 @@ impl Format {
 pub(crate) enum Style {
     /// Unquoted: a YAML plain scalar, or a JSON number, boolean or null.
     Plain {
-        flow: bool,
+        context: Nesting,
     },
     SingleQuoted,
     DoubleQuoted,
+    Block,
+}
+/// Where a scalar sits: inside `{}` or `[]`, where `,` and brackets end it, or not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Nesting {
+    Flow,
     Block,
 }
 
@@ -91,7 +97,6 @@ impl Container {
 fn path_of(stack: &[Container]) -> Vec<String> {
     stack.iter().map(Container::segment).collect()
 }
-/// After a value: an object awaits its next key, an array counts its next element.
 fn advance(stack: &mut [Container]) {
     match stack.last_mut() {
         Some(Container::Object { key }) => *key = None,
@@ -159,7 +164,9 @@ fn json(text: &str) -> Result<Vec<Scalar>> {
                     path: path_of(&stack),
                     content: start..i,
                     token: start..i,
-                    style: Style::Plain { flow: true },
+                    style: Style::Plain {
+                        context: Nesting::Flow,
+                    },
                     role: Role::Value,
                 });
                 advance(&mut stack);
@@ -173,18 +180,18 @@ fn json(text: &str) -> Result<Vec<Scalar>> {
 fn yaml(text: &str) -> Result<Vec<Scalar>> {
     use granit_parser::{Event, ScalarStyle, StructureStyle};
     let mut result = Vec::new();
-    let mut stack: Vec<(Container, bool)> = Vec::new();
-    let path = |stack: &[(Container, bool)]| -> Vec<String> {
+    let mut stack: Vec<(Container, Nesting)> = Vec::new();
+    let path = |stack: &[(Container, Nesting)]| -> Vec<String> {
         stack.iter().map(|(c, _)| c.segment()).collect()
     };
-    let step = |stack: &mut Vec<(Container, bool)>| match stack.last_mut() {
+    let step = |stack: &mut Vec<(Container, Nesting)>| match stack.last_mut() {
         Some((Container::Object { key }, _)) => *key = None,
         Some((Container::Array { index }, _)) => *index += 1,
         None => {}
     };
     for event in granit_parser::Parser::new_from_str(text) {
         let (event, span) = event.context("invalid YAML document")?;
-        let flow = stack.last().is_some_and(|(_, flow)| *flow);
+        let context = stack.last().map_or(Nesting::Block, |(_, context)| *context);
         match event {
             Event::Scalar { value, style, .. } => {
                 let token = span.start.index()..span.end.index();
@@ -193,7 +200,7 @@ fn yaml(text: &str) -> Result<Vec<Scalar>> {
                         step(&mut stack);
                         continue;
                     }
-                    ScalarStyle::Plain { .. } => (Style::Plain { flow }, token.clone()),
+                    ScalarStyle::Plain { .. } => (Style::Plain { context }, token.clone()),
                     ScalarStyle::SingleQuoted { .. } => {
                         (Style::SingleQuoted, token.start + 1..token.end - 1)
                     }
@@ -226,7 +233,12 @@ fn yaml(text: &str) -> Result<Vec<Scalar>> {
                 if matches!(stack.last(), Some((Container::Object { key: None }, _))) {
                     bail!("YAML mappings and sequences as keys are not supported");
                 }
-                stack.push((container, flow || matches!(style, StructureStyle::Flow)));
+                let inner = if matches!(style, StructureStyle::Flow) {
+                    Nesting::Flow
+                } else {
+                    context
+                };
+                stack.push((container, inner));
             }
             Event::MappingEnd { .. } | Event::SequenceEnd { .. } => {
                 stack.pop();
@@ -316,7 +328,7 @@ pub(crate) fn encode(
             Style::Plain { .. } => Some(replacement.to_owned()),
         }
     };
-    let Style::Plain { flow } = scalar.style else {
+    let Style::Plain { context } = scalar.style else {
         return edits
             .iter()
             .map(|(range, replacement)| Some((range.clone(), escape(replacement)?)))
@@ -349,7 +361,7 @@ pub(crate) fn encode(
                 && !content.contains(": ")
                 && !content.contains(" #")
                 && !content.contains('\n')
-                && !(flow && content.contains([',', '[', ']', '{', '}']))
+                && !(context == Nesting::Flow && content.contains([',', '[', ']', '{', '}']))
         }
     };
     if plain {

@@ -48,9 +48,14 @@ esac
 # llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate]
 
 command -v curl >/dev/null 2>&1 || not_answered "no 'curl' on PATH" "install curl"
-body="$(mktemp)"
-curl_error="$(mktemp)"
+body=""
+curl_error=""
 trap 'rm -f "$body" "$curl_error"' EXIT
+for temporary in body curl_error; do
+	created="$(mktemp)" || not_answered "could not create a temporary file in ${TMPDIR:-/tmp}" \
+		"make TMPDIR a writable directory with free space and re-run"
+	printf -v "$temporary" '%s' "$created"
+done
 if ! status="$(curl --disable --silent --show-error --location --user-agent "$USER_AGENT" \
 	--connect-timeout 5 --max-time "$MAX_TIME" --output "$body" --write-out '%{http_code}' \
 	"$url" 2>"$curl_error")"; then

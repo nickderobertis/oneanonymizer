@@ -76,10 +76,18 @@ pub(crate) struct KnownValue {
     pub(crate) real: String,
 }
 /// Whether known values are found only as written, or in every form `replace` writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(from = "bool")]
 pub(crate) enum Forms {
+    #[default]
     Written,
     Every,
+}
+/// `forms: true` in a `known-values` step's settings.
+impl From<bool> for Forms {
+    fn from(every: bool) -> Self {
+        if every { Self::Every } else { Self::Written }
+    }
 }
 
 /// Whether the values a scan is given are found as written or in every form `replace`
@@ -103,7 +111,7 @@ impl Mode {
 #[serde(deny_unknown_fields)]
 struct KnownValuesSettings {
     #[serde(default)]
-    forms: bool,
+    forms: Forms,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -134,10 +142,15 @@ struct ScriptSettings {
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
 struct ScriptArgument(String);
+impl ScriptArgument {
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 /// A `script` step's program and its arguments, none of them empty.
-pub(crate) struct ScriptCommand {
-    pub(crate) program: String,
-    pub(crate) args: Vec<String>,
+struct ScriptCommand {
+    program: ScriptArgument,
+    args: Vec<ScriptArgument>,
 }
 impl TryFrom<String> for ScriptArgument {
     type Error = anyhow::Error;
@@ -310,11 +323,7 @@ fn validate(root: &Path, settings: &Settings, wire: &Workflow) -> Result<Validat
                 let parsed: KnownValuesSettings =
                     settings_as(step).context("known-values accepts only with: {forms: true}")?;
                 builtin(Detector::KnownValues {
-                    forms: if parsed.forms {
-                        Forms::Every
-                    } else {
-                        Forms::Written
-                    },
+                    forms: parsed.forms,
                 })?
             }
             "privateterms" => {
@@ -332,7 +341,7 @@ fn validate(root: &Path, settings: &Settings, wire: &Workflow) -> Result<Validat
             "script" => {
                 let parsed: ScriptSettings = settings_as(step)
                     .context("script accepts with: {command: [...], settings: {...}}")?;
-                let mut words = parsed.command.into_iter().map(|a| a.0);
+                let mut words = parsed.command.into_iter();
                 let program = words.next().context("script command must not be empty")?;
                 builtin(Detector::Script {
                     command: ScriptCommand {
@@ -688,8 +697,12 @@ fn run_step(
             command,
             settings: with,
         } => {
-            let (mut session, labels) =
-                Session::script(root, settings, &command.program, &command.args)?;
+            let (mut session, labels) = Session::script(
+                root,
+                settings,
+                command.program.as_str(),
+                command.args.iter().map(ScriptArgument::as_str),
+            )?;
             for (index, input) in inputs.iter().enumerate() {
                 for (finding, replacement) in
                     session.detect(input, &RequestId::for_input(index), with, &labels)?

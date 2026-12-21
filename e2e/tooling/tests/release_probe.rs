@@ -79,6 +79,16 @@ fn probe(script: &str, id: &str, registry: &str) -> Output {
 }
 
 fn run(script: &str, args: &[&str], registry: &str, path: &std::ffi::OsStr) -> Output {
+    run_with(script, args, registry, path, &[])
+}
+
+fn run_with(
+    script: &str,
+    args: &[&str],
+    registry: &str,
+    path: &std::ffi::OsStr,
+    extra: &[(&str, &std::ffi::OsStr)],
+) -> Output {
     let mut command = bash::command().unwrap();
     command
         .current_dir(root())
@@ -97,6 +107,7 @@ fn run(script: &str, args: &[&str], registry: &str, path: &std::ffi::OsStr) -> O
             command.env(key, value);
         }
     }
+    command.envs(extra.iter().copied());
     command.output().unwrap()
 }
 
@@ -273,5 +284,32 @@ fn a_host_without_curl_is_not_answered() {
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("no 'curl' on PATH"), "{stderr}");
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_host_with_no_writable_temporary_directory_is_not_answered() {
+    let (script, ids) = declaration();
+    let (address, _, requests) = registry();
+    let missing = tempfile::tempdir().unwrap().path().join("gone");
+    let output = run_with(
+        &script,
+        &[&ids[0]],
+        &address,
+        &std::env::var_os("PATH").unwrap(),
+        &[("TMPDIR", missing.as_os_str())],
+    );
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("could not create a temporary file"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("ACTION: make TMPDIR a writable directory"),
+        "{stderr}"
+    );
     assert!(requests.lock().unwrap().is_empty());
 }

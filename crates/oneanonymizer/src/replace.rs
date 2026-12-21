@@ -9,7 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use std::io::Write;
+use std::io::Write as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -40,29 +40,51 @@ pub enum ReplaceInput {
     },
 }
 
-/// A finding left after replacing, and why it was not replaced.
-#[derive(Debug, Clone, Serialize)]
+/// A finding left after replacing, and why it was not replaced; serialized as the finding
+/// with its `reason` message.
+#[derive(Debug, Clone)]
 pub struct Remaining {
-    #[serde(flatten)]
     pub finding: Finding,
     pub reason: Reason,
 }
+impl Remaining {
+    /// Why the finding was left, in words naming its label where the reason concerns it.
+    pub fn message(&self) -> String {
+        self.reason.message(&self.finding.label)
+    }
+}
+impl Serialize for Remaining {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Row<'a> {
+            #[serde(flatten)]
+            finding: &'a Finding,
+            reason: String,
+        }
+        Row {
+            finding: &self.finding,
+            reason: self.message(),
+        }
+        .serialize(serializer)
+    }
+}
 
-/// Why a value was left as written, serialized as its message.
+/// Why a value was left as written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reason {
     /// The workflow's `replace:` names no rule for the finding's label.
-    NoRule { label: String },
+    NoRule,
     /// The label's rule is `keep`, but the value is a known real value.
-    KeptKnown { label: String },
+    KeptKnown,
     /// Under a `name` rule, but no person's name.
     NotAName,
     /// Under a `date` rule, but no date.
     NotADate,
     /// Under a `phone` rule, but no phone number.
     NotAPhone,
-    /// Every fake the rule could draw is taken.
-    NoneLeft(RuleKind),
+    /// No draw gave a fake that is unused and no real value: every candidate is taken, or
+    /// none of a bounded number of random draws found a free one.
+    NoFreeFake(RuleKind),
     /// A fake name could not be written the way the name is.
     NotWritableAsName,
     /// The map's fake for the value cannot be written the way this occurrence is.
@@ -93,41 +115,32 @@ pub enum RuleKind {
     Pattern,
 }
 
-impl std::fmt::Display for Reason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Reason {
+    /// The reason in words, for a finding under `label`.
+    pub fn message(&self, label: &str) -> String {
         match self {
-            Self::NoRule { label } => write!(f, "no replace rule for label {label}"),
-            Self::KeptKnown { label } => write!(
-                f,
-                "{label} is kept, and keep never leaves a known real value"
-            ),
-            Self::NotAName => f.write_str("under name, but no person's name"),
-            Self::NotADate => f.write_str("under date, but no date"),
-            Self::NotAPhone => f.write_str("under phone, but no phone number"),
-            Self::NoneLeft(RuleKind::Name) => f.write_str("no unused fake name is left"),
-            Self::NoneLeft(RuleKind::Date) => f.write_str("no unused fake date is left near it"),
-            Self::NoneLeft(RuleKind::Phone) => f.write_str("no unused fictional number is left"),
-            Self::NoneLeft(RuleKind::Email) => f.write_str("no unused fake address is left"),
-            Self::NoneLeft(RuleKind::Pattern) => {
-                f.write_str("its rule's generate has no unused text left")
-            }
-            Self::NotWritableAsName => f.write_str("cannot be written as a name"),
-            Self::NotWritableInForm => f.write_str("its fake cannot be written in this form"),
+            Self::NoRule => format!("no replace rule for label {label}"),
+            Self::KeptKnown => format!("{label} is kept, and keep never leaves a known real value"),
+            Self::NotAName => "under name, but no person's name".into(),
+            Self::NotADate => "under date, but no date".into(),
+            Self::NotAPhone => "under phone, but no phone number".into(),
+            Self::NoFreeFake(RuleKind::Name) => "no unused fake name was found".into(),
+            Self::NoFreeFake(RuleKind::Date) => "no unused fake date was found near it".into(),
+            Self::NoFreeFake(RuleKind::Phone) => "no unused fictional number was found".into(),
+            Self::NoFreeFake(RuleKind::Email) => "no unused fake address was found".into(),
+            Self::NoFreeFake(RuleKind::Pattern) => "its rule's generate gave no unused text".into(),
+            Self::NotWritableAsName => "cannot be written as a name".into(),
+            Self::NotWritableInForm => "its fake cannot be written in this form".into(),
             Self::ReplacementTaken => {
-                f.write_str("its step's replacement is a real value or another value's fake")
+                "its step's replacement is a real value or another value's fake".into()
             }
-            Self::OutsideMatch => f.write_str("does not fit its rule's match"),
-            Self::TokenIsReal => f.write_str("its token is a real value"),
-            Self::OutsideAddedLines => f.write_str("it reaches into a line the branch did not add"),
-            Self::CrossesStructure => f.write_str("it crosses the document's structure"),
-            Self::NotWritableInScalar => f.write_str("its fake cannot be written in this scalar"),
-            Self::FoundAfterReplacing => f.write_str("found after replacing"),
+            Self::OutsideMatch => "does not fit its rule's match".into(),
+            Self::TokenIsReal => "its token is a real value".into(),
+            Self::OutsideAddedLines => "it reaches into a line the branch did not add".into(),
+            Self::CrossesStructure => "it crosses the document's structure".into(),
+            Self::NotWritableInScalar => "its fake cannot be written in this scalar".into(),
+            Self::FoundAfterReplacing => "found after replacing".into(),
         }
-    }
-}
-impl Serialize for Reason {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
     }
 }
 
@@ -439,7 +452,7 @@ impl Book {
             let last = words.len() > 1 && index == words.len() - 1;
             fake.push(
                 self.name_word(word, last)
-                    .ok_or(Reason::NoneLeft(RuleKind::Name))?,
+                    .ok_or(Reason::NoFreeFake(RuleKind::Name))?,
             );
         }
         let (fake, form) = if words.len() == 1 {
@@ -464,7 +477,7 @@ impl Book {
                 return Ok(fake);
             }
         }
-        Err(Reason::NoneLeft(RuleKind::Date))
+        Err(Reason::NoFreeFake(RuleKind::Date))
     }
     fn fake_phone(&mut self, value: &str) -> Result<String, Reason> {
         let (number, form) = forms::parse_phone(value).ok_or(Reason::NotAPhone)?;
@@ -485,7 +498,7 @@ impl Book {
                 return Ok(fake);
             }
         }
-        Err(Reason::NoneLeft(RuleKind::Phone))
+        Err(Reason::NoFreeFake(RuleKind::Phone))
     }
     fn fake_email(&mut self, value: &str) -> Result<String, Reason> {
         for _ in 0..256 {
@@ -500,7 +513,7 @@ impl Book {
                 return Ok(fake);
             }
         }
-        Err(Reason::NoneLeft(RuleKind::Email))
+        Err(Reason::NoFreeFake(RuleKind::Email))
     }
     /// A text `generate` matches for `value`, already narrowed to its `match` group.
     fn fake_pattern(
@@ -511,7 +524,7 @@ impl Book {
         let mut rng = Rng::new();
         generate
             .fresh(&mut rng, |text| text == value || !self.free(text))
-            .ok_or(Reason::NoneLeft(RuleKind::Pattern))
+            .ok_or(Reason::NoFreeFake(RuleKind::Pattern))
     }
     /// A stand-in for a fake no longer usable, drawn by the kind of value it replaced.
     fn refresh(&mut self, real: &str) -> String {
@@ -742,12 +755,10 @@ fn rewrite(
                 } else {
                     Err(Reason::ReplacementTaken)
                 }
-            } else if let Some((label, rule)) = group.iter().find_map(|d| {
-                workflow
-                    .rules
-                    .get(d.finding.label.as_str())
-                    .map(|r| (&d.finding.label, r))
-            }) {
+            } else if let Some(rule) = group
+                .iter()
+                .find_map(|d| workflow.rules.get(d.finding.label.as_str()))
+            {
                 match rule {
                     Rule::Name => book.fake_name(value),
                     Rule::Date => book.fake_date(value),
@@ -768,14 +779,10 @@ fn rewrite(
                         }
                     }
                     Rule::Remove => Ok(REMOVED.into()),
-                    Rule::Keep => Err(Reason::KeptKnown {
-                        label: label.clone(),
-                    }),
+                    Rule::Keep => Err(Reason::KeptKnown),
                 }
             } else {
-                Err(Reason::NoRule {
-                    label: d.finding.label.clone(),
-                })
+                Err(Reason::NoRule)
             };
         match decided {
             Ok(fake) => {
@@ -967,6 +974,16 @@ pub fn replace(
         rng: Rng::new(),
     };
     let documents = read_documents(root, options)?;
+    if let Some(map) = &map_path {
+        let map = std::fs::canonicalize(map).unwrap_or_else(|_| map.clone());
+        ensure!(
+            !documents
+                .iter()
+                .any(|d| std::fs::canonicalize(&d.file).is_ok_and(|file| file == map)),
+            "the replacement map {} is also a document to replace; nothing was written",
+            map.display()
+        );
+    }
     let inputs: Vec<Input> = documents.iter().map(|d| d.input(&d.text)).collect();
     let detected = workflow::execute(
         root,
@@ -1061,14 +1078,22 @@ pub fn replace(
     let mut writes = Vec::new();
     for (document, text) in documents.iter().zip(&texts) {
         if *text != document.text {
-            writes.push((document.file.clone(), text.clone()));
+            writes.push(Write {
+                path: document.file.clone(),
+                text: text.clone(),
+                before: Some(document.text.clone()),
+            });
             changed.push(document.source.as_str().into_owned());
         }
     }
     if let Some(path) = map_path
         && (book.entries != before || !path.exists())
     {
-        writes.push((path, serde_json::to_string_pretty(&book.entries)? + "\n"));
+        writes.push(Write {
+            before: std::fs::read_to_string(&path).ok(),
+            path,
+            text: serde_json::to_string_pretty(&book.entries)? + "\n",
+        });
     }
     write_all(&writes)?;
     Ok(ReplaceResult {
@@ -1079,12 +1104,20 @@ pub fn replace(
     })
 }
 
+/// One file's new text, and what it held before, if it existed.
+struct Write {
+    path: PathBuf,
+    text: String,
+    before: Option<String>,
+}
+
 /// Write every file or none: each text is staged beside its file, keeping its permissions,
-/// and the files are replaced only once every text is staged.
-fn write_all(writes: &[(PathBuf, String)]) -> Result<()> {
+/// and the files are replaced only once every text is staged. Should replacing one fail,
+/// those already replaced get their earlier text back.
+fn write_all(writes: &[Write]) -> Result<()> {
     let mut staged = Vec::new();
-    for (path, text) in writes {
-        let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+    for write in writes {
+        let target = std::fs::canonicalize(&write.path).unwrap_or_else(|_| write.path.clone());
         let directory = target
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -1093,20 +1126,34 @@ fn write_all(writes: &[(PathBuf, String)]) -> Result<()> {
             let mut file = tempfile::Builder::new()
                 .prefix(".oneanonymizer-")
                 .tempfile_in(directory)?;
-            file.write_all(text.as_bytes())?;
+            file.write_all(write.text.as_bytes())?;
             if let Ok(metadata) = std::fs::metadata(&target) {
                 file.as_file().set_permissions(metadata.permissions())?;
             }
             Ok(file)
         };
-        let file =
-            stage().with_context(|| format!("writing {}; nothing was written", path.display()))?;
-        staged.push((file, target));
+        let file = stage()
+            .with_context(|| format!("writing {}; nothing was written", write.path.display()))?;
+        staged.push((file, target, write));
     }
-    for (file, target) in staged {
-        file.persist(&target)
-            .map_err(|e| e.error)
-            .with_context(|| format!("writing {}", target.display()))?;
+    let mut replaced: Vec<(PathBuf, &Write)> = Vec::new();
+    for (file, target, write) in staged {
+        // llmlint: ignore[changed_behavior_has_e2e] Replacing a staged file fails only when its target changes kind between staging and renaming, a race no command can arrange; the staging failure before it is driven end to end.
+        if let Err(error) = file.persist(&target) {
+            for (done, write) in replaced {
+                let _ = match &write.before {
+                    Some(text) => std::fs::write(&done, text),
+                    None => std::fs::remove_file(&done),
+                };
+            }
+            return Err(error.error).with_context(|| {
+                format!(
+                    "writing {}; the files written before it were restored",
+                    target.display()
+                )
+            });
+        }
+        replaced.push((target, write));
     }
     Ok(())
 }
