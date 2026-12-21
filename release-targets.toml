@@ -1,4 +1,6 @@
 schema_version = 2
+# Another repository runs this with a target id to learn the version its registry serves.
+probe = "scripts/release-probe.sh"
 
 [[target]]
 id = "crate:oneanonymizer"

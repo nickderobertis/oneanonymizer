@@ -5,13 +5,13 @@
   ],
   "targets": {
     "format": {
-      "command": "shfmt -d scripts/release.sh scripts/check-coverage.sh"
+      "command": "shfmt -d scripts/release.sh scripts/check-coverage.sh scripts/release-probe.sh"
     },
     "lint": {
-      "command": "shellcheck scripts/release.sh scripts/check-coverage.sh"
+      "command": "shellcheck scripts/release.sh scripts/check-coverage.sh scripts/release-probe.sh"
     },
     "typecheck": {
-      "command": "bash -n scripts/release.sh scripts/check-coverage.sh"
+      "command": "bash -n scripts/release.sh scripts/check-coverage.sh scripts/release-probe.sh"
     }
   }
 }

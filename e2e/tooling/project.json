@@ -19,6 +19,7 @@
         "{workspaceRoot}/.github/ci-tool-versions",
         "{workspaceRoot}/rust-toolchain.toml",
         "{workspaceRoot}/release-plz.toml",
+        "{workspaceRoot}/release-targets.toml",
         "{workspaceRoot}/project.json",
         "{workspaceRoot}/crates/*/project.json",
         "{workspaceRoot}/e2e/*/project.json",
