@@ -209,10 +209,16 @@ fn run_replace(
         &sdk::ReplaceOptions {
             workflow: cwd.join(replace.workflow),
             replacement_map: replace.replacement_map.map(|p| cwd.join(p)),
-            paths: replace.paths.iter().map(|p| cwd.join(p)).collect(),
-            json: replace.json.map(|p| cwd.join(p)),
-            git_diff: replace.git_diff,
-            include_untracked: replace.include_untracked,
+            input: match (replace.json, replace.git_diff) {
+                (Some(json), _) => sdk::ReplaceInput::Json(cwd.join(json)),
+                (None, Some(base)) => sdk::ReplaceInput::GitDiff {
+                    base,
+                    include_untracked: replace.include_untracked,
+                },
+                (None, None) => {
+                    sdk::ReplaceInput::Paths(replace.paths.iter().map(|p| cwd.join(p)).collect())
+                }
+            },
         },
     )?;
     for remaining in &result.findings {

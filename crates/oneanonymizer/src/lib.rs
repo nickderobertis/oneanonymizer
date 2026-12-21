@@ -19,7 +19,9 @@ pub use contract::*;
 pub use domain::{DiffBase, PluginName};
 pub use inputs::{Input, InputOptions, Source, read_inputs, repository_root};
 pub use plugins::{InstallationState, PluginStatus, plugins_check, plugins_install, plugins_list};
-pub use replace::{Remaining, ReplaceOptions, ReplaceResult, fakes, replace};
+pub use replace::{
+    Reason, Remaining, ReplaceInput, ReplaceOptions, ReplaceResult, RuleKind, fakes, replace,
+};
 pub use workflow::{ScanOptions, ScanResult, ignores_sync, scan, workflow_validate};
 
 /// Public SDK verbs, held in parity with the CLI's command tree by the e2e suite.

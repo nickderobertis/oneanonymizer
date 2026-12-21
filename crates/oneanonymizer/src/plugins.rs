@@ -439,9 +439,9 @@ impl Session {
     pub(crate) fn script(
         root: &Path,
         settings: &Settings,
-        command: &[String],
+        program: &str,
+        args: &[String],
     ) -> Result<(Self, Vec<Label>)> {
-        let (program, args) = command.split_first().context("empty script command")?;
         let mut cmd = Command::new(program);
         cmd.args(args).current_dir(root);
         let mut session = Self::spawn(cmd, settings, "script".parse()?)

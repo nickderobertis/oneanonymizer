@@ -1,6 +1,6 @@
 //! Where each scalar of a JSON or YAML document sits, so values are found by path and
 //! rewritten without touching a byte around them.
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +37,18 @@ pub(crate) struct Scalar {
     pub(crate) content: Range<usize>,
     pub(crate) token: Range<usize>,
     pub(crate) style: Style,
-    pub(crate) key: bool,
+    pub(crate) role: Role,
+}
+/// Whether a scalar names a mapping entry or is a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    Key,
+    Value,
+}
+impl Role {
+    fn of(key: bool) -> Self {
+        if key { Self::Key } else { Self::Value }
+    }
 }
 
 pub(crate) fn scalars(format: Format, text: &str) -> Result<Vec<Scalar>> {
@@ -130,7 +141,7 @@ fn json(text: &str) -> Result<Vec<Scalar>> {
                     content: start + 1..i - 1,
                     token: start..i,
                     style: Style::DoubleQuoted,
-                    key,
+                    role: Role::of(key),
                 });
                 if !key {
                     advance(&mut stack);
@@ -149,7 +160,7 @@ fn json(text: &str) -> Result<Vec<Scalar>> {
                     content: start..i,
                     token: start..i,
                     style: Style::Plain { flow: true },
-                    key: false,
+                    role: Role::Value,
                 });
                 advance(&mut stack);
             }
@@ -200,7 +211,7 @@ fn yaml(text: &str) -> Result<Vec<Scalar>> {
                     content,
                     token,
                     style,
-                    key,
+                    role: Role::of(key),
                 });
                 if !key {
                     step(&mut stack);
@@ -239,27 +250,42 @@ fn yaml(text: &str) -> Result<Vec<Scalar>> {
 /// A `fields` path: dot-separated segments, where `*` is any one segment, an array index
 /// included, and `**` any number of them.
 #[derive(Debug, Clone)]
-pub(crate) struct FieldPath(Vec<String>);
+pub(crate) struct FieldPath(Vec<Segment>);
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Segment {
+    Named(String),
+    /// `*`
+    Any,
+    /// `**`
+    AnyDepth,
+}
 impl std::str::FromStr for FieldPath {
     type Err = anyhow::Error;
     fn from_str(value: &str) -> Result<Self> {
-        let segments: Vec<String> = value.split('.').map(str::to_owned).collect();
-        ensure!(
-            segments.iter().all(|s| !s.is_empty()),
-            "field path {value:?} has an empty segment"
-        );
+        let segments = value
+            .split('.')
+            .map(|segment| match segment {
+                "" => Err(anyhow::anyhow!("field path {value:?} has an empty segment")),
+                "*" => Ok(Segment::Any),
+                "**" => Ok(Segment::AnyDepth),
+                named => Ok(Segment::Named(named.to_owned())),
+            })
+            .collect::<Result<_>>()?;
         Ok(Self(segments))
     }
 }
 impl FieldPath {
-    fn matches_at(pattern: &[String], path: &[String]) -> bool {
+    fn matches_at(pattern: &[Segment], path: &[String]) -> bool {
         match pattern.split_first() {
             None => path.is_empty(),
-            Some((first, rest)) if first == "**" => {
+            Some((Segment::AnyDepth, rest)) => {
                 (0..=path.len()).any(|skip| Self::matches_at(rest, &path[skip..]))
             }
             Some((first, rest)) => path.split_first().is_some_and(|(segment, tail)| {
-                (first == "*" || first == segment) && Self::matches_at(rest, tail)
+                (match first {
+                    Segment::Named(named) => named == segment,
+                    _ => true,
+                }) && Self::matches_at(rest, tail)
             }),
         }
     }

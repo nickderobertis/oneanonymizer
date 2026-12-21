@@ -3,7 +3,7 @@ use crate::{
     Finding, Ignore, IgnoreFile, IgnoreMatcher, Input, ReplaceRule, ReplacementMap, Settings,
     Source, Step, Workflow,
     domain::{DetectorReference, Label, RequestId, StepId},
-    forms,
+    forms::{self, Identity},
     generate::Generator,
     matching::{NormalizedText, Patterns, ValueMatcher, normalized},
     plugins::{self, Session},
@@ -40,27 +40,71 @@ pub(crate) struct Detected {
     pub(crate) finding: Finding,
     /// The text the reporting step asks to be written in its place.
     pub(crate) replacement: Option<String>,
-    /// A value the workflow itself names as real, a `patterns` literal, which no fake covers.
-    pub(crate) declared: bool,
-    /// Narrowed to the `value` group of its rule's `match`.
-    pub(crate) narrowed: bool,
+    pub(crate) origin: Origin,
+    pub(crate) extent: Extent,
 }
 impl From<Finding> for Detected {
     fn from(finding: Finding) -> Self {
         Self {
             finding,
             replacement: None,
-            declared: false,
-            narrowed: false,
+            origin: Origin::Detected,
+            extent: Extent::AsFound,
         }
     }
 }
+/// Where a finding's value comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// A detector judged it identifying.
+    Detected,
+    /// The workflow itself names it as real, a `patterns` literal, which no fake covers.
+    Declared,
+}
+/// How much of what its step found a finding covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Extent {
+    AsFound,
+    /// Narrowed to the `value` group of its rule's `match`.
+    Narrowed,
+}
 
-/// A real value a scan is given, with the fake a replacement map holds for it.
+/// A real value a scan is given, with what a replacement map holds for it.
 #[derive(Debug, Clone)]
 pub(crate) struct KnownValue {
     pub(crate) real: String,
-    pub(crate) fake: Option<String>,
+    pub(crate) stand_in: StandIn,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StandIn {
+    /// Given as real with no replacement, as through `--known-values`.
+    Unmapped,
+    Fake(String),
+    /// Deleted wherever it was written: the map's `[removed]`.
+    Removed,
+}
+impl StandIn {
+    /// What a replacement map's value for a real value means.
+    pub(crate) fn of(fake: String) -> Self {
+        if fake == forms::REMOVED {
+            Self::Removed
+        } else {
+            Self::Fake(fake)
+        }
+    }
+    fn as_fake(&self) -> Option<&str> {
+        match self {
+            Self::Unmapped => None,
+            Self::Fake(fake) => Some(fake),
+            Self::Removed => Some(forms::REMOVED),
+        }
+    }
+}
+/// Whether known values are found only as written, or in every form `replace` writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Forms {
+    Written,
+    Every,
 }
 
 /// Whether the values a scan is given are found as written or in every form `replace`
@@ -69,6 +113,15 @@ pub(crate) struct KnownValue {
 pub(crate) enum Mode {
     Scan,
     Replace,
+}
+impl Mode {
+    /// The forms a step finds known values in: `replace` always looks for every form.
+    fn forms(self, step: Forms) -> Forms {
+        match self {
+            Self::Scan => step,
+            Self::Replace => Forms::Every,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -106,6 +159,11 @@ struct ScriptSettings {
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
 struct ScriptArgument(String);
+/// A `script` step's program and its arguments, none of them empty.
+pub(crate) struct ScriptCommand {
+    pub(crate) program: String,
+    pub(crate) args: Vec<String>,
+}
 impl TryFrom<String> for ScriptArgument {
     type Error = anyhow::Error;
     fn try_from(value: String) -> Result<Self> {
@@ -121,12 +179,12 @@ enum Detector {
     Plugin(DetectorReference),
     Patterns(Patterns),
     KnownValues {
-        forms: bool,
+        forms: Forms,
     },
     PrivateTerms,
     Fields(Vec<FieldRule>),
     Script {
-        command: Vec<String>,
+        command: ScriptCommand,
         settings: BTreeMap<String, serde_json::Value>,
     },
 }
@@ -158,7 +216,6 @@ pub(crate) enum Rule {
 }
 impl Rule {
     fn compile(label: &str, rule: &ReplaceRule) -> Result<Self> {
-        Label::try_from(label.to_owned())?;
         Ok(match rule {
             ReplaceRule::Name {} => Self::Name,
             ReplaceRule::Date {} => Self::Date,
@@ -195,7 +252,7 @@ impl Rule {
 
 pub(crate) struct ValidatedWorkflow {
     steps: BTreeMap<StepId, GraphStep>,
-    pub(crate) rules: BTreeMap<String, Rule>,
+    pub(crate) rules: BTreeMap<Label, Rule>,
 }
 
 fn load_workflow(root: &Path, path: Option<&Path>) -> Result<Workflow> {
@@ -278,7 +335,11 @@ fn validate(root: &Path, settings: &Settings, wire: &Workflow) -> Result<Validat
                 let parsed: KnownValuesSettings =
                     settings_as(step).context("known-values accepts only with: {forms: true}")?;
                 builtin(Detector::KnownValues {
-                    forms: parsed.forms,
+                    forms: if parsed.forms {
+                        Forms::Every
+                    } else {
+                        Forms::Written
+                    },
                 })?
             }
             "privateterms" => {
@@ -296,12 +357,13 @@ fn validate(root: &Path, settings: &Settings, wire: &Workflow) -> Result<Validat
             "script" => {
                 let parsed: ScriptSettings = settings_as(step)
                     .context("script accepts with: {command: [...], settings: {...}}")?;
-                ensure!(
-                    !parsed.command.is_empty(),
-                    "script command must not be empty"
-                );
+                let mut words = parsed.command.into_iter().map(|a| a.0);
+                let program = words.next().context("script command must not be empty")?;
                 builtin(Detector::Script {
-                    command: parsed.command.into_iter().map(|a| a.0).collect(),
+                    command: ScriptCommand {
+                        program,
+                        args: words.collect(),
+                    },
                     settings: parsed.settings,
                 })?
             }
@@ -332,7 +394,7 @@ fn validate(root: &Path, settings: &Settings, wire: &Workflow) -> Result<Validat
     let rules = wire
         .replace
         .iter()
-        .map(|(label, rule)| Ok((label.clone(), Rule::compile(label, rule)?)))
+        .map(|(label, rule)| Ok((Label::try_from(label.clone())?, Rule::compile(label, rule)?)))
         .collect::<Result<_>>()?;
     let workflow = ValidatedWorkflow { steps, rules };
     layers(&workflow)?;
@@ -533,7 +595,7 @@ fn known_form_hits(
     let label = Label::try_from("KNOWN_VALUE".to_owned())?;
     let matchers = known
         .iter()
-        .map(|value| forms::Matcher::new(&value.real, value.fake.as_deref()))
+        .map(|value| forms::Matcher::new(&value.real, value.stand_in.as_fake()))
         .collect::<Result<Vec<_>>>()?;
     for input in inputs {
         for matcher in &matchers {
@@ -556,9 +618,9 @@ fn known_hits(
     inputs: &[Input],
     known: &[KnownValue],
     plugin: &crate::PluginName,
-    forms: bool,
+    forms: Forms,
 ) -> Result<Vec<Finding>> {
-    if forms {
+    if forms == Forms::Every {
         known_form_hits(inputs, known, plugin)
     } else {
         let values: Vec<String> = known.iter().map(|k| k.real.clone()).collect();
@@ -578,21 +640,23 @@ fn run_step(
     let name = || step.uses.parse::<DetectorReference>().map(|r| r.name);
     match &step.detector {
         Detector::KnownValues { forms } => {
-            return Ok(
-                known_hits(inputs, known, &name()?, *forms || mode == Mode::Replace)?
-                    .into_iter()
-                    .map(Detected::from)
-                    .collect(),
-            );
+            return Ok(known_hits(inputs, known, &name()?, mode.forms(*forms))?
+                .into_iter()
+                .map(Detected::from)
+                .collect());
         }
         Detector::Patterns(patterns) => {
             for input in inputs {
-                for (finding, declared) in patterns.detect(input)? {
+                for (finding, literal) in patterns.detect(input)? {
                     findings.push(Detected {
                         finding,
                         replacement: None,
-                        declared,
-                        narrowed: false,
+                        origin: if literal {
+                            Origin::Declared
+                        } else {
+                            Origin::Detected
+                        },
+                        extent: Extent::AsFound,
                     });
                 }
             }
@@ -625,7 +689,10 @@ fn run_step(
                 };
                 let scalars = structured::scalars(format, &input.text)
                     .with_context(|| format!("reading fields of {}", path.display()))?;
-                for scalar in scalars.iter().filter(|s| !s.key && !s.content.is_empty()) {
+                for scalar in scalars
+                    .iter()
+                    .filter(|s| s.role == structured::Role::Value && !s.content.is_empty())
+                {
                     if let Some(rule) = rules.iter().find(|r| r.path.covers(&scalar.path)) {
                         findings.push(
                             crate::matching::finding(
@@ -646,7 +713,8 @@ fn run_step(
             command,
             settings: with,
         } => {
-            let (mut session, labels) = Session::script(root, settings, command)?;
+            let (mut session, labels) =
+                Session::script(root, settings, &command.program, &command.args)?;
             for (index, input) in inputs.iter().enumerate() {
                 for (finding, replacement) in
                     session.detect(input, &RequestId::for_input(index), with, &labels)?
@@ -654,8 +722,8 @@ fn run_step(
                     findings.push(Detected {
                         finding,
                         replacement,
-                        declared: false,
-                        narrowed: false,
+                        origin: Origin::Detected,
+                        extent: Extent::AsFound,
                     });
                 }
             }
@@ -677,8 +745,8 @@ fn run_step(
                     findings.push(Detected {
                         finding,
                         replacement,
-                        declared: false,
-                        narrowed: false,
+                        origin: Origin::Detected,
+                        extent: Extent::AsFound,
                     });
                 }
             }
@@ -784,7 +852,7 @@ pub(crate) fn execute(
             inputs,
             known,
             &"known-values".parse()?,
-            mode == Mode::Replace,
+            mode.forms(Forms::Written),
         )?
         .into_iter()
         .map(Detected::from),
@@ -808,8 +876,8 @@ pub(crate) fn execute(
 
 /// Whether `detected` is a real value the run knows: one the workflow names, or one
 /// among `known`, in whichever form it is written.
-pub(crate) fn known_real(detected: &Detected, known: &BTreeSet<String>) -> bool {
-    detected.declared
+pub(crate) fn known_real(detected: &Detected, known: &BTreeSet<Identity>) -> bool {
+    detected.origin == Origin::Declared
         || detected.finding.plugin == "known-values"
         || known.contains(&forms::primary_identity(&detected.finding.value))
 }
@@ -818,13 +886,15 @@ pub(crate) fn known_real(detected: &Detected, known: &BTreeSet<String>) -> bool 
 pub(crate) fn without_kept(
     workflow: &ValidatedWorkflow,
     detected: Vec<Detected>,
-    known: &BTreeSet<String>,
+    known: &BTreeSet<Identity>,
 ) -> Vec<Detected> {
     detected
         .into_iter()
         .filter(|d| {
-            !matches!(workflow.rules.get(&d.finding.label), Some(Rule::Keep))
-                || known_real(d, known)
+            !matches!(
+                workflow.rules.get(d.finding.label.as_str()),
+                Some(Rule::Keep)
+            ) || known_real(d, known)
         })
         .collect()
 }
@@ -846,14 +916,14 @@ pub fn scan(
                 .filter(|s| !s.trim().is_empty())
                 .map(|real| KnownValue {
                     real: real.to_owned(),
-                    fake: None,
+                    stand_in: StandIn::Unmapped,
                 }),
         );
     }
     for map in read_maps(root, &options.replacement_maps)? {
         known.extend(map.into_iter().map(|(real, fake)| KnownValue {
             real,
-            fake: Some(fake),
+            stand_in: StandIn::of(fake),
         }));
     }
     let detected = execute(

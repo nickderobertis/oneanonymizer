@@ -1214,8 +1214,7 @@ fn the_sdk_replaces_reports_and_fails_as_the_command_does() {
     let options = sdk::ReplaceOptions {
         workflow: "workflow.yaml".into(),
         replacement_map: Some("map.json".into()),
-        paths: vec![sdk_repo.root().join("docs")],
-        ..Default::default()
+        input: sdk::ReplaceInput::Paths(vec![sdk_repo.root().join("docs")]),
     };
     let result = sdk::replace(sdk_repo.root(), &sdk_repo.settings(), &options).unwrap();
     assert_eq!(result.exit_code(), 1);

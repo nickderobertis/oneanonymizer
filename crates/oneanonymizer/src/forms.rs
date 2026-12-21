@@ -48,94 +48,158 @@ const TENS: [&str; 10] = [
     "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
 ];
 
+/// Whether a numeric date pads its month and day to two digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Padding {
+    Padded,
+    Bare,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Separator {
+    Slash,
+    Dash,
+}
+impl Separator {
+    fn of(c: char) -> Option<Self> {
+        match c {
+            '/' => Some(Self::Slash),
+            '-' => Some(Self::Dash),
+            _ => None,
+        }
+    }
+    fn char(self) -> char {
+        match self {
+            Self::Slash => '/',
+            Self::Dash => '-',
+        }
+    }
+}
+/// `March` or `Mar`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MonthName {
+    Long,
+    Short,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Order {
+    MonthFirst,
+    DayFirst,
+}
+/// `14` or `14th`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DayNumber {
+    Plain,
+    Ordinal,
+}
+/// `March fourteenth` or `the fourteenth of March`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpokenOrder {
+    MonthFirst,
+    TheOf,
+}
+/// `nineteen eighty` or `two thousand ten`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum YearWords {
+    Century,
+    Thousand,
+}
+impl YearWords {
+    fn other(self) -> Self {
+        match self {
+            Self::Century => Self::Thousand,
+            Self::Thousand => Self::Century,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DateStyle {
     Iso,
     /// Month first: `03/14/1980`, `3-14-1980`.
     Numeric {
-        padded: bool,
-        separator: char,
+        padding: Padding,
+        separator: Separator,
     },
     /// `March 14, 1980`, `Mar 14th, 1980`, `14 March 1980`.
     Named {
-        short: bool,
-        day_first: bool,
-        ordinal: bool,
+        month: MonthName,
+        order: Order,
+        day: DayNumber,
     },
     /// `March fourteenth, nineteen eighty`, `the fourteenth of March, two thousand ten`.
     Spoken {
-        the_of: bool,
-        thousand: bool,
+        order: SpokenOrder,
+        year: YearWords,
     },
 }
 const DATE_STYLES: [DateStyle; 16] = [
     DateStyle::Iso,
     DateStyle::Numeric {
-        padded: true,
-        separator: '/',
+        padding: Padding::Padded,
+        separator: Separator::Slash,
     },
     DateStyle::Numeric {
-        padded: false,
-        separator: '/',
+        padding: Padding::Bare,
+        separator: Separator::Slash,
     },
     DateStyle::Numeric {
-        padded: true,
-        separator: '-',
+        padding: Padding::Padded,
+        separator: Separator::Dash,
     },
     DateStyle::Numeric {
-        padded: false,
-        separator: '-',
+        padding: Padding::Bare,
+        separator: Separator::Dash,
     },
     DateStyle::Named {
-        short: false,
-        day_first: false,
-        ordinal: false,
+        month: MonthName::Long,
+        order: Order::MonthFirst,
+        day: DayNumber::Plain,
     },
     DateStyle::Named {
-        short: true,
-        day_first: false,
-        ordinal: false,
+        month: MonthName::Short,
+        order: Order::MonthFirst,
+        day: DayNumber::Plain,
     },
     DateStyle::Named {
-        short: false,
-        day_first: true,
-        ordinal: false,
+        month: MonthName::Long,
+        order: Order::DayFirst,
+        day: DayNumber::Plain,
     },
     DateStyle::Named {
-        short: true,
-        day_first: true,
-        ordinal: false,
+        month: MonthName::Short,
+        order: Order::DayFirst,
+        day: DayNumber::Plain,
     },
     DateStyle::Named {
-        short: false,
-        day_first: false,
-        ordinal: true,
+        month: MonthName::Long,
+        order: Order::MonthFirst,
+        day: DayNumber::Ordinal,
     },
     DateStyle::Named {
-        short: true,
-        day_first: false,
-        ordinal: true,
+        month: MonthName::Short,
+        order: Order::MonthFirst,
+        day: DayNumber::Ordinal,
     },
     DateStyle::Named {
-        short: false,
-        day_first: true,
-        ordinal: true,
+        month: MonthName::Long,
+        order: Order::DayFirst,
+        day: DayNumber::Ordinal,
     },
     DateStyle::Spoken {
-        the_of: false,
-        thousand: false,
+        order: SpokenOrder::MonthFirst,
+        year: YearWords::Century,
     },
     DateStyle::Spoken {
-        the_of: false,
-        thousand: true,
+        order: SpokenOrder::MonthFirst,
+        year: YearWords::Thousand,
     },
     DateStyle::Spoken {
-        the_of: true,
-        thousand: false,
+        order: SpokenOrder::TheOf,
+        year: YearWords::Century,
     },
     DateStyle::Spoken {
-        the_of: true,
-        thousand: true,
+        order: SpokenOrder::TheOf,
+        year: YearWords::Thousand,
     },
 ];
 
@@ -152,15 +216,60 @@ pub(crate) enum Form {
     NameReversed,
 }
 
+/// The seven or ten digits of a phone number, a leading country code `1` dropped.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct PhoneNumber(String);
+impl PhoneNumber {
+    fn new(digits: String) -> Option<Self> {
+        match digits.len() {
+            7 | 10 => Some(Self(digits)),
+            11 if digits.starts_with('1') => Some(Self(digits[1..].into())),
+            _ => None,
+        }
+    }
+    pub(crate) fn digits(&self) -> &str {
+        &self.0
+    }
+}
+/// One to four capitalized words in their spoken order, first name first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PersonName(Vec<String>);
+impl PersonName {
+    fn new(words: Vec<String>) -> Option<Self> {
+        ((1..=4).contains(&words.len()) && words.iter().all(|w| NAME_WORD.is_match(w)))
+            .then_some(Self(words))
+    }
+    pub(crate) fn words(&self) -> &[String] {
+        &self.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Kind {
     Date(Date),
-    /// The digits, a leading country code `1` dropped.
-    Phone(String),
-    /// Words in their spoken order, first name first.
-    Name(Vec<String>),
+    Phone(PhoneNumber),
+    /// Two or more words.
+    Name(PersonName),
     Email,
     Text,
+}
+
+/// What makes two writings the same value: any one shared identity joins them.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Identity {
+    /// The text itself, ignoring case and spacing.
+    Text(String),
+    Date(Date),
+    Phone(PhoneNumber),
+    /// An address, lowercase.
+    Email(String),
+    /// A full name, ignoring case and spacing.
+    Name(String),
+}
+impl Identity {
+    pub(crate) fn text(value: &str) -> Self {
+        Self::Text(normalized(value))
+    }
 }
 
 fn ordinal_suffix(day: i8) -> &'static str {
@@ -200,9 +309,9 @@ fn ordinal_words(day: i8) -> String {
     }
 }
 /// A year as said aloud: `nineteen eighty`, `nineteen oh five`, or `two thousand ten`.
-fn year_words(year: i16, thousand: bool) -> Option<String> {
+fn year_words(year: i16, words: YearWords) -> Option<String> {
     let (high, low) = ((year / 100) as u32, (year % 100) as u32);
-    if thousand {
+    if words == YearWords::Thousand {
         (high == 20).then(|| match low {
             0 => "two thousand".into(),
             _ => format!("two thousand {}", below_hundred(low)),
@@ -220,8 +329,9 @@ pub(crate) fn render_date(date: Date, style: DateStyle) -> Option<String> {
     let month = MONTHS[date.month() as usize - 1];
     Some(match style {
         DateStyle::Iso => format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day()),
-        DateStyle::Numeric { padded, separator } => {
-            if padded {
+        DateStyle::Numeric { padding, separator } => {
+            let separator = separator.char();
+            if padding == Padding::Padded {
                 format!(
                     "{:02}{separator}{:02}{separator}{}",
                     date.month(),
@@ -238,26 +348,30 @@ pub(crate) fn render_date(date: Date, style: DateStyle) -> Option<String> {
             }
         }
         DateStyle::Named {
-            short,
-            day_first,
-            ordinal,
+            month: name,
+            order,
+            day,
         } => {
-            let month = if short { &month[..3] } else { month };
-            let day = if ordinal {
+            let month = if name == MonthName::Short {
+                &month[..3]
+            } else {
+                month
+            };
+            let day = if day == DayNumber::Ordinal {
                 format!("{}{}", date.day(), ordinal_suffix(date.day()))
             } else {
                 date.day().to_string()
             };
-            if day_first {
+            if order == Order::DayFirst {
                 format!("{day} {month} {}", date.year())
             } else {
                 format!("{month} {day}, {}", date.year())
             }
         }
-        DateStyle::Spoken { the_of, thousand } => {
-            let year = year_words(date.year(), thousand)?;
+        DateStyle::Spoken { order, year } => {
+            let year = year_words(date.year(), year)?;
             let day = ordinal_words(date.day());
-            if the_of {
+            if order == SpokenOrder::TheOf {
                 format!("the {day} of {month}, {year}")
             } else {
                 format!("{month} {day}, {year}")
@@ -288,13 +402,15 @@ fn spoken_words(text: &str) -> Vec<String> {
 fn spoken_ordinal(words: &[String]) -> Option<i8> {
     (1..=31).find(|day| spoken_words(&ordinal_words(*day)) == words)
 }
-fn spoken_year(words: &[String]) -> Option<(i16, bool)> {
+fn spoken_year(words: &[String]) -> Option<(i16, YearWords)> {
     (1100..=2099).find_map(|year| {
-        [false, true].into_iter().find_map(|thousand| {
-            year_words(year, thousand)
-                .filter(|said| spoken_words(said) == words)
-                .map(|_| (year, thousand))
-        })
+        [YearWords::Century, YearWords::Thousand]
+            .into_iter()
+            .find_map(|style| {
+                year_words(year, style)
+                    .filter(|said| spoken_words(said) == words)
+                    .map(|_| (year, style))
+            })
     })
 }
 
@@ -306,6 +422,23 @@ static NAMED_MONTH_FIRST: LazyLock<Regex> =
 static NAMED_DAY_FIRST: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d{1,2})(st|nd|rd|th)?\s+(\p{L}+)\.?,?\s+(\d{4})$").unwrap());
 
+/// Whether a month word is its long name or an abbreviation of it.
+fn month_name(word: &str) -> Option<MonthName> {
+    let long = MONTHS[month_number(word)? as usize - 1];
+    Some(if word.chars().count() < long.chars().count() {
+        MonthName::Short
+    } else {
+        MonthName::Long
+    })
+}
+fn day_number(ordinal: bool) -> DayNumber {
+    if ordinal {
+        DayNumber::Ordinal
+    } else {
+        DayNumber::Plain
+    }
+}
+
 /// The date a value writes, in whichever style it is written.
 pub(crate) fn parse_date(value: &str) -> Option<(Date, DateStyle)> {
     let value = value.trim();
@@ -315,34 +448,37 @@ pub(crate) fn parse_date(value: &str) -> Option<(Date, DateStyle)> {
     }
     if let Some(c) = NUMERIC.captures(value) {
         let style = DateStyle::Numeric {
-            padded: c[1].len() == 2 && c[3].len() == 2,
-            separator: c[2].chars().next()?,
+            padding: if c[1].len() == 2 && c[3].len() == 2 {
+                Padding::Padded
+            } else {
+                Padding::Bare
+            },
+            separator: Separator::of(c[2].chars().next()?)?,
         };
         return Some((date(&c[4], c[1].parse().ok()?, &c[3])?, style));
     }
     if let Some(c) = NAMED_MONTH_FIRST.captures(value) {
         let style = DateStyle::Named {
-            short: c[1].chars().count() < 5
-                && c[1].len() < MONTHS[month_number(&c[1])? as usize - 1].len(),
-            day_first: false,
-            ordinal: c.get(3).is_some(),
+            month: month_name(&c[1])?,
+            order: Order::MonthFirst,
+            day: day_number(c.get(3).is_some()),
         };
         return Some((date(&c[4], month_number(&c[1])?, &c[2])?, style));
     }
     if let Some(c) = NAMED_DAY_FIRST.captures(value) {
         let style = DateStyle::Named {
-            short: c[3].len() < MONTHS[month_number(&c[3])? as usize - 1].len(),
-            day_first: true,
-            ordinal: c.get(2).is_some(),
+            month: month_name(&c[3])?,
+            order: Order::DayFirst,
+            day: day_number(c.get(2).is_some()),
         };
         return Some((date(&c[4], month_number(&c[3])?, &c[1])?, style));
     }
     let words = spoken_words(value);
-    let (the_of, rest) = match words.first().map(String::as_str) {
-        Some("the") => (true, &words[1..]),
-        _ => (false, &words[..]),
+    let (order, rest) = match words.first().map(String::as_str) {
+        Some("the") => (SpokenOrder::TheOf, &words[1..]),
+        _ => (SpokenOrder::MonthFirst, &words[..]),
     };
-    let (month, day, year) = if the_of {
+    let (month, day, year) = if order == SpokenOrder::TheOf {
         let of = rest.iter().position(|w| w == "of")?;
         (rest.get(of + 1)?, &rest[..of], rest.get(of + 2..)?)
     } else {
@@ -355,9 +491,9 @@ pub(crate) fn parse_date(value: &str) -> Option<(Date, DateStyle)> {
         .iter()
         .position(|m| m.to_lowercase() == *month)
         .map(|i| i as i8 + 1)?;
-    let (year, thousand) = spoken_year(year)?;
+    let (year, words) = spoken_year(year)?;
     let date = Date::new(year, month, spoken_ordinal(day)?).ok()?;
-    Some((date, DateStyle::Spoken { the_of, thousand }))
+    Some((date, DateStyle::Spoken { order, year: words }))
 }
 
 fn digit_word(word: &str) -> Option<char> {
@@ -371,7 +507,7 @@ fn digit_word(word: &str) -> Option<char> {
 }
 /// The digits of a dialable-length number written with digits and punctuation, or as
 /// spoken digits, a leading country code `1` dropped.
-pub(crate) fn parse_phone(value: &str) -> Option<(String, Form)> {
+pub(crate) fn parse_phone(value: &str) -> Option<(PhoneNumber, Form)> {
     let value = value.trim();
     let digits: String = value.chars().filter(char::is_ascii_digit).collect();
     let (digits, form) = if !digits.is_empty() {
@@ -387,11 +523,7 @@ pub(crate) fn parse_phone(value: &str) -> Option<(String, Form)> {
             .collect::<Option<String>>()?;
         (words, Form::PhoneSpoken)
     };
-    match digits.len() {
-        7 | 10 => Some((digits, form)),
-        11 if digits.starts_with('1') => Some((digits[1..].into(), form)),
-        _ => None,
-    }
+    Some((PhoneNumber::new(digits)?, form))
 }
 
 static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
@@ -401,7 +533,7 @@ static NAME_WORD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\p{Lu}[\p{L}'’-]*\.?$").unwrap());
 
 /// A person's name of one to four capitalized words, or `Last, First`, in spoken order.
-pub(crate) fn parse_name(value: &str) -> Option<(Vec<String>, Form)> {
+pub(crate) fn parse_name(value: &str) -> Option<(PersonName, Form)> {
     let (words, form) = match value.split_once(',') {
         Some((last, rest)) => {
             let mut words: Vec<String> = rest.split_whitespace().map(str::to_owned).collect();
@@ -413,8 +545,7 @@ pub(crate) fn parse_name(value: &str) -> Option<(Vec<String>, Form)> {
             Form::NameForward,
         ),
     };
-    ((1..=4).contains(&words.len()) && words.iter().all(|w| NAME_WORD.is_match(w)))
-        .then_some((words, form))
+    Some((PersonName::new(words)?, form))
 }
 
 /// What a value is, judged from how it is written alone, and the form it is written in.
@@ -428,38 +559,38 @@ pub(crate) fn analyze(value: &str) -> (Kind, Form) {
     if let Some((digits, form)) = parse_phone(value) {
         return (Kind::Phone(digits), form);
     }
-    if let Some((words, form)) = parse_name(value)
-        && words.len() > 1
+    if let Some((name, form)) = parse_name(value)
+        && name.words().len() > 1
     {
-        return (Kind::Name(words), form);
+        return (Kind::Name(name), form);
     }
     (Kind::Text, Form::Exact)
 }
 
 /// The identities a value claims, any one shared with another value making them the same
 /// value: its text, and the date, number, address or name parts it writes.
-pub(crate) fn identities(value: &str) -> Vec<String> {
-    let mut keys = vec![format!("t:{}", normalized(value))];
+pub(crate) fn identities(value: &str) -> Vec<Identity> {
+    let mut keys = vec![Identity::text(value)];
     match analyze(value).0 {
-        Kind::Date(date) => keys.push(format!("d:{date}")),
-        Kind::Phone(digits) => keys.push(format!("p:{digits}")),
-        Kind::Email => keys.push(format!("e:{}", value.trim().to_lowercase())),
-        Kind::Name(words) => {
-            keys.push(format!("n:{}", normalized(&words.join(" "))));
-            keys.extend(words.iter().map(|w| format!("t:{}", normalized(w))));
+        Kind::Date(date) => keys.push(Identity::Date(date)),
+        Kind::Phone(number) => keys.push(Identity::Phone(number)),
+        Kind::Email => keys.push(Identity::Email(value.trim().to_lowercase())),
+        Kind::Name(name) => {
+            keys.push(Identity::Name(normalized(&name.words().join(" "))));
+            keys.extend(name.words().iter().map(|w| Identity::text(w)));
         }
         Kind::Text => {}
     }
     keys
 }
 /// The one identity two writings of the same value share, whatever their forms.
-pub(crate) fn primary_identity(value: &str) -> String {
+pub(crate) fn primary_identity(value: &str) -> Identity {
     match analyze(value).0 {
-        Kind::Date(date) => format!("d:{date}"),
-        Kind::Phone(digits) => format!("p:{digits}"),
-        Kind::Email => format!("e:{}", value.trim().to_lowercase()),
-        Kind::Name(words) => format!("n:{}", normalized(&words.join(" "))),
-        Kind::Text => format!("t:{}", normalized(value)),
+        Kind::Date(date) => Identity::Date(date),
+        Kind::Phone(number) => Identity::Phone(number),
+        Kind::Email => Identity::Email(value.trim().to_lowercase()),
+        Kind::Name(name) => Identity::Name(normalized(&name.words().join(" "))),
+        Kind::Text => Identity::text(value),
     }
 }
 
@@ -575,11 +706,11 @@ pub(crate) fn render(fake: &str, form: Form, original: &str) -> Option<String> {
         Form::Date(style) => {
             let (date, _) = parse_date(fake)?;
             let rendered = render_date(date, style).or_else(|| match style {
-                DateStyle::Spoken { the_of, thousand } => render_date(
+                DateStyle::Spoken { order, year } => render_date(
                     date,
                     DateStyle::Spoken {
-                        the_of,
-                        thousand: !thousand,
+                        order,
+                        year: year.other(),
                     },
                 ),
                 _ => None,
@@ -591,12 +722,12 @@ pub(crate) fn render(fake: &str, form: Form, original: &str) -> Option<String> {
                 substitute(original, &rendered)
             })
         }
-        Form::PhoneDigits => substitute_digits(original, &parse_phone(fake)?.0),
-        Form::PhoneSpoken => substitute_spoken(original, &parse_phone(fake)?.0),
-        Form::NameForward => Some(substitute(original, &parse_name(fake)?.0.join(" "))),
+        Form::PhoneDigits => substitute_digits(original, parse_phone(fake)?.0.digits()),
+        Form::PhoneSpoken => substitute_spoken(original, parse_phone(fake)?.0.digits()),
+        Form::NameForward => Some(substitute(original, &parse_name(fake)?.0.words().join(" "))),
         Form::NameReversed => {
-            let (mut words, _) = parse_name(fake)?;
-            let last = words.pop()?;
+            let (name, _) = parse_name(fake)?;
+            let (last, words) = name.words().split_last()?;
             Some(substitute(
                 original,
                 &format!("{last}, {}", words.join(" ")),
@@ -687,7 +818,8 @@ impl Matcher {
                     }
                 }
             }
-            Kind::Phone(digits) => {
+            Kind::Phone(number) => {
+                let digits = number.digits();
                 patterns.push(Pattern {
                     regex: digits
                         .chars()
@@ -696,7 +828,7 @@ impl Matcher {
                         .join(r"[\s().+\-]{0,3}"),
                     form: Form::PhoneDigits,
                     edge: Edge::Digits,
-                    written: digits.clone(),
+                    written: digits.into(),
                 });
                 let said: Vec<&str> = digits
                     .chars()
@@ -715,7 +847,8 @@ impl Matcher {
                     written: said.join(" "),
                 });
             }
-            Kind::Name(words) => {
+            Kind::Name(name) => {
+                let words = name.words();
                 let escaped: Vec<_> = words.iter().map(|w| regex::escape(w)).collect();
                 let (last, rest) = escaped.split_last().unwrap_or((&escaped[0], &[]));
                 let (said_last, said_rest) = words.split_last().unwrap_or((&words[0], &[]));

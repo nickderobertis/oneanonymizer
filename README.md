@@ -51,7 +51,7 @@ It exits 0 when nothing is left, 1 when a finding remains, each with its reason,
 an error, with nothing written. The SDK does the same:
 
 ```rust
-use oneanonymizer::{ReplaceOptions, config_show, fakes, replace};
+use oneanonymizer::{ReplaceInput, ReplaceOptions, config_show, fakes, replace};
 use std::{collections::BTreeMap, path::Path};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -60,8 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let result = replace(root, &settings, &ReplaceOptions {
         workflow: "workflow.yaml".into(),
         replacement_map: Some("map.json".into()),
-        paths: vec!["notes".into()],
-        ..Default::default()
+        input: ReplaceInput::Paths(vec!["notes".into()]),
     })?;
     for left in &result.findings {
         println!("{}: {} ({})", left.finding.label, left.finding.value, left.reason);
