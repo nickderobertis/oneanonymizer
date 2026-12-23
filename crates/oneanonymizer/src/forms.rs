@@ -1,5 +1,5 @@
 //! The written forms of a value: finding each in text, and writing a fake the same way.
-use crate::matching::normalized;
+use crate::{matching::normalized, spoken};
 use anyhow::Result;
 use jiff::civil::Date;
 use regex::Regex;
@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 // llmlint: ignore[invalid_states_unrepresentable] The map's documented flat real-to-fake JSON spells a deletion this way; tokens and plugin replacements equal to it are refused where they enter.
 pub(crate) const REMOVED: &str = "[removed]";
 
-const MONTHS: [&str; 12] = [
+pub(crate) const MONTHS: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -23,7 +23,7 @@ const MONTHS: [&str; 12] = [
     "November",
     "December",
 ];
-const UNITS: [&str; 20] = [
+pub(crate) const UNITS: [&str; 20] = [
     "zero",
     "one",
     "two",
@@ -45,7 +45,7 @@ const UNITS: [&str; 20] = [
     "eighteen",
     "nineteen",
 ];
-const TENS: [&str; 10] = [
+pub(crate) const TENS: [&str; 10] = [
     "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
 ];
 
@@ -112,6 +112,26 @@ impl YearWords {
         }
     }
 }
+/// How a date said digit by digit says its year: `nineteen eighty`, `one nine eight oh`, or
+/// `eighty`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DigitYear {
+    Words(YearWords),
+    Digits,
+    /// The last two digits, for a year from 1930 through 2029.
+    Short,
+}
+const DIGIT_YEARS: [DigitYear; 4] = [
+    DigitYear::Words(YearWords::Century),
+    DigitYear::Words(YearWords::Thousand),
+    DigitYear::Digits,
+    DigitYear::Short,
+];
+/// The years a date said digit by digit may be, so a run of digits is not read as a year
+/// nobody says.
+const DIGIT_DATE_YEARS: std::ops::RangeInclusive<i16> = 1900..=2099;
+/// The years two digits say, each the one nearest the present.
+const SHORT_YEARS: std::ops::RangeInclusive<i16> = 1930..=2029;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DateStyle {
@@ -132,8 +152,10 @@ pub(crate) enum DateStyle {
         order: SpokenOrder,
         year: YearWords,
     },
+    /// Month first, digit by digit: `oh three oh five nineteen eighty`, `three five eighty`.
+    Digits { padding: Padding, year: DigitYear },
 }
-const DATE_STYLES: [DateStyle; 16] = [
+const DATE_STYLES: [DateStyle; 24] = [
     DateStyle::Iso,
     DateStyle::Numeric {
         padding: Padding::Padded,
@@ -202,6 +224,38 @@ const DATE_STYLES: [DateStyle; 16] = [
         order: SpokenOrder::TheOf,
         year: YearWords::Thousand,
     },
+    DateStyle::Digits {
+        padding: Padding::Padded,
+        year: DIGIT_YEARS[0],
+    },
+    DateStyle::Digits {
+        padding: Padding::Padded,
+        year: DIGIT_YEARS[1],
+    },
+    DateStyle::Digits {
+        padding: Padding::Padded,
+        year: DIGIT_YEARS[2],
+    },
+    DateStyle::Digits {
+        padding: Padding::Padded,
+        year: DIGIT_YEARS[3],
+    },
+    DateStyle::Digits {
+        padding: Padding::Bare,
+        year: DIGIT_YEARS[0],
+    },
+    DateStyle::Digits {
+        padding: Padding::Bare,
+        year: DIGIT_YEARS[1],
+    },
+    DateStyle::Digits {
+        padding: Padding::Bare,
+        year: DIGIT_YEARS[2],
+    },
+    DateStyle::Digits {
+        padding: Padding::Bare,
+        year: DIGIT_YEARS[3],
+    },
 ];
 
 /// How one occurrence of a value is written, so its fake can be written the same way.
@@ -215,7 +269,33 @@ pub(crate) enum Form {
     NameForward,
     /// `Last, First`.
     NameReversed,
+    /// A run of digits written as digits, with or without spaces and dashes.
+    DigitsWritten,
+    /// A run of digits said aloud: `eight oh four, double five`.
+    DigitsSpoken,
+    /// Letters said one by one: `d e s m o n d`.
+    Spelled,
+    /// An email address written as one.
+    EmailAddress,
+    /// An email address said aloud: `j smith at example dot com`.
+    EmailSpoken,
 }
+impl Form {
+    /// Whether the form says a value aloud, so a fake is said the same way even where the
+    /// occurrence is the real value itself.
+    pub(crate) fn spoken(self) -> bool {
+        matches!(
+            self,
+            Self::Date(DateStyle::Spoken { .. } | DateStyle::Digits { .. })
+                | Self::PhoneSpoken
+                | Self::DigitsSpoken
+                | Self::Spelled
+                | Self::EmailSpoken
+        )
+    }
+}
+/// The fewest digits a value needs to be a run of digits rather than text.
+const DIGIT_RUN: usize = 4;
 
 /// The seven or ten digits of a phone number, a leading country code `1` dropped.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -251,7 +331,12 @@ pub(crate) enum Kind {
     Phone(PhoneNumber),
     /// Two or more words.
     Name(PersonName),
-    Email,
+    /// The address, lowercase.
+    Email(String),
+    /// Four or more digits that are no date or phone number.
+    Digits(String),
+    /// Three or more letters said one by one, lowercase and run together.
+    Spelled(String),
     Text,
 }
 
@@ -266,6 +351,8 @@ pub(crate) enum Identity {
     Email(String),
     /// A full name, ignoring case and spacing.
     Name(String),
+    /// A run of digits, however written or said.
+    Digits(String),
 }
 impl Identity {
     pub(crate) fn text(value: &str) -> Self {
@@ -282,7 +369,7 @@ fn ordinal_suffix(day: i8) -> &'static str {
         _ => "th",
     }
 }
-fn below_hundred(n: u32) -> String {
+pub(crate) fn below_hundred(n: u32) -> String {
     match n {
         0..20 => UNITS[n as usize].into(),
         _ if n.is_multiple_of(10) => TENS[(n / 10) as usize].into(),
@@ -323,6 +410,33 @@ fn year_words(year: i16, words: YearWords) -> Option<String> {
             1..10 => format!("{} oh {}", below_hundred(high), UNITS[low as usize]),
             _ => format!("{} {}", below_hundred(high), below_hundred(low)),
         })
+    }
+}
+
+/// A year as a date said digit by digit says it.
+fn digit_year(year: i16, style: DigitYear) -> Option<String> {
+    if !DIGIT_DATE_YEARS.contains(&year) {
+        return None;
+    }
+    match style {
+        DigitYear::Words(words) => year_words(year, words),
+        DigitYear::Digits => Some(digit_pairs(year as u32 / 100) + " " + &digit_pairs(year as u32 % 100)),
+        DigitYear::Short => SHORT_YEARS
+            .contains(&year)
+            .then(|| digit_pair_or_number(year as u32 % 100)),
+    }
+}
+/// Two digits said one by one, `0` as `oh`: `oh three`, `one two`.
+fn digit_pairs(n: u32) -> String {
+    let said = |d: u32| if d == 0 { "oh" } else { UNITS[d as usize] };
+    format!("{} {}", said(n / 10), said(n % 10))
+}
+/// Two digits said as a number, or as `oh five` below ten.
+fn digit_pair_or_number(n: u32) -> String {
+    if n < 10 {
+        digit_pairs(n)
+    } else {
+        below_hundred(n)
     }
 }
 
@@ -378,6 +492,15 @@ pub(crate) fn render_date(date: Date, style: DateStyle) -> Option<String> {
                 format!("{month} {day}, {year}")
             }
         }
+        DateStyle::Digits { padding, year } => {
+            let year = digit_year(date.year(), year)?;
+            let (month, day) = (date.month() as u32, date.day() as u32);
+            if padding == Padding::Padded {
+                format!("{} {} {year}", digit_pairs(month), digit_pairs(day))
+            } else {
+                format!("{} {} {year}", below_hundred(month), below_hundred(day))
+            }
+        }
     })
 }
 
@@ -403,16 +526,99 @@ fn spoken_words(text: &str) -> Vec<String> {
 fn spoken_ordinal(words: &[String]) -> Option<i8> {
     (1..=31).find(|day| spoken_words(&ordinal_words(*day)) == words)
 }
+/// The year words say, checked against how [`year_words`] says it.
 fn spoken_year(words: &[String]) -> Option<(i16, YearWords)> {
-    (1100..=2099).find_map(|year| {
-        [YearWords::Century, YearWords::Thousand]
-            .into_iter()
-            .find_map(|style| {
-                year_words(year, style)
-                    .filter(|said| spoken_words(said) == words)
-                    .map(|_| (year, style))
-            })
-    })
+    let (year, style) = match words {
+        [two, thousand, rest @ ..] if two == "two" && thousand == "thousand" => {
+            let low = if rest.is_empty() {
+                0
+            } else {
+                spoken::spoken_number(rest)?
+            };
+            (2000 + low, YearWords::Thousand)
+        }
+        [high, rest @ ..] => {
+            let low = match rest {
+                [hundred] if hundred == "hundred" => 0,
+                [oh, unit] if oh == "oh" => spoken::spoken_number(std::slice::from_ref(unit))?,
+                _ => spoken::spoken_number(rest)?,
+            };
+            (spoken::number(high)? * 100 + low, YearWords::Century)
+        }
+        [] => return None,
+    };
+    let year = i16::try_from(year).ok()?;
+    year_words(year, style)
+        .filter(|said| spoken_words(said) == words)
+        .map(|_| (year, style))
+}
+/// A date said digit by digit, month first, its words as [`spoken_words`] gives them.
+fn spoken_digit_date(words: &[String]) -> Option<(Date, DateStyle)> {
+    let words: Vec<String> = words
+        .iter()
+        .map(|w| if w == "zero" { "oh".into() } else { w.clone() })
+        .collect();
+    let number = |part: &[String], padding: Padding| -> Option<i8> {
+        let n = match (padding, part) {
+            (Padding::Padded, [tens, unit]) => {
+                spoken::number(tens).filter(|n| *n < 10)? * 10
+                    + spoken::number(unit).filter(|n| *n < 10)?
+            }
+            (Padding::Bare, part) => spoken::spoken_number(part)?,
+            _ => return None,
+        };
+        i8::try_from(n).ok()
+    };
+    let year = |part: &[String], style: DigitYear| -> Option<i16> {
+        let year = match (style, part) {
+            (DigitYear::Words(words), part) => {
+                spoken_year(part).filter(|(_, said)| *said == words)?.0
+            }
+            (DigitYear::Digits, [_, _, _, _]) => {
+                (number(&part[..2], Padding::Padded)? as i16) * 100
+                    + number(&part[2..], Padding::Padded)? as i16
+            }
+            (DigitYear::Short, part) => {
+                let low = number(part, Padding::Padded)
+                    .or_else(|| number(part, Padding::Bare))? as i16;
+                SHORT_YEARS.clone().find(|y| y % 100 == low)?
+            }
+            _ => return None,
+        };
+        Some(year)
+    };
+    for (padding, month_words, day_words) in [
+        (Padding::Padded, 2, 2),
+        (Padding::Bare, 1, 1),
+        (Padding::Bare, 1, 2),
+    ] {
+        let split = month_words + day_words;
+        if words.len() <= split {
+            continue;
+        }
+        let (Some(month), Some(day)) = (
+            number(&words[..month_words], padding),
+            number(&words[month_words..split], padding),
+        ) else {
+            continue;
+        };
+        for style in DIGIT_YEARS {
+            let style = DateStyle::Digits {
+                padding,
+                year: style,
+            };
+            let DateStyle::Digits { year: said, .. } = style else {
+                continue;
+            };
+            if let Some(year) = year(&words[split..], said)
+                && let Ok(date) = Date::new(year, month, day)
+                && render_date(date, style).is_some_and(|r| spoken_words(&r) == words)
+            {
+                return Some((date, style));
+            }
+        }
+    }
+    None
 }
 
 static ISO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4})-(\d{2})-(\d{2})$").unwrap());
@@ -479,6 +685,10 @@ pub(crate) fn parse_date(value: &str) -> Option<(Date, DateStyle)> {
     if words.is_empty() || words.iter().any(|w| !w.chars().all(char::is_alphabetic)) {
         return None;
     }
+    said_date(&words)
+}
+/// A date said aloud with its month named: `March fifth, nineteen eighty`.
+fn named_said_date(words: &[String]) -> Option<(Date, DateStyle)> {
     let (order, rest) = match words.first().map(String::as_str) {
         Some("the") => (SpokenOrder::TheOf, &words[1..]),
         _ => (SpokenOrder::MonthFirst, &words[..]),
@@ -499,6 +709,10 @@ pub(crate) fn parse_date(value: &str) -> Option<(Date, DateStyle)> {
     let (year, words) = spoken_year(year)?;
     let date = Date::new(year, month, spoken_ordinal(day)?).ok()?;
     Some((date, DateStyle::Spoken { order, year: words }))
+}
+/// A date said aloud with its month named, or said digit by digit.
+fn said_date(words: &[String]) -> Option<(Date, DateStyle)> {
+    named_said_date(words).or_else(|| spoken_digit_date(words))
 }
 
 fn digit_word(word: &str) -> Option<char> {
