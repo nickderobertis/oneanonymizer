@@ -873,6 +873,7 @@ fn bootstraps(step: &Value) -> bool {
         .is_some_and(|run| run.lines().any(|line| line.trim() == "just bootstrap"))
 }
 
+// llmlint: ignore-block[tests_mirror_real_usage] Only GitHub-hosted runners execute these workflows, and the warm one only on main after landing, so parsing the committed files is the check that can refuse a pull request; bootstrap_names_each_missing_shell_tool_and_recovers drives the recipe itself.
 #[test]
 fn every_bootstrapping_job_first_installs_the_pinned_shell_tools() {
     let root = root();
@@ -961,6 +962,8 @@ fn a_warm_job_without_the_pinned_shell_tools_is_refused() {
         );
     }
 }
+
+// llmlint: ignore-end[tests_mirror_real_usage]
 
 #[test]
 fn release_tail_budgets_report_on_linux_after_publication_and_block_nothing() {
