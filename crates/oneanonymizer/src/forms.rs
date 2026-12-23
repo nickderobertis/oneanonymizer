@@ -787,7 +787,7 @@ pub(crate) static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$").unwrap()
 });
 static NAME_WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\p{Lu}[\p{L}'’-]*\.?$").unwrap());
+    LazyLock::new(|| Regex::new(r"^\p{Lu}[\p{L}\p{M}'’-]*\.?$").unwrap());
 
 /// A person's name of one to four capitalized words, or `Last, First`, in spoken order.
 pub(crate) fn parse_name(value: &str) -> Option<(PersonName, Form)> {

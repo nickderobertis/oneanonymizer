@@ -11,6 +11,7 @@ mod replace;
 mod spoken;
 mod strict_json;
 mod structured;
+mod words;
 mod workflow;
 
 pub use config::{

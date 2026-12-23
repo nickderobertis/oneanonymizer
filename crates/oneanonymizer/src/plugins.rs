@@ -103,6 +103,12 @@ pub(crate) fn discover(
                 "plugin {} has empty command",
                 manifest.name
             );
+            if let Some(label) = manifest.spans.keys().find(|l| !manifest.labels.contains(l)) {
+                bail!(
+                    "plugin {} spans name undeclared label {label}",
+                    manifest.name
+                );
+            }
             ensure!(
                 manifest.install.post_install.iter().all(|c| !c.is_empty()),
                 "empty post-install command"

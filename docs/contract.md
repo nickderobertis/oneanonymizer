@@ -25,6 +25,22 @@ Windows. The subprocess boundary is not an operating system network sandbox. The
 manifest, workflow and protocol are
 versioned contracts: incompatible changes require a new accepted version.
 
+A plugin that may report parts of words, as a model labelling word pieces does, declares
+its word-level labels in its manifest: `spans = { PATIENT = "name", ID = "word" }`. After the
+step's policy, and before ignores and `replace` read them, findings under those labels are
+aligned:
+
+- one that starts or ends inside a word is widened to the whole word, and one that starts or
+  ends on a `_` or `-` inside an identifier to the whole identifier;
+- the pieces of one word become one finding, under the label that covers most of it;
+- one with no letter or digit, such as the `_` of `get_location`, is dropped;
+- a `name` that runs across punctuation is trimmed to the name: `Lev Upton, born` is
+  `Lev Upton`. `Upton, Lev` is one name, and a finding with no capitalized word is not
+  trimmed.
+
+Every other finding keeps its exact span: a `patterns` regex's `value` group, a label
+without a declared span, and a finding carrying its own `replacement`.
+
 See the annotated [workflow](workflow.yaml), [ignore file](.oneanonymizer-ignore.yaml),
 [replacement map](replacement-map.json), [plugin manifest](oneanonymizer-plugin.toml)
 and [layered settings](oneanonymizer.yaml). All examples use synthetic values.
@@ -533,6 +549,13 @@ It prints the remaining finding as a JSON line with its `reason`, then
           "type": "string"
         }
       },
+      "spans": {
+        "description": "Labels whose findings are made whole words; any other label's findings stay exact.",
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/$defs/LabelSpan"
+        }
+      },
       "command": {
         "type": "array",
         "items": {
@@ -553,6 +576,21 @@ It prints the remaining finding as a JSON line with its `reason`, then
       "install"
     ],
     "$defs": {
+      "LabelSpan": {
+        "description": "What a word-level label's findings cover, for a detector that may report parts of words.",
+        "oneOf": [
+          {
+            "description": "Whole words.",
+            "type": "string",
+            "const": "word"
+          },
+          {
+            "description": "A person's name: whole words, without what follows it across punctuation.",
+            "type": "string",
+            "const": "name"
+          }
+        ]
+      },
       "Install": {
         "type": "object",
         "properties": {

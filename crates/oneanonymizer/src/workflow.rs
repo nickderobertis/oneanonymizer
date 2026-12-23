@@ -9,6 +9,7 @@ use crate::{
     plugins::{self, Session},
     spoken,
     structured::{self, FieldPath},
+    words,
 };
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
@@ -678,6 +679,12 @@ fn run_step(
     mode: Mode,
 ) -> Result<Vec<Detected>> {
     let mut findings: Vec<Detected> = Vec::new();
+    let reported = |d: &Detected| {
+        let f = &d.finding;
+        step.policy.min_score.is_none_or(|min| f.score >= min)
+            && (step.policy.labels.is_empty() || step.policy.labels.contains(&f.label))
+            && !step.policy.drop_labels.contains(&f.label)
+    };
     let name = || step.uses.parse::<DetectorReference>().map(|r| r.name);
     match &step.detector {
         Detector::KnownValues { forms } => {
@@ -794,29 +801,29 @@ fn run_step(
                 .context("plugin disappeared after validation")?;
             let mut session = Session::start(root, settings, plugin)?;
             for (index, input) in inputs.iter().enumerate() {
-                for (finding, replacement) in session.detect(
-                    input,
-                    &RequestId::for_input(index),
-                    &step.settings,
-                    &plugin.labels,
-                )? {
-                    findings.push(Detected {
+                let mut detected: Vec<Detected> = session
+                    .detect(
+                        input,
+                        &RequestId::for_input(index),
+                        &step.settings,
+                        &plugin.labels,
+                    )?
+                    .into_iter()
+                    .map(|(finding, replacement)| Detected {
                         finding,
                         replacement,
                         origin: Origin::Detected,
                         extent: Extent::AsFound,
-                    });
-                }
+                    })
+                    .collect();
+                // Before joining, so a finding the policy drops lends no word its label.
+                detected.retain(reported);
+                findings.extend(words::align(&input.text, detected, &plugin.manifest.spans));
             }
             session.shutdown()?;
         }
     }
-    findings.retain(|d| {
-        let f = &d.finding;
-        step.policy.min_score.is_none_or(|min| f.score >= min)
-            && (step.policy.labels.is_empty() || step.policy.labels.contains(&f.label))
-            && !step.policy.drop_labels.contains(&f.label)
-    });
+    findings.retain(reported);
     Ok(findings)
 }
 

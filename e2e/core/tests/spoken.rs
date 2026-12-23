@@ -862,6 +862,110 @@ fn known_values_are_found_and_replaced_in_every_spoken_form_each_in_its_own() {
     assert!(new.ends_with("Agent: You have two appointments, at three thirty in room four.\n"));
 }
 
+/// Twelve-digit numbers said `one one ten` three times over, replaced beside every real date
+/// of 1980 in months and days said in one word. A fake said that way says one of them in part
+/// (`three five eighty-six`) about one time in five, so drawn blind, two dozen all but always
+/// include one, which the scan after replacing then finds.
+fn numbers_beside_dates(known_numbers: bool) {
+    let repo = Repo::new();
+    repo.write("workflow.yaml", &spoken_workflow().to_string());
+    let dates: Vec<String> = (1..10)
+        .flat_map(|m| (1..10).map(move |d| format!("1980-{m:02}-{d:02}")))
+        .collect();
+    // Real dates an earlier run replaced, and real dates this run is given.
+    let (mapped, given) = dates.split_at(40);
+    let mapped: BTreeMap<&String, String> = mapped
+        .iter()
+        .enumerate()
+        .map(|(n, date)| (date, format!("earlier-fake-{n}")))
+        .collect();
+    repo.write("map.json", &serde_json::to_string(&mapped).unwrap());
+    let numbers: Vec<String> = (12..36)
+        .map(|n| {
+            let (first, second) = (UNITS[n / 10], UNITS[n % 10]);
+            format!("{first} {second} ten one one ten one one ten")
+        })
+        .collect();
+    let mut known = given.to_vec();
+    if known_numbers {
+        known.extend(numbers.iter().map(|n| said_digits(n)));
+    }
+    repo.write("known.txt", &known.join("\n"));
+    let mut text = format!("Dates: {}\n", given.join(" "));
+    for number in &numbers {
+        text.push_str(&format!("Caller: it is {number} okay.\n"));
+    }
+    repo.write("call.txt", &text);
+
+    repo.replace(&[
+        "--workflow",
+        "workflow.yaml",
+        "--known-values",
+        "known.txt",
+        "call.txt",
+    ]);
+
+    let (map, new) = (repo.map(), repo.read("call.txt"));
+    assert_eq!(new.lines().count(), numbers.len() + 1);
+    for (number, line) in numbers.iter().zip(new.lines().skip(1)) {
+        let fake = line
+            .strip_prefix("Caller: it is ")
+            .and_then(|l| l.strip_suffix(" okay."))
+            .unwrap();
+        let digits = said_digits(number);
+        assert_ne!(said_digits(fake), digits);
+        if known_numbers {
+            assert_eq!(said_digits(fake), map[&digits], "{number} said as {fake}");
+        } else {
+            assert_eq!(fake, map[number]);
+        }
+    }
+}
+#[test]
+fn a_known_number_s_fake_never_says_a_real_date_in_part() {
+    numbers_beside_dates(true);
+}
+#[test]
+fn a_detected_number_s_fake_never_says_a_real_date_in_part() {
+    numbers_beside_dates(false);
+}
+
+/// Every text this rule can write says the real date in part, so no draw helps: the value is
+/// still replaced, and the scan after replacing names the date it says.
+#[test]
+fn a_number_whose_every_fake_says_a_real_date_is_replaced_and_the_date_reported() {
+    let repo = Repo::new();
+    let mut workflow = spoken_workflow();
+    workflow["replace"]["SPOKEN_IDENTIFIER"] =
+        json!({"with": "pattern", "generate": "222222223585"});
+    repo.write("workflow.yaml", &workflow.to_string());
+    repo.write("map.json", r#"{"1980-03-05": "1979-12-12"}"#);
+    repo.write(
+        "call.txt",
+        "Caller: it is four one ten one one ten one one ten okay.\n",
+    );
+
+    let out = repo.cli(&[
+        "replace",
+        "--replacement-map",
+        "map.json",
+        "--workflow",
+        "workflow.yaml",
+        "call.txt",
+    ]);
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("\"three five eighty\" (found after replacing)"),
+        "{stdout}"
+    );
+    assert_eq!(
+        repo.read("call.txt"),
+        "Caller: it is two two twenty-two two two twenty-two three five eighty-five okay.\n"
+    );
+}
+
 #[test]
 fn a_fake_first_given_to_a_spoken_value_replaces_it_in_digits_and_other_forms_later() {
     let repo = Repo::new();

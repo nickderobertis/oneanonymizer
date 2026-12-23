@@ -13,6 +13,7 @@ use serde::Serialize;
 use std::io::Write as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    convert::Infallible,
     ops::Range,
     path::{Path, PathBuf},
     process::Command,
@@ -720,22 +721,93 @@ fn record_known(
         book.reals.extend(forms::identities(value.real()));
     }
     let folded: Vec<String> = documents.iter().map(|d| forms::fold(&d.text)).collect();
+    let mut found: Vec<(&str, Vec<Aloud>)> = Vec::new();
     for value in &known {
         let real = value.real();
         if book.lookup(real).is_some() {
             continue;
         }
         let matcher = forms::Matcher::new(real, None)?;
-        let mut found = false;
+        let mut written = false;
+        let mut aloud = Vec::new();
         for (document, folded) in documents.iter().zip(&folded) {
-            found = found || !matcher.hits(&document.text, folded)?.is_empty();
+            for hit in matcher.hits(&document.text, folded)? {
+                written = true;
+                if hit.form.spoken() {
+                    aloud.push(Aloud {
+                        original: &document.text[hit.start..hit.end],
+                        form: hit.form,
+                    });
+                }
+            }
         }
-        if found {
-            let fake = book.refresh(real);
-            book.record(real, fake);
+        if written {
+            found.push((real, aloud));
         }
     }
+    let reals = if found.iter().all(|(_, aloud)| aloud.is_empty()) {
+        Vec::new()
+    } else {
+        known
+            .iter()
+            .map(KnownValue::real)
+            .chain(book.entries.keys().map(String::as_str))
+            .map(|real| forms::Matcher::new(real, None))
+            .collect::<Result<Vec<_>>>()?
+    };
+    for (real, aloud) in found {
+        // An earlier value's fake may have given this one its own, as a full name's words do.
+        if book.lookup(real).is_some() {
+            continue;
+        }
+        let Ok(fake) = draw_fake::<Infallible>(&aloud, &reals, || Ok(book.refresh(real)))?;
+        book.record(real, fake);
+    }
     Ok(())
+}
+
+/// How often a fake that says a real value aloud is drawn again. The last draw is kept, and
+/// the scan after replacing reports what it says.
+const REDRAWS: usize = 64;
+
+/// One place a value is said aloud, whose grouping its fake is said in.
+struct Aloud<'a> {
+    original: &'a str,
+    form: Form,
+}
+
+/// What `draw` gives, drawn again up to [`REDRAWS`] times while it says a real value as any of
+/// `aloud`.
+fn draw_fake<E>(
+    aloud: &[Aloud],
+    reals: &[forms::Matcher],
+    mut draw: impl FnMut() -> Result<String, E>,
+) -> Result<Result<String, E>> {
+    let mut drawn = draw();
+    for _ in 0..REDRAWS {
+        match &drawn {
+            Ok(fake) if says_real(fake, aloud, reals)? => drawn = draw(),
+            _ => break,
+        }
+    }
+    Ok(drawn)
+}
+
+/// Whether `fake`, said as any of `aloud` says its value, says a real value in part: 43585
+/// grouped as `four three five eighty-five` says the date `three five eighty`.
+fn says_real(fake: &str, aloud: &[Aloud], reals: &[forms::Matcher]) -> Result<bool> {
+    for place in aloud {
+        let Some(said) = forms::render(fake, place.form, place.original) else {
+            continue;
+        };
+        let folded = forms::fold(&said);
+        for real in reals {
+            if !real.hits(&said, &folded)?.is_empty() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Each char range of `text` some fake from `fakes` occupies, in any form.
@@ -839,6 +911,64 @@ fn written_like(real: &str, fake: &str, occurrence: &str) -> Option<String> {
     forms::render(fake, form, occurrence)
 }
 
+/// Where `d` says its value aloud, if it does.
+fn said_aloud(d: &Detected) -> Option<Aloud<'_>> {
+    let original = d.finding.value.as_str();
+    let form = forms::analyze(original).1;
+    form.spoken().then_some(Aloud { original, form })
+}
+
+/// The fake for `d`'s value by its step's own replacement or its label's rule, `group` being
+/// every finding of that value.
+fn decide(
+    workflow: &ValidatedWorkflow,
+    book: &mut Book,
+    d: &Detected,
+    group: &[&Detected],
+) -> Result<String, Reason> {
+    let value = d.finding.value.trim();
+    if let Some(replacement) = group
+        .iter()
+        .find_map(|d| d.replacement.as_ref().map(|r| r.as_str().to_owned()))
+    {
+        if book.free(&replacement) {
+            Ok(replacement)
+        } else {
+            Err(Reason::ReplacementTaken)
+        }
+    } else if let Some(rule) = group
+        .iter()
+        .find_map(|d| workflow.rules.get(d.finding.label.as_str()))
+    {
+        match rule {
+            Rule::Name => book.fake_name(value),
+            Rule::Date => book.fake_date(value),
+            Rule::Phone => book.fake_phone(value),
+            Rule::Digits => book.fake_digits(value),
+            Rule::Email => book.fake_email(value),
+            Rule::Pattern { matches, generate } => {
+                if matches.is_some() && d.extent != Extent::Narrowed {
+                    Err(Reason::OutsideMatch)
+                } else {
+                    book.fake_pattern(value, generate)
+                }
+            }
+            Rule::Token(token) => {
+                let token = token.as_str();
+                if book.free(token) || book.entries.values().any(|f| f == token) {
+                    Ok(token.to_owned())
+                } else {
+                    Err(Reason::TokenIsReal)
+                }
+            }
+            Rule::Remove => Ok(REMOVED.into()),
+            Rule::Keep => Err(Reason::KeptKnown),
+        }
+    } else {
+        Err(Reason::NoRule)
+    }
+}
+
 /// What rewriting the documents did.
 struct Rewrite {
     texts: Vec<String>,
@@ -913,6 +1043,21 @@ fn rewrite(
             .or_default()
             .push(d);
     }
+    // The scan after replacing looks for every value the map then holds: its own and these.
+    let reals = if order.iter().any(|d| said_aloud(d).is_some()) {
+        let values: BTreeSet<&str> = book
+            .entries
+            .keys()
+            .map(String::as_str)
+            .chain(order.iter().map(|d| d.finding.value.trim()))
+            .collect();
+        values
+            .into_iter()
+            .map(|real| forms::Matcher::new(real, None))
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        Vec::new()
+    };
     for d in &order {
         let identity = forms::primary_identity(&d.finding.value);
         if fakes.contains_key(&identity) || reasons.contains_key(&identity) {
@@ -929,47 +1074,8 @@ fn rewrite(
             continue;
         }
         let group = &by_identity[&identity];
-        let decided: Result<String, Reason> = if let Some(replacement) = group
-            .iter()
-            .find_map(|d| d.replacement.as_ref().map(|r| r.as_str().to_owned()))
-        {
-            if book.free(&replacement) {
-                Ok(replacement)
-            } else {
-                Err(Reason::ReplacementTaken)
-            }
-        } else if let Some(rule) = group
-            .iter()
-            .find_map(|d| workflow.rules.get(d.finding.label.as_str()))
-        {
-            match rule {
-                Rule::Name => book.fake_name(value),
-                Rule::Date => book.fake_date(value),
-                Rule::Phone => book.fake_phone(value),
-                Rule::Digits => book.fake_digits(value),
-                Rule::Email => book.fake_email(value),
-                Rule::Pattern { matches, generate } => {
-                    if matches.is_some() && d.extent != Extent::Narrowed {
-                        Err(Reason::OutsideMatch)
-                    } else {
-                        book.fake_pattern(value, generate)
-                    }
-                }
-                Rule::Token(token) => {
-                    let token = token.as_str();
-                    if book.free(token) || book.entries.values().any(|f| f == token) {
-                        Ok(token.to_owned())
-                    } else {
-                        Err(Reason::TokenIsReal)
-                    }
-                }
-                Rule::Remove => Ok(REMOVED.into()),
-                Rule::Keep => Err(Reason::KeptKnown),
-            }
-        } else {
-            Err(Reason::NoRule)
-        };
-        match decided {
+        let aloud: Vec<Aloud> = group.iter().filter_map(|d| said_aloud(d)).collect();
+        match draw_fake(&aloud, &reals, || decide(workflow, book, d, group))? {
             Ok(fake) => {
                 book.record(value, fake.clone());
                 fakes.insert(identity, (value.to_owned(), fake));

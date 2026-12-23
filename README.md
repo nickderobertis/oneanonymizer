@@ -144,7 +144,8 @@ each one's environment with `uv` under `plugins.data_dir`, and `plugins check` s
   plugin's `adapter.py`.
 - `stanford`: the StanfordAIMI `stanford-deidentifier-base` token classifier, pinned to
   one revision, on CPU torch. It labels `PATIENT`, `HCW`, `HOSPITAL`, `VENDOR`, `DATE`,
-  `ID` and `PHONE` and takes no settings. Installing fetches the weights once per machine
+  `ID` and `PHONE` and takes no settings. Its findings cover whole words, and a name stops
+  at the punctuation after it. Installing fetches the weights once per machine
   through the Hugging Face cache and places them in the environment, well over a gigabyte
   in all; a scan loads them from there, offline.
 
