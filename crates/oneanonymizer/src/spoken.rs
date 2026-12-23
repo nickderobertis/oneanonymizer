@@ -1,7 +1,9 @@
 //! Values said aloud, as a speech-to-text transcript writes them: reading digits, letters and
 //! addresses from words, saying a value the way an occurrence says its own, and finding such
 //! values with no known value to go by.
-use crate::forms::{self, DateStyle, EMAIL, TENS, UNITS, below_hundred, case_like, substitute};
+use crate::forms::{
+    self, Address, DateStyle, Letters, TENS, UNITS, below_hundred, case_like, substitute,
+};
 
 /// One word of a text: its byte range and its lowercase spelling.
 #[derive(Debug, Clone)]
@@ -210,12 +212,17 @@ fn runs_in(text: &str, words: &[Word], keep: impl Fn(usize) -> bool) -> Vec<Vec<
     runs.retain(|run| !run.is_empty());
     runs
 }
-/// The byte ranges where `runs` say `digits`, each starting and ending on whole groups; with
-/// `country_code`, a `one` said just before them belongs to them.
+/// Whether a `one` said just before a number's digits is a country code belonging to them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CountryCode {
+    Belongs,
+    None,
+}
+/// The byte ranges where `runs` say `digits`, each starting and ending on whole groups.
 pub(crate) fn digit_hits(
     runs: &[Vec<Group>],
     digits: &str,
-    country_code: bool,
+    country_code: CountryCode,
 ) -> Vec<(usize, usize)> {
     let mut hits = Vec::new();
     for run in runs {
@@ -235,7 +242,10 @@ pub(crate) fn digit_hits(
             else {
                 continue;
             };
-            let start = if country_code && first > free && run[first - 1].digits == "1" {
+            let start = if country_code == CountryCode::Belongs
+                && first > free
+                && run[first - 1].digits == "1"
+            {
                 first - 1
             } else {
                 first
@@ -321,10 +331,12 @@ fn letter(word: &Word) -> bool {
     chars.next().is_some_and(char::is_alphabetic) && chars.next().is_none()
 }
 /// The letters `text` spells one at a time, three or more of them, lowercase.
-pub(crate) fn spelled(text: &str) -> Option<String> {
+pub(crate) fn spelled(text: &str) -> Option<Letters> {
     let words = words(text);
-    (words.len() >= 3 && only_gaps(text, &words) && words.iter().all(letter))
-        .then(|| words.iter().map(|w| w.lower.as_str()).collect())
+    if !(only_gaps(text, &words) && words.iter().all(letter)) {
+        return None;
+    }
+    Letters::new(&words.iter().map(|w| w.lower.as_str()).collect::<String>())
 }
 /// `letters` spelled the way `original` spells its own: letter for letter in its spacing and
 /// case where they number the same, else parted by its first gap.
@@ -405,7 +417,7 @@ fn domain_length(words: &[Word]) -> Option<usize> {
     end
 }
 /// The address `text` says, as `j smith at example dot com`.
-pub(crate) fn said_email(text: &str) -> Option<String> {
+pub(crate) fn said_email(text: &str) -> Option<Address> {
     let words = words(text);
     if !only_gaps(text, &words) {
         return None;
@@ -415,8 +427,11 @@ pub(crate) fn said_email(text: &str) -> Option<String> {
     if domain_length(domain)? != domain.len() || connector(&words.first()?.lower).is_some() {
         return None;
     }
-    let address = format!("{}@{}", address_part(&words[..at])?, address_part(domain)?);
-    EMAIL.is_match(&address).then_some(address)
+    Address::new(&format!(
+        "{}@{}",
+        address_part(&words[..at])?,
+        address_part(domain)?
+    ))
 }
 /// A regex for `address` said aloud: each part's letters spelled or run together, digits as
 /// digits or words, and `at`, `dot`, `underscore` and `dash` said.

@@ -1,5 +1,6 @@
 //! Values said aloud in synthetic call transcripts: found by the `spoken` step with no known
 //! value, found as known values in every spoken form, and replaced in each one's own form.
+// llmlint: ignore-block[binary_e2e_is_its_own_crate] Detecting and rewriting spoken values is SDK logic driven through the built command, as replace.rs is, so an SDK-only change must reach these journeys in the shared fixture suite.
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -406,7 +407,7 @@ impl Planted {
     }
 }
 
-const PLANTED: [(&str, Planted); 28] = [
+const PLANTED: [(&str, Planted); 31] = [
     (
         "March fifth, nineteen eighty",
         Planted::Date(DateForm::MonthFirst(Year::Century), 1980),
@@ -481,6 +482,10 @@ const PLANTED: [(&str, Planted); 28] = [
         "nine three one, two two eight, four four six, five oh seven, one two three",
         Planted::Identifier,
     ),
+    (
+        "two hundred, four five one, eight eight",
+        Planted::Identifier,
+    ),
     ("d e s m o n d", Planted::Spelled),
     ("h a l e", Planted::Spelled),
     ("V A L E W R I G H T", Planted::Spelled),
@@ -489,6 +494,8 @@ const PLANTED: [(&str, Planted); 28] = [
     ("d h a l e at clinic dot example dot org", Planted::Email),
     ("imogen two at school dot edu", Planted::Email),
     ("t e s at example dot com", Planted::Email),
+    ("mary underscore ann at example dot com", Planted::Email),
+    ("lee dash park at clinic dot org", Planted::Email),
 ];
 /// Ordinary speech the step leaves alone, kept apart from any value by plain words.
 const ORDINARY: [&str; 8] = [
@@ -859,3 +866,89 @@ fn a_fake_first_given_to_a_spoken_value_replaces_it_in_digits_and_other_forms_la
         spoken.starts_with("Caller: ") && spoken.contains(", nineteen") && spoken.contains("; ")
     );
 }
+
+#[test]
+fn spoken_replacement_refuses_bad_input_and_reuses_what_the_map_holds() {
+    let repo = Repo::new();
+    repo.write(
+        "call.txt",
+        "Caller: Quillmoss, born oh three oh five nineteen eighty.\n",
+    );
+
+    // The step takes no settings, refused before anything runs.
+    repo.write(
+        "strict.yaml",
+        &json!({"schema_version": 1, "steps": {"said": {"uses": "spoken", "with": {"strict": true}}}})
+            .to_string(),
+    );
+    let out = repo.cli(&["scan", "--workflow", "strict.yaml", "call.txt"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("spoken does not accept with settings"));
+
+    // A `digits` rule over a value with no digits leaves it, reporting why.
+    repo.write(
+        "code.yaml",
+        &json!({
+            "schema_version": 1,
+            "steps": {"codes": {"uses": "patterns", "with": {"values": [{"value": "Quillmoss", "label": "CODE"}]}}},
+            "replace": {"CODE": {"with": "digits"}},
+        })
+        .to_string(),
+    );
+    let out = repo.cli(&["replace", "--workflow", "code.yaml", "call.txt"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("(under digits, but no run of digits)"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    // A known-values file that cannot be read fails the run and writes nothing.
+    repo.write("workflow.yaml", &spoken_workflow().to_string());
+    let before = repo.read("call.txt");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "--known-values",
+        "missing.txt",
+        "call.txt",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("missing.txt"));
+    assert_eq!(repo.read("call.txt"), before);
+    assert!(!repo.root().join("map.json").exists());
+
+    // A known value the map already holds keeps its fake; one absent from the text is not
+    // recorded; a fake whose year the original's short year cannot say is said in words.
+    repo.write(
+        "map.json",
+        &json!({"1980-03-05": "1977-07-01", "oh four oh six seventy": "2045-01-02"}).to_string(),
+    );
+    repo.write("known.txt", "1980-03-05\nImogen Valewright\n");
+    repo.write(
+        "call.txt",
+        "Caller: born oh three oh five nineteen eighty.\nCaller: and oh four oh six seventy too.\n",
+    );
+    repo.replace(&[
+        "--workflow",
+        "workflow.yaml",
+        "--known-values",
+        "known.txt",
+        "call.txt",
+    ]);
+    assert_eq!(
+        repo.read("call.txt"),
+        "Caller: born oh seven oh one nineteen seventy-seven.\nCaller: and oh one oh two twenty forty-five too.\n"
+    );
+    assert_eq!(
+        repo.map(),
+        BTreeMap::from([
+            ("1980-03-05".to_owned(), "1977-07-01".to_owned()),
+            ("oh four oh six seventy".to_owned(), "2045-01-02".to_owned()),
+        ])
+    );
+}
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]

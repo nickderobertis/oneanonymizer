@@ -1,5 +1,8 @@
 //! The written forms of a value: finding each in text, and writing a fake the same way.
-use crate::{matching::normalized, spoken};
+use crate::{
+    matching::normalized,
+    spoken::{self, CountryCode},
+};
 use anyhow::Result;
 use jiff::civil::Date;
 use regex::Regex;
@@ -342,13 +345,50 @@ pub(crate) enum Kind {
     Phone(PhoneNumber),
     /// Two or more words.
     Name(PersonName),
-    /// The address, lowercase.
-    Email(String),
-    /// Four or more digits that are no date or phone number.
-    Digits(String),
-    /// Three or more letters said one by one, lowercase and run together.
-    Spelled(String),
+    Email(Address),
+    /// Digits that are no date or phone number.
+    Digits(DigitRun),
+    /// Letters said one by one.
+    Spelled(Letters),
     Text,
+}
+/// An email address, lowercase.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Address(String);
+impl Address {
+    pub(crate) fn new(address: &str) -> Option<Self> {
+        let address = address.trim();
+        EMAIL
+            .is_match(address)
+            .then(|| Self(address.to_lowercase()))
+    }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+/// [`DIGIT_RUN`] or more ASCII digits.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct DigitRun(String);
+impl DigitRun {
+    fn new(digits: String) -> Option<Self> {
+        (digits.len() >= DIGIT_RUN && digits.chars().all(|c| c.is_ascii_digit()))
+            .then_some(Self(digits))
+    }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+/// Three or more letters, lowercase and run together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Letters(String);
+impl Letters {
+    pub(crate) fn new(letters: &str) -> Option<Self> {
+        (letters.chars().count() >= 3 && letters.chars().all(char::is_alphabetic))
+            .then(|| Self(letters.to_lowercase()))
+    }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// What makes two writings the same value: any one shared identity joins them.
@@ -358,12 +398,11 @@ pub(crate) enum Identity {
     Text(String),
     Date(Date),
     Phone(PhoneNumber),
-    /// An address, lowercase.
-    Email(String),
+    Email(Address),
     /// A full name, ignoring case and spacing.
     Name(String),
     /// A run of digits, however written or said.
-    Digits(String),
+    Digits(DigitRun),
 }
 impl Identity {
     pub(crate) fn text(value: &str) -> Self {
@@ -768,8 +807,8 @@ pub(crate) fn parse_name(value: &str) -> Option<(PersonName, Form)> {
 
 /// What a value is, judged from how it is written alone, and the form it is written in.
 pub(crate) fn analyze(value: &str) -> (Kind, Form) {
-    if EMAIL.is_match(value.trim()) {
-        return (Kind::Email(value.trim().to_lowercase()), Form::Exact);
+    if let Some(address) = Address::new(value) {
+        return (Kind::Email(address), Form::Exact);
     }
     if let Some(address) = spoken::said_email(value) {
         return (Kind::Email(address), Form::EmailSpoken);
@@ -795,7 +834,7 @@ pub(crate) fn analyze(value: &str) -> (Kind, Form) {
 }
 /// A run of [`DIGIT_RUN`] or more digits, written with spaces or dashes between them or
 /// said aloud.
-fn parse_digits(value: &str) -> Option<(String, Form)> {
+fn parse_digits(value: &str) -> Option<(DigitRun, Form)> {
     let value = value.trim();
     let (digits, form) = if value.starts_with(|c: char| c.is_ascii_digit()) {
         value
@@ -810,7 +849,7 @@ fn parse_digits(value: &str) -> Option<(String, Form)> {
     } else {
         (spoken::said_digits(value)?, Form::DigitsSpoken)
     };
-    (digits.len() >= DIGIT_RUN).then_some((digits, form))
+    Some((DigitRun::new(digits)?, form))
 }
 
 /// The identities a value claims, any one shared with another value making them the same
@@ -822,7 +861,7 @@ pub(crate) fn identities(value: &str) -> Vec<Identity> {
         Kind::Phone(number) => keys.push(Identity::Phone(number)),
         Kind::Email(address) => keys.push(Identity::Email(address)),
         Kind::Digits(digits) => keys.push(Identity::Digits(digits)),
-        Kind::Spelled(letters) => keys.push(Identity::text(&letters)),
+        Kind::Spelled(letters) => keys.push(Identity::text(letters.as_str())),
         Kind::Name(name) => {
             keys.push(Identity::Name(normalized(&name.words().join(" "))));
             keys.extend(name.words().iter().map(|w| Identity::text(w)));
@@ -839,7 +878,7 @@ pub(crate) fn primary_identity(value: &str) -> Identity {
         Kind::Email(address) => Identity::Email(address),
         Kind::Digits(digits) => Identity::Digits(digits),
         // A word spelled out is the word itself.
-        Kind::Spelled(letters) => Identity::text(&letters),
+        Kind::Spelled(letters) => Identity::text(letters.as_str()),
         Kind::Name(name) => Identity::Name(normalized(&name.words().join(" "))),
         Kind::Text => Identity::text(value),
     }
@@ -930,7 +969,7 @@ fn digits_in(fake: &str) -> Option<String> {
 /// The letters of the one word `fake` writes or spells, lowercase.
 fn letters_in(fake: &str) -> Option<String> {
     if let Some(letters) = spoken::spelled(fake) {
-        return Some(letters);
+        return Some(letters.as_str().to_owned());
     }
     let fake = fake.trim();
     (!fake.is_empty() && fake.chars().all(char::is_alphabetic)).then(|| fake.to_lowercase())
@@ -996,7 +1035,7 @@ pub(crate) fn render(fake: &str, form: Form, original: &str) -> Option<String> {
             Some(spoken::spell_like(original, &said.to_lowercase()))
         }
         Form::EmailSpoken => match analyze(fake).0 {
-            Kind::Email(address) => spoken::say_email_like(original, &address),
+            Kind::Email(address) => spoken::say_email_like(original, address.as_str()),
             _ => None,
         },
         Form::NameForward => Some(substitute(original, &parse_name(fake)?.0.words().join(" "))),
@@ -1047,8 +1086,7 @@ pub(crate) struct Matcher {
 struct SaidDigits {
     digits: String,
     form: Form,
-    /// Whether a `one` said just before the digits is a country code belonging to them.
-    country_code: bool,
+    country_code: CountryCode,
     /// The digits said one by one, as the fake must be writable.
     written: String,
 }
@@ -1205,11 +1243,16 @@ impl Matcher {
                 said = Some(SaidDigits {
                     digits: digits.into(),
                     form: Form::PhoneSpoken,
-                    country_code: digits.len() == 10,
+                    country_code: if digits.len() == 10 {
+                        CountryCode::Belongs
+                    } else {
+                        CountryCode::None
+                    },
                     written: spoken::one_by_one(digits),
                 });
             }
             Kind::Digits(digits) => {
+                let digits = digits.as_str();
                 patterns.push((
                     Pattern {
                         regex: digits
@@ -1219,18 +1262,19 @@ impl Matcher {
                             .join(r"[\s\-]?"),
                         form: Form::DigitsWritten,
                         edge: Edge::Digits,
-                        written: digits.clone(),
+                        written: digits.into(),
                     },
                     Vec::new(),
                 ));
                 said = Some(SaidDigits {
-                    digits: digits.clone(),
+                    digits: digits.into(),
                     form: Form::DigitsSpoken,
-                    country_code: false,
+                    country_code: CountryCode::None,
                     written: spoken::one_by_one(digits),
                 });
             }
             Kind::Email(address) => {
+                let address = address.as_str();
                 if let Some(regex) = spoken::email_regex(address) {
                     let mut literals = vec!["at".to_owned()];
                     if address.contains('.') {
@@ -1242,7 +1286,7 @@ impl Matcher {
                             form: Form::EmailSpoken,
                             edge: Edge::Word,
                             written: spoken::say_email_like(address, address)
-                                .unwrap_or_else(|| address.clone()),
+                                .unwrap_or_else(|| address.into()),
                         },
                         literals,
                     ));
@@ -1254,14 +1298,15 @@ impl Matcher {
                 }
             }
             Kind::Spelled(letters) => {
+                let letters = letters.as_str();
                 patterns.push((
                     Pattern {
                         regex: format!("(?i){}", regex::escape(letters)),
                         form: Form::Exact,
                         edge: Edge::Word,
-                        written: letters.clone(),
+                        written: letters.into(),
                     },
-                    vec![letters.clone()],
+                    vec![letters.into()],
                 ));
                 patterns.push((spelled_pattern(letters, Form::Spelled), Vec::new()));
             }

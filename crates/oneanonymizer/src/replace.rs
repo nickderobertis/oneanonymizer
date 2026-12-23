@@ -522,7 +522,7 @@ impl Book {
     fn fake_name(&mut self, value: &str) -> Result<String, Reason> {
         // A word spelled out gets a fake word, written: each occurrence spells it again.
         if let forms::Kind::Spelled(letters) = forms::analyze(value).0 {
-            let mut word = letters.chars();
+            let mut word = letters.as_str().chars();
             let word: String = word
                 .next()
                 .into_iter()
@@ -596,6 +596,7 @@ impl Book {
         let (Kind::Digits(digits), form) = forms::analyze(value) else {
             return Err(Reason::NotDigits);
         };
+        let digits = digits.as_str();
         for _ in 0..256 {
             let candidate: String = (0..digits.len())
                 .map(|_| char::from(b'0' + self.rng.below(10) as u8))
@@ -618,7 +619,7 @@ impl Book {
     fn fake_email(&mut self, value: &str) -> Result<String, Reason> {
         let (kind, form) = forms::analyze(value);
         let dotted = matches!(&kind, Kind::Email(address)
-            if address.split('@').next().is_some_and(|local| local.contains('.')));
+            if address.as_str().split('@').next().is_some_and(|local| local.contains('.')));
         for _ in 0..256 {
             let name = self.rng.pick(&FIRST_NAMES).copied().unwrap_or("user");
             // Said aloud, an address reads as an initial and a family name, which say well
