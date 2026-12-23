@@ -23,6 +23,9 @@ pub struct ReplaceOptions {
     /// Read when it exists, and written back with every replacement this run made.
     pub replacement_map: Option<PathBuf>,
     pub input: ReplaceInput,
+    /// Files of real values, one per line, each replaced by a fake of its kind wherever it
+    /// is found, in every form.
+    pub known_values: Vec<PathBuf>,
 }
 
 /// What `replace` rewrites.
@@ -88,6 +91,8 @@ pub enum Reason {
     NotADate,
     /// Under a `phone` rule, but no phone number.
     NotAPhone,
+    /// Under a `digits` rule, but no run of digits.
+    NotDigits,
     /// No draw gave a fake that is unused and no real value: every candidate is taken, or
     /// none of a bounded number of random draws found a free one.
     NoFreeFake(RuleKind),
@@ -117,6 +122,7 @@ pub enum RuleKind {
     Name,
     Date,
     Phone,
+    Digits,
     Email,
     Pattern,
 }
@@ -130,9 +136,11 @@ impl Reason {
             Self::NotAName => "under name, but no person's name".into(),
             Self::NotADate => "under date, but no date".into(),
             Self::NotAPhone => "under phone, but no phone number".into(),
+            Self::NotDigits => "under digits, but no run of digits".into(),
             Self::NoFreeFake(RuleKind::Name) => "no unused fake name was found".into(),
             Self::NoFreeFake(RuleKind::Date) => "no unused fake date was found near it".into(),
             Self::NoFreeFake(RuleKind::Phone) => "no unused fictional number was found".into(),
+            Self::NoFreeFake(RuleKind::Digits) => "no unused fake digits were found".into(),
             Self::NoFreeFake(RuleKind::Email) => "no unused fake address was found".into(),
             Self::NoFreeFake(RuleKind::Pattern) => "its rule's generate gave no unused text".into(),
             Self::NotWritableAsName => "cannot be written as a name".into(),
@@ -511,6 +519,19 @@ impl Book {
         Some(fake)
     }
     fn fake_name(&mut self, value: &str) -> Result<String, Reason> {
+        // A word spelled out gets a fake word, written: each occurrence spells it again.
+        if let forms::Kind::Spelled(letters) = forms::analyze(value).0 {
+            let mut word = letters.chars();
+            let word: String = word
+                .next()
+                .into_iter()
+                .flat_map(char::to_uppercase)
+                .chain(word)
+                .collect();
+            return self
+                .name_word(&word, NamePart::Given)
+                .ok_or(Reason::NoFreeFake(RuleKind::Name));
+        }
         let (name, form) = forms::parse_name(value).ok_or(Reason::NotAName)?;
         let words = name.words();
         let mut fake = Vec::new();
@@ -570,15 +591,45 @@ impl Book {
         }
         Err(Reason::NoFreeFake(RuleKind::Phone))
     }
+    fn fake_digits(&mut self, value: &str) -> Result<String, Reason> {
+        let (Kind::Digits(digits), form) = forms::analyze(value) else {
+            return Err(Reason::NotDigits);
+        };
+        for _ in 0..256 {
+            let candidate: String = (0..digits.len())
+                .map(|_| char::from(b'0' + self.rng.below(10) as u8))
+                .collect();
+            let Some(fake) = forms::render(&candidate, form, value) else {
+                continue;
+            };
+            if candidate != digits && self.free(&fake) && self.free(&candidate) {
+                return Ok(fake);
+            }
+        }
+        // llmlint: ignore[changed_behavior_has_e2e] Six digits alone allow a million fakes, so exhausting them takes a map too large for a test; its reporting is shared with the name and number pools driven end to end.
+        Err(Reason::NoFreeFake(RuleKind::Digits))
+    }
     fn fake_email(&mut self, value: &str) -> Result<String, Reason> {
+        let (kind, form) = forms::analyze(value);
+        let dotted = matches!(&kind, Kind::Email(address)
+            if address.split('@').next().is_some_and(|local| local.contains('.')));
         for _ in 0..256 {
             let name = self.rng.pick(&FIRST_NAMES).copied().unwrap_or("user");
-            let candidate = format!(
-                "{}{}@example.com",
-                name.to_lowercase(),
-                self.rng.below(1000)
-            );
-            let fake = forms::render(&candidate, Form::Exact, value).unwrap_or(candidate);
+            // Said aloud, an address reads as an initial and a family name, which say well
+            // whether spelled out or said as words.
+            let candidate = if form == Form::EmailSpoken {
+                let family = self.rng.pick(&LAST_NAMES).copied().unwrap_or("user");
+                let initial = name.chars().next().unwrap_or('a');
+                let dot = if dotted { "." } else { "" };
+                format!("{initial}{dot}{family}@example.com").to_lowercase()
+            } else {
+                format!(
+                    "{}{}@example.com",
+                    name.to_lowercase(),
+                    self.rng.below(1000)
+                )
+            };
+            let fake = forms::render(&candidate, form, value).unwrap_or(candidate);
             if self.free(&fake) {
                 return Ok(fake);
             }
@@ -603,7 +654,9 @@ impl Book {
             Kind::Name(_) => self.fake_name(real).ok(),
             Kind::Date(_) => self.fake_date(real).ok(),
             Kind::Phone(_) => self.fake_phone(real).ok(),
-            Kind::Email => self.fake_email(real).ok(),
+            Kind::Digits(_) => self.fake_digits(real).ok(),
+            Kind::Email(_) => self.fake_email(real).ok(),
+            Kind::Spelled(_) => self.fake_name(real).ok(),
             Kind::Text if forms::parse_name(real).is_some() => self.fake_name(real).ok(),
             Kind::Text => None,
         };
@@ -630,6 +683,46 @@ impl Book {
         }
         REMOVED.into()
     }
+}
+
+/// Give each real value in `paths` that the documents hold, in any form, a fake of its kind
+/// unless the map already has one, every one of them counted real first.
+fn record_known(
+    root: &Path,
+    book: &mut Book,
+    documents: &[Document],
+    paths: &[PathBuf],
+) -> Result<()> {
+    let mut known = Vec::new();
+    for path in paths {
+        let path = root.join(path);
+        known.extend(
+            std::fs::read_to_string(&path)
+                .with_context(|| format!("reading known values {}", path.display()))?
+                .lines()
+                .filter_map(|real| KnownValue::new(real.trim().to_owned())),
+        );
+    }
+    for value in &known {
+        book.reals.extend(forms::identities(value.real()));
+    }
+    let folded: Vec<String> = documents.iter().map(|d| forms::fold(&d.text)).collect();
+    for value in &known {
+        let real = value.real();
+        if book.lookup(real).is_some() {
+            continue;
+        }
+        let matcher = forms::Matcher::new(real, None)?;
+        let mut found = false;
+        for (document, folded) in documents.iter().zip(&folded) {
+            found = found || !matcher.hits(&document.text, folded)?.is_empty();
+        }
+        if found {
+            let fake = book.refresh(real);
+            book.record(real, fake);
+        }
+    }
+    Ok(())
 }
 
 /// Each char range of `text` some fake from `fakes` occupies, in any form.
@@ -724,10 +817,11 @@ struct Edit {
 
 /// The value written in `occurrence`'s form, `real`'s fake being `fake`.
 fn written_like(real: &str, fake: &str, occurrence: &str) -> Option<String> {
-    let form = if normalized(real) == normalized(occurrence) {
+    let form = forms::analyze(occurrence).1;
+    let form = if normalized(real) == normalized(occurrence) && !form.spoken() {
         Form::Exact
     } else {
-        forms::analyze(occurrence).1
+        form
     };
     forms::render(fake, form, occurrence)
 }
@@ -839,6 +933,7 @@ fn rewrite(
                 Rule::Name => book.fake_name(value),
                 Rule::Date => book.fake_date(value),
                 Rule::Phone => book.fake_phone(value),
+                Rule::Digits => book.fake_digits(value),
                 Rule::Email => book.fake_email(value),
                 Rule::Pattern { matches, generate } => {
                     if matches.is_some() && d.extent != Extent::Narrowed {
@@ -1048,6 +1143,7 @@ pub fn replace(
     let before = entries.clone();
     let mut book = Book::new(entries);
     let documents = read_documents(root, options)?;
+    record_known(root, &mut book, &documents, &options.known_values)?;
     if let Some(map) = &map_path {
         let map = std::fs::canonicalize(map).unwrap_or_else(|_| map.clone());
         ensure!(

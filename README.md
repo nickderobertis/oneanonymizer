@@ -69,6 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             workflow: "workflow.yaml".into(),
             replacement_map: Some("map.json".into()),
             input: ReplaceInput::Paths(vec!["notes".into()]),
+            known_values: Vec::new(),
         },
     )?;
     for left in &result.findings {

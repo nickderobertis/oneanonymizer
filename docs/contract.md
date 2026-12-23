@@ -299,6 +299,20 @@ It prints the remaining finding as a JSON line with its `reason`, then
             ]
           },
           {
+            "description": "Other digits, as many, written or said aloud as the original is.",
+            "type": "object",
+            "properties": {
+              "with": {
+                "type": "string",
+                "const": "digits"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "with"
+            ]
+          },
+          {
             "description": "An address at a reserved domain.",
             "type": "object",
             "properties": {

@@ -229,7 +229,9 @@ pub(crate) fn digit_hits(
             if first < free || !said[offsets[first]..].starts_with(digits) {
                 continue;
             }
-            let Some(last) = offsets.iter().position(|o| *o == offsets[first] + digits.len())
+            let Some(last) = offsets
+                .iter()
+                .position(|o| *o == offsets[first] + digits.len())
             else {
                 continue;
             };
@@ -436,7 +438,11 @@ pub(crate) fn email_regex(address: &str) -> Option<String> {
         }
         regex
     };
-    Some(format!(r"(?i){}[\s,]+at[\s,]+{}", part(local), part(domain)))
+    Some(format!(
+        r"(?i){}[\s,]+at[\s,]+{}",
+        part(local),
+        part(domain)
+    ))
 }
 /// How the name before `at` in an address said aloud is said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -567,7 +573,8 @@ pub(crate) fn find(text: &str) -> Vec<(usize, usize, Said)> {
         taken[range.clone()].iter_mut().for_each(|t| *t = true);
         found.push((words[range.start].start, words[range.end - 1].end, said));
     };
-    let span = |range: &std::ops::Range<usize>| &text[words[range.start].start..words[range.end - 1].end];
+    let span =
+        |range: &std::ops::Range<usize>| &text[words[range.start].start..words[range.end - 1].end];
     for at in 0..words.len() {
         if words[at].lower == "at"
             && !taken[at]
@@ -597,12 +604,29 @@ pub(crate) fn find(text: &str) -> Vec<(usize, usize, Said)> {
             claim(first..last, Said::Date, &mut taken);
         }
     }
+    // A date said digit by digit runs into the numbers said beside it, so one is sought
+    // between the commas that part a run of number words, longest first.
     for stretch in stretches(text, &words, |i| !taken[i] && numeric(&words[i].lower)) {
-        if matches!(
-            forms::parse_date(span(&stretch)),
-            Some((_, DateStyle::Digits { .. }))
-        ) {
-            claim(stretch, Said::Date, &mut taken);
+        let parted =
+            |i: usize| i == stretch.end || text[words[i - 1].end..words[i].start].contains(',');
+        let mut first = stretch.start;
+        while first < stretch.end {
+            let date = (first + 3..=stretch.end).rev().find(|last| {
+                parted(*last)
+                    && matches!(
+                        forms::parse_date(span(&(first..*last))),
+                        Some((_, DateStyle::Digits { .. }))
+                    )
+            });
+            let next = date.unwrap_or_else(|| {
+                (first + 1..=stretch.end)
+                    .find(|i| parted(*i))
+                    .unwrap_or(stretch.end)
+            });
+            if date.is_some() {
+                claim(first..next, Said::Date, &mut taken);
+            }
+            first = next;
         }
     }
     for run in runs_in(text, &words, |i| !taken[i]) {
@@ -617,7 +641,11 @@ pub(crate) fn find(text: &str) -> Vec<(usize, usize, Said)> {
     }
     for stretch in stretches(text, &words, |i| !taken[i] && letter(&words[i])) {
         if stretch.len() >= 3 {
-            found.push((words[stretch.start].start, words[stretch.end - 1].end, Said::Spelled));
+            found.push((
+                words[stretch.start].start,
+                words[stretch.end - 1].end,
+                Said::Spelled,
+            ));
         }
     }
     found.sort_by_key(|(start, _, _)| *start);
