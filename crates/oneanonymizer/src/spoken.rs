@@ -275,7 +275,10 @@ fn say(chunk: &str, shape: Shape, zero: &'static str) -> String {
             if chunk.len() == 3 { "triple" } else { "double" },
             digit_name(first, zero)
         ),
-        Shape::Number if first != '0' => below_hundred(value),
+        // `ninety` said before a digit would read as one number with it: `ninety six`.
+        Shape::Number if first != '0' && (value < 20 || !value.is_multiple_of(10)) => {
+            below_hundred(value)
+        }
         Shape::Hundred if first != '0' && chunk.ends_with("00") => {
             format!("{} hundred", digit_name(first, zero))
         }
@@ -527,6 +530,27 @@ const IDENTIFIER_DIGITS: std::ops::RangeInclusive<usize> = 6..=15;
 /// thousand twenty-one`.
 const LONGEST_SAID_DATE: usize = 10;
 
+/// What a run of spoken digits is by how many it has: a phone number, an identifier, or
+/// neither.
+pub(crate) fn digits_said(digits: &str) -> Option<Said> {
+    match digits.len() {
+        7 | 10 => Some(Said::Phone),
+        11 if digits.starts_with('1') => Some(Said::Phone),
+        n if IDENTIFIER_DIGITS.contains(&n) => Some(Said::Identifier),
+        _ => None,
+    }
+}
+/// Whether [`find`] reads all of `text` as one value of kind `said`, or, with no kind,
+/// reads nothing in it.
+pub(crate) fn reads_whole(text: &str, said: Option<Said>) -> bool {
+    let text = text.trim();
+    let found = find(text);
+    match said {
+        Some(said) => found == [(0, text.len(), said)],
+        None => found.is_empty(),
+    }
+}
+
 /// Where `words[at]`, an `at`, sits inside an address said aloud: the index of its first word
 /// and one past its last.
 fn email_around(text: &str, words: &[Word], at: usize) -> Option<(usize, usize)> {
@@ -605,10 +629,16 @@ pub(crate) fn find(text: &str) -> Vec<(usize, usize, Said)> {
         }
     }
     // A date said digit by digit runs into the numbers said beside it, so one is sought
-    // between the commas that part a run of number words, longest first.
+    // between the commas that part a run of number words, longest first; a run as long as
+    // a phone number is one, though its first groups might say a date.
     for stretch in stretches(text, &words, |i| !taken[i] && numeric(&words[i].lower)) {
-        let parted =
-            |i: usize| i == stretch.end || text[words[i - 1].end..words[i].start].contains(',');
+        let whole = read(&words[stretch.clone()]).map(|groups| digits_of(&groups));
+        let split = whole
+            .as_deref()
+            .is_none_or(|digits| digits_said(digits) != Some(Said::Phone));
+        let parted = |i: usize| {
+            i == stretch.end || (split && text[words[i - 1].end..words[i].start].contains(','))
+        };
         let mut first = stretch.start;
         while first < stretch.end {
             let date = (first + 3..=stretch.end).rev().find(|last| {
@@ -630,14 +660,9 @@ pub(crate) fn find(text: &str) -> Vec<(usize, usize, Said)> {
         }
     }
     for run in runs_in(text, &words, |i| !taken[i]) {
-        let digits = digits_of(&run);
-        let said = match digits.len() {
-            7 | 10 => Said::Phone,
-            11 if digits.starts_with('1') => Said::Phone,
-            n if IDENTIFIER_DIGITS.contains(&n) => Said::Identifier,
-            _ => continue,
-        };
-        found.push((run[0].start, run[run.len() - 1].end, said));
+        if let Some(said) = digits_said(&digits_of(&run)) {
+            found.push((run[0].start, run[run.len() - 1].end, said));
+        }
     }
     for stretch in stretches(text, &words, |i| !taken[i] && letter(&words[i])) {
         if stretch.len() >= 3 {

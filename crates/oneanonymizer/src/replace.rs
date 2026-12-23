@@ -4,6 +4,7 @@ use crate::{
     forms::{self, Form, Identity, Kind, REMOVED},
     generate::Rng,
     matching::normalized,
+    spoken::{self, Said},
     structured::{self, Format},
     workflow::{self, Detected, Extent, KnownValue, Mode, Origin, Rule, ValidatedWorkflow},
 };
@@ -585,7 +586,7 @@ impl Book {
             let Some(fake) = forms::render(&candidate, form, value) else {
                 continue;
             };
-            if self.free(&fake) {
+            if reads_as(&fake, form, Some(Said::Phone)) && self.free(&fake) {
                 return Ok(fake);
             }
         }
@@ -602,7 +603,12 @@ impl Book {
             let Some(fake) = forms::render(&candidate, form, value) else {
                 continue;
             };
-            if candidate != digits && self.free(&fake) && self.free(&candidate) {
+            if candidate != digits
+                && matches!(forms::analyze(&fake).0, Kind::Digits(_))
+                && reads_as(&fake, form, spoken::digits_said(&candidate))
+                && self.free(&fake)
+                && self.free(&candidate)
+            {
                 return Ok(fake);
             }
         }
@@ -683,6 +689,12 @@ impl Book {
         }
         REMOVED.into()
     }
+}
+
+/// Whether `fake`, said aloud in `form`, reads as one value of kind `said`, or as none, so
+/// a fake said aloud is found again as what it replaced rather than read in part as a date.
+fn reads_as(fake: &str, form: Form, said: Option<Said>) -> bool {
+    !matches!(form, Form::PhoneSpoken | Form::DigitsSpoken) || spoken::reads_whole(fake, said)
 }
 
 /// Give each real value in `paths` that the documents hold, in any form, a fake of its kind
