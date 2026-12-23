@@ -13,6 +13,7 @@ use serde::Serialize;
 use std::io::Write as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    convert::Infallible,
     ops::Range,
     path::{Path, PathBuf},
     process::Command,
@@ -759,8 +760,7 @@ fn record_known(
         if book.lookup(real).is_some() {
             continue;
         }
-        let first = book.refresh(real);
-        let fake = saying_no_real(first, &aloud, &reals, || Some(book.refresh(real)))?;
+        let Ok(fake) = draw_fake::<Infallible>(&aloud, &reals, || Ok(book.refresh(real)))?;
         book.record(real, fake);
     }
     Ok(())
@@ -776,21 +776,21 @@ struct Aloud<'a> {
     form: Form,
 }
 
-/// `fake`, drawn again while it says a real value as any of `aloud`, until `redraw` gives none.
-fn saying_no_real(
-    mut fake: String,
+/// What `draw` gives, drawn again up to [`REDRAWS`] times while it says a real value as any of
+/// `aloud`.
+fn draw_fake<E>(
     aloud: &[Aloud],
     reals: &[forms::Matcher],
-    mut redraw: impl FnMut() -> Option<String>,
-) -> Result<String> {
+    mut draw: impl FnMut() -> Result<String, E>,
+) -> Result<Result<String, E>> {
+    let mut drawn = draw();
     for _ in 0..REDRAWS {
-        if !says_real(&fake, aloud, reals)? {
-            break;
+        match &drawn {
+            Ok(fake) if says_real(fake, aloud, reals)? => drawn = draw(),
+            _ => break,
         }
-        let Some(next) = redraw() else { break };
-        fake = next;
     }
-    Ok(fake)
+    Ok(drawn)
 }
 
 /// Whether `fake`, said as any of `aloud` says its value, says a real value in part: 43585
@@ -1074,12 +1074,9 @@ fn rewrite(
             continue;
         }
         let group = &by_identity[&identity];
-        match decide(workflow, book, d, group) {
-            Ok(first) => {
-                let aloud: Vec<Aloud> = group.iter().filter_map(|d| said_aloud(d)).collect();
-                let fake = saying_no_real(first, &aloud, &reals, || {
-                    decide(workflow, book, d, group).ok()
-                })?;
+        let aloud: Vec<Aloud> = group.iter().filter_map(|d| said_aloud(d)).collect();
+        match draw_fake(&aloud, &reals, || decide(workflow, book, d, group))? {
+            Ok(fake) => {
                 book.record(value, fake.clone());
                 fakes.insert(identity, (value.to_owned(), fake));
             }

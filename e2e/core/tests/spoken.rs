@@ -930,6 +930,42 @@ fn a_detected_number_s_fake_never_says_a_real_date_in_part() {
     numbers_beside_dates(false);
 }
 
+/// Every text this rule can write says the real date in part, so no draw helps: the value is
+/// still replaced, and the scan after replacing names the date it says.
+#[test]
+fn a_number_whose_every_fake_says_a_real_date_is_replaced_and_the_date_reported() {
+    let repo = Repo::new();
+    let mut workflow = spoken_workflow();
+    workflow["replace"]["SPOKEN_IDENTIFIER"] =
+        json!({"with": "pattern", "generate": "222222223585"});
+    repo.write("workflow.yaml", &workflow.to_string());
+    repo.write("map.json", r#"{"1980-03-05": "1979-12-12"}"#);
+    repo.write(
+        "call.txt",
+        "Caller: it is four one ten one one ten one one ten okay.\n",
+    );
+
+    let out = repo.cli(&[
+        "replace",
+        "--replacement-map",
+        "map.json",
+        "--workflow",
+        "workflow.yaml",
+        "call.txt",
+    ]);
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("\"three five eighty\" (found after replacing)"),
+        "{stdout}"
+    );
+    assert_eq!(
+        repo.read("call.txt"),
+        "Caller: it is two two twenty-two two two twenty-two three five eighty-five okay.\n"
+    );
+}
+
 #[test]
 fn a_fake_first_given_to_a_spoken_value_replaces_it_in_digits_and_other_forms_later() {
     let repo = Repo::new();
