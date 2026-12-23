@@ -407,7 +407,7 @@ impl Planted {
     }
 }
 
-const PLANTED: [(&str, Planted); 31] = [
+const PLANTED: [(&str, Planted); 32] = [
     (
         "March fifth, nineteen eighty",
         Planted::Date(DateForm::MonthFirst(Year::Century), 1980),
@@ -486,6 +486,11 @@ const PLANTED: [(&str, Planted); 31] = [
         "two hundred, four five one, eight eight",
         Planted::Identifier,
     ),
+    // Its first groups say 1/6/2002, but a run as long as a phone number is one.
+    (
+        "one six zero two, five five five, oh one two six",
+        Planted::Phone,
+    ),
     ("d e s m o n d", Planted::Spelled),
     ("h a l e", Planted::Spelled),
     ("V A L E W R I G H T", Planted::Spelled),
@@ -512,6 +517,29 @@ const ORDINARY: [&str; 8] = [
 
 /// The transcript: each planted value and ordinary phrase on a line of its own, plain
 /// words before and after.
+/// Two dates said digit by digit in one breath, parted by a comma.
+const ADJACENT: [(&str, Planted); 2] = [
+    (
+        "oh six one five nineteen seventy",
+        Planted::Date(DateForm::Padded(Year::Century), 1970),
+    ),
+    (
+        "seven sixteen seventy-one",
+        Planted::Date(DateForm::Bare(Year::Short), 1971),
+    ),
+];
+/// A phone number said after a `hundred` that starts no number.
+const AFTER_HUNDRED: (&str, Planted) = (
+    "six six one, two two four, nine three six one",
+    Planted::Phone,
+);
+fn every_planted() -> Vec<(&'static str, Planted)> {
+    PLANTED
+        .into_iter()
+        .chain(ADJACENT)
+        .chain([AFTER_HUNDRED])
+        .collect()
+}
 fn transcript() -> String {
     let mut text = String::from("Agent: Thanks for calling the clinic, how can I help?\n");
     for (i, (value, _)) in PLANTED.iter().enumerate() {
@@ -520,6 +548,14 @@ fn transcript() -> String {
             UNITS[i % 10]
         ));
     }
+    text.push_str(&format!(
+        "Caller: born {}, {} I mean.\n",
+        ADJACENT[0].0, ADJACENT[1].0
+    ));
+    text.push_str(&format!(
+        "Caller: about a hundred, {} then.\n",
+        AFTER_HUNDRED.0
+    ));
     for phrase in ORDINARY {
         text.push_str(&format!("Agent: so we have {phrase} today.\n"));
     }
@@ -534,7 +570,7 @@ fn the_spoken_step_finds_and_replaces_values_said_aloud_with_no_known_value() {
     repo.write("call.txt", &original);
 
     let mut found = repo.scan(&["--workflow", "workflow.yaml", "call.txt"]);
-    let mut expected: Vec<(String, String)> = PLANTED
+    let mut expected: Vec<(String, String)> = every_planted()
         .iter()
         .map(|(value, kind)| (kind.label().to_owned(), (*value).to_owned()))
         .collect();
@@ -546,10 +582,10 @@ fn the_spoken_step_finds_and_replaces_values_said_aloud_with_no_known_value() {
 
     repo.replace(&["--workflow", "workflow.yaml", "call.txt"]);
     let new = repo.read("call.txt");
-    let values: Vec<&str> = PLANTED.iter().map(|(v, _)| *v).collect();
+    let values: Vec<&str> = every_planted().iter().map(|(v, _)| *v).collect();
     let became = replaced_in(&original, &new, &values);
     let map = repo.map();
-    for (value, kind) in PLANTED {
+    for (value, kind) in every_planted() {
         let fake = &became[value];
         assert_ne!(said(fake), said(value), "{value} was replaced");
         // A spelled word's fake is kept as the word, and spelled wherever it is written.
@@ -607,7 +643,7 @@ fn the_spoken_step_finds_and_replaces_values_said_aloud_with_no_known_value() {
 
     // Read afresh, each replacement is found again as what it replaced.
     let rescanned = repo.scan(&["--workflow", "workflow.yaml", "call.txt"]);
-    for (value, kind) in PLANTED {
+    for (value, kind) in every_planted() {
         let fake = &became[value];
         assert!(
             rescanned.contains(&(kind.label().to_owned(), fake.clone())),
@@ -618,8 +654,7 @@ fn the_spoken_step_finds_and_replaces_values_said_aloud_with_no_known_value() {
 }
 
 /// The known values, none written in the transcript in digits or as a whole word.
-const KNOWN: &str =
-    "1980-03-05\n(415) 555-1123\n804512337\n90210\nDesmond Hale\njsmith@example.com\n";
+const KNOWN: &str = "1980-03-05\n(415) 555-1123\n804512337\n90210\nDesmond Hale\njsmith@example.com\nmary_ann.lee-2@example.com\n";
 
 /// How a known value is said in one line, and what its fake must be said as.
 #[derive(Debug, Clone, Copy)]
@@ -631,8 +666,10 @@ enum Said {
     Spelled(usize),
     SpelledEmail,
     InitialEmail,
+    /// Said with `dot`, `underscore`, `dash` or `hyphen`, in words or spelled.
+    WordsEmail,
 }
-const KNOWN_FORMS: [(&str, &str, Said); 17] = [
+const KNOWN_FORMS: [(&str, &str, Said); 19] = [
     (
         "1980-03-05",
         "oh three oh five nineteen eighty",
@@ -701,6 +738,16 @@ const KNOWN_FORMS: [(&str, &str, Said); 17] = [
         "jsmith@example.com",
         "J S M I T H, at example, dot com",
         Said::SpelledEmail,
+    ),
+    (
+        "mary_ann.lee-2@example.com",
+        "mary underscore ann dot lee dash two at example dot com",
+        Said::WordsEmail,
+    ),
+    (
+        "mary_ann.lee-2@example.com",
+        "m a r y underscore a n n dot l e e hyphen two at example dot com",
+        Said::WordsEmail,
     ),
 ];
 
@@ -791,6 +838,9 @@ fn known_values_are_found_and_replaced_in_every_spoken_form_each_in_its_own() {
                     written.chars().any(char::is_uppercase),
                     occurrence.chars().any(char::is_uppercase)
                 );
+            }
+            Said::WordsEmail => {
+                assert_eq!(said_email(written), *fake, "{occurrence} said as {fake}");
             }
             Said::SpelledEmail | Said::InitialEmail => {
                 assert_eq!(said_email(written), *fake, "{occurrence} said as {fake}");
@@ -950,5 +1000,121 @@ fn spoken_replacement_refuses_bad_input_and_reuses_what_the_map_holds() {
             ("oh four oh six seventy".to_owned(), "2045-01-02".to_owned()),
         ])
     );
+}
+
+#[test]
+fn known_values_are_found_in_written_runs_and_spellings_and_left_when_their_fake_cannot_be_said() {
+    let repo = Repo::new();
+    repo.write(
+        "workflow.yaml",
+        &json!({
+            "schema_version": 1,
+            "steps": {"known": {"uses": "known-values", "with": {"forms": true}}},
+        })
+        .to_string(),
+    );
+    // A run of digits is the same value written with dashes or spaces; a known word is the
+    // same value spelled out; and one that writes anything else gets a fake of its shape.
+    repo.write("known.txt", "804512337\nThistlecombe\nQX-7731\n6203\n");
+    let original = "Member 804-512-337, or 8045 12337.\n\
+                    Surname t h i s t l e c o m b e.\n\
+                    Reference QX-7731.\n\
+                    Code six two oh thirty-one, then code six two oh three.\n";
+    repo.write("call.txt", original);
+    assert_eq!(
+        repo.scan(&[
+            "--workflow",
+            "workflow.yaml",
+            "--known-values",
+            "known.txt",
+            "call.txt"
+        ]),
+        [
+            "804-512-337",
+            "8045 12337",
+            "t h i s t l e c o m b e",
+            "QX-7731",
+            // `thirty-one` says two digits, so `six two oh` before it is no `6203`.
+            "six two oh three",
+        ]
+        .map(|v| ("KNOWN_VALUE".to_owned(), v.to_owned()))
+    );
+    repo.replace(&[
+        "--workflow",
+        "workflow.yaml",
+        "--known-values",
+        "known.txt",
+        "call.txt",
+    ]);
+    let map = repo.map();
+    let member = &map["804512337"];
+    let became = replaced_in(
+        original,
+        &repo.read("call.txt"),
+        &[
+            "804-512-337",
+            "8045 12337",
+            "t h i s t l e c o m b e",
+            "QX-7731",
+            "six two oh three.",
+        ],
+    );
+    assert_eq!(
+        became["804-512-337"],
+        format!("{}-{}-{}", &member[..3], &member[3..6], &member[6..])
+    );
+    assert_eq!(
+        became["8045 12337"],
+        format!("{} {}", &member[..4], &member[4..])
+    );
+    let surname = &became["t h i s t l e c o m b e"];
+    assert!(spelled(surname), "{surname}");
+    assert_eq!(said(surname).concat(), map["Thistlecombe"].to_lowercase());
+    let reference = &became["QX-7731"];
+    assert!(
+        regex::Regex::new(r"^[A-Z]{2}-\d{4}$")
+            .unwrap()
+            .is_match(reference),
+        "{reference}"
+    );
+    assert_eq!(reference, &map["QX-7731"]);
+    assert_eq!(said_digits(&became["six two oh three."]), map["6203"]);
+
+    // A word the map holds spelled out is the same value written whole.
+    let spelled_map = Repo::new();
+    spelled_map.write("workflow.yaml", &spoken_workflow().to_string());
+    spelled_map.write("map.json", &json!({"d e s m o n d": "Milo"}).to_string());
+    spelled_map.write("call.txt", "Caller: it is Desmond, d e s m o n d.\n");
+    spelled_map.replace(&["--workflow", "workflow.yaml", "call.txt"]);
+    assert_eq!(
+        spelled_map.read("call.txt"),
+        "Caller: it is Milo, m i l o.\n"
+    );
+
+    // A mapped fake with no digits cannot be said as one: the real number is still found,
+    // left as written and reported.
+    let unsayable = Repo::new();
+    unsayable.write("workflow.yaml", &spoken_workflow().to_string());
+    unsayable.write(
+        "map.json",
+        &json!({"(415) 555-1123": "on file"}).to_string(),
+    );
+    let call = "Caller: four one five five five five one one two three.\n";
+    unsayable.write("call.txt", call);
+    let out = unsayable.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "call.txt",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("(its fake cannot be written in this form)"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(unsayable.read("call.txt"), call);
 }
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]

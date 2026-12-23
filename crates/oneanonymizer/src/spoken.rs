@@ -107,62 +107,79 @@ pub(crate) fn spoken_number(words: &[String]) -> Option<u32> {
 
 /// How one stretch of a spoken number says its digits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shape {
+enum Saying {
     /// `five`.
-    Digit,
+    Digit(u32),
     /// `double five`, `triple oh`.
-    Repeated,
-    /// `fifty-five`, `twelve`, `fifty`.
-    Number,
-    /// `five hundred`.
-    Hundred,
+    Repeated { digit: u32, times: Times },
+    /// `fifty-five`, `twelve`, `fifty`: ten through ninety-nine.
+    Number(u32),
+    /// `five hundred`: one through nine hundred.
+    Hundred(u32),
 }
-/// One stretch of a spoken number: its digits, its shape and its byte range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Times {
+    Double,
+    Triple,
+}
+impl Saying {
+    fn digits(self) -> String {
+        match self {
+            Self::Digit(n) | Self::Number(n) => n.to_string(),
+            Self::Repeated { digit, times } => digit.to_string().repeat(match times {
+                Times::Double => 2,
+                Times::Triple => 3,
+            }),
+            Self::Hundred(n) => format!("{n}00"),
+        }
+    }
+}
+/// One stretch of a spoken number: how it says its digits, and its byte range.
 #[derive(Debug, Clone)]
 pub(crate) struct Group {
-    digits: String,
-    shape: Shape,
+    saying: Saying,
     start: usize,
     end: usize,
 }
 /// The group `words` starts with and how many words it takes.
-fn group(words: &[Word]) -> Option<(usize, String, Shape)> {
+fn group(words: &[Word]) -> Option<(usize, Saying)> {
     let first = words.first()?.lower.as_str();
     let next = words.get(1).map(|w| w.lower.as_str());
     let times = match first {
-        "double" => 2,
-        "triple" => 3,
-        _ => 0,
+        "double" => Some(Times::Double),
+        "triple" => Some(Times::Triple),
+        _ => None,
     };
-    if times > 0 {
-        let repeated = next.and_then(digit)?;
-        return Some((2, repeated.to_string().repeat(times), Shape::Repeated));
+    if let Some(times) = times {
+        let digit = next.and_then(digit)?;
+        return Some((2, Saying::Repeated { digit, times }));
     }
     let value = number(first)?;
     if value >= 20
         && let Some(unit) = next.and_then(digit).filter(|n| *n > 0)
     {
-        return Some((2, (value + unit).to_string(), Shape::Number));
+        return Some((2, Saying::Number(value + unit)));
     }
     if (1..10).contains(&value) && next == Some("hundred") {
-        return Some((2, format!("{value}00"), Shape::Hundred));
+        return Some((2, Saying::Hundred(value)));
     }
-    let shape = if value < 10 {
-        Shape::Digit
-    } else {
-        Shape::Number
-    };
-    Some((1, value.to_string(), shape))
+    Some((
+        1,
+        if value < 10 {
+            Saying::Digit(value)
+        } else {
+            Saying::Number(value)
+        },
+    ))
 }
 /// Every word of `words` read into groups, or `None` when one starts no group.
 fn read(words: &[Word]) -> Option<Vec<Group>> {
     let mut groups = Vec::new();
     let mut at = 0;
     while at < words.len() {
-        let (taken, digits, shape) = group(&words[at..])?;
+        let (taken, saying) = group(&words[at..])?;
         groups.push(Group {
-            digits,
-            shape,
+            saying,
             start: words[at].start,
             end: words[at + taken - 1].end,
         });
@@ -171,7 +188,7 @@ fn read(words: &[Word]) -> Option<Vec<Group>> {
     Some(groups)
 }
 fn digits_of(groups: &[Group]) -> String {
-    groups.iter().map(|g| g.digits.as_str()).collect()
+    groups.iter().map(|g| g.saying.digits()).collect()
 }
 /// The digits `text` says when every word of it is a spoken digit or number.
 pub(crate) fn said_digits(text: &str) -> Option<String> {
@@ -194,10 +211,9 @@ fn runs_in(text: &str, words: &[Word], keep: impl Fn(usize) -> bool) -> Vec<Vec<
         let mut run = Vec::new();
         let mut at = 0;
         while at < stretch.len() {
-            if let Some((taken, digits, shape)) = group(&stretch[at..]) {
+            if let Some((taken, saying)) = group(&stretch[at..]) {
                 run.push(Group {
-                    digits,
-                    shape,
+                    saying,
                     start: stretch[at].start,
                     end: stretch[at + taken - 1].end,
                 });
@@ -228,7 +244,7 @@ pub(crate) fn digit_hits(
     for run in runs {
         let mut offsets = vec![0];
         for group in run {
-            offsets.push(offsets[offsets.len() - 1] + group.digits.len());
+            offsets.push(offsets[offsets.len() - 1] + group.saying.digits().len());
         }
         let said = digits_of(run);
         let mut free = 0;
@@ -244,7 +260,7 @@ pub(crate) fn digit_hits(
             };
             let start = if country_code == CountryCode::Belongs
                 && first > free
-                && run[first - 1].digits == "1"
+                && run[first - 1].saying == Saying::Digit(1)
             {
                 first - 1
             } else {
@@ -274,22 +290,22 @@ fn said_one_by_one(digits: &str, zero: &'static str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-/// `chunk` said in `shape` where it can be, else one digit at a time.
-fn say(chunk: &str, shape: Shape, zero: &'static str) -> String {
+/// `chunk` said as `like` says its digits where it can be, else one digit at a time.
+fn say(chunk: &str, like: Saying, zero: &'static str) -> String {
     let mut chars = chunk.chars();
     let first = chars.next().unwrap_or('0');
     let value: u32 = chunk.parse().unwrap_or_default();
-    match shape {
-        Shape::Repeated if chunk.chars().all(|c| c == first) => format!(
+    match like {
+        Saying::Repeated { .. } if chunk.chars().all(|c| c == first) => format!(
             "{} {}",
             if chunk.len() == 3 { "triple" } else { "double" },
             digit_name(first, zero)
         ),
         // `ninety` said before a digit would read as one number with it: `ninety six`.
-        Shape::Number if first != '0' && (value < 20 || !value.is_multiple_of(10)) => {
+        Saying::Number(_) if first != '0' && (value < 20 || !value.is_multiple_of(10)) => {
             below_hundred(value)
         }
-        Shape::Hundred if first != '0' && chunk.ends_with("00") => {
+        Saying::Hundred(_) if first != '0' && chunk.ends_with("00") => {
             format!("{} hundred", digit_name(first, zero))
         }
         _ => said_one_by_one(chunk, zero),
@@ -315,11 +331,11 @@ pub(crate) fn say_like(original: &str, digits: &str) -> Option<String> {
     let mut last = 0;
     let mut rest = digits.as_str();
     for group in &groups {
-        let (chunk, tail) = rest.split_at(group.digits.len());
+        let (chunk, tail) = rest.split_at(group.saying.digits().len());
         rest = tail;
         let written = &original[group.start..group.end];
         result.push_str(&original[last..group.start]);
-        result.push_str(&substitute(written, &say(chunk, group.shape, zero)));
+        result.push_str(&substitute(written, &say(chunk, group.saying, zero)));
         last = group.end;
     }
     result.push_str(&original[last..]);
@@ -380,8 +396,8 @@ fn address_part(words: &[Word]) -> Option<String> {
         if let Some(c) = connector(word) {
             part.push(c);
             at += 1;
-        } else if let Some((taken, digits, _)) = group(&words[at..]) {
-            part.push_str(&digits);
+        } else if let Some((taken, saying)) = group(&words[at..]) {
+            part.push_str(&saying.digits());
             at += taken;
         } else {
             part.push_str(word);

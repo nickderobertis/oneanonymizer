@@ -1083,12 +1083,31 @@ pub(crate) struct Matcher {
     said: Option<SaidDigits>,
     fake: Option<String>,
 }
-struct SaidDigits {
-    digits: String,
-    form: Form,
-    country_code: CountryCode,
-    /// The digits said one by one, as the fake must be writable.
-    written: String,
+/// A number of a matcher's value, found wherever spoken numbers say its digits.
+enum SaidDigits {
+    Phone(PhoneNumber),
+    Digits(DigitRun),
+}
+impl SaidDigits {
+    fn digits(&self) -> &str {
+        match self {
+            Self::Phone(number) => number.digits(),
+            Self::Digits(digits) => digits.as_str(),
+        }
+    }
+    fn form(&self) -> Form {
+        match self {
+            Self::Phone(_) => Form::PhoneSpoken,
+            Self::Digits(_) => Form::DigitsSpoken,
+        }
+    }
+    /// Only a ten-digit phone number can follow a country code.
+    fn country_code(&self) -> CountryCode {
+        match self {
+            Self::Phone(number) if number.digits().len() == 10 => CountryCode::Belongs,
+            _ => CountryCode::None,
+        }
+    }
 }
 struct Lazy {
     pattern: Pattern,
@@ -1240,19 +1259,10 @@ impl Matcher {
                     },
                     Vec::new(),
                 ));
-                said = Some(SaidDigits {
-                    digits: digits.into(),
-                    form: Form::PhoneSpoken,
-                    country_code: if digits.len() == 10 {
-                        CountryCode::Belongs
-                    } else {
-                        CountryCode::None
-                    },
-                    written: spoken::one_by_one(digits),
-                });
+                said = Some(SaidDigits::Phone(number.clone()));
             }
-            Kind::Digits(digits) => {
-                let digits = digits.as_str();
+            Kind::Digits(run) => {
+                let digits = run.as_str();
                 patterns.push((
                     Pattern {
                         regex: digits
@@ -1266,12 +1276,7 @@ impl Matcher {
                     },
                     Vec::new(),
                 ));
-                said = Some(SaidDigits {
-                    digits: digits.into(),
-                    form: Form::DigitsSpoken,
-                    country_code: CountryCode::None,
-                    written: spoken::one_by_one(digits),
-                });
+                said = Some(SaidDigits::Digits(run.clone()));
             }
             Kind::Email(address) => {
                 let address = address.as_str();
@@ -1361,8 +1366,9 @@ impl Matcher {
         }
         let fake = fake.map(str::to_owned);
         let said = said.filter(|said| {
-            fake.as_deref()
-                .is_none_or(|fake| render(fake, said.form, &said.written).is_some())
+            fake.as_deref().is_none_or(|fake| {
+                render(fake, said.form(), &spoken::one_by_one(said.digits())).is_some()
+            })
         });
         Ok(Self {
             patterns: lazy,
@@ -1430,12 +1436,12 @@ impl Matcher {
         }
         if let Some(said) = &self.said {
             let runs = spoken::number_runs(text);
-            for (start, end) in spoken::digit_hits(&runs, &said.digits, said.country_code) {
+            for (start, end) in spoken::digit_hits(&runs, said.digits(), said.country_code()) {
                 if !hits.iter().any(|h| h.start < end && start < h.end) {
                     hits.push(Hit {
                         start,
                         end,
-                        form: said.form,
+                        form: said.form(),
                     });
                 }
             }
