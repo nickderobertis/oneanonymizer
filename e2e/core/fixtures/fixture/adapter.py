@@ -79,10 +79,16 @@ for line in sys.stdin:
                 time.sleep(0.01)
         findings = []
         for marker in settings.get("markers", ["CANARY"]):
-            for match in re.finditer(re.escape(marker), request["text"]):
-                finding = dict(start=match.start(), end=match.end(), label=settings.get("label", "MARKER"), score=settings.get("score", 0.9))
-                if "replacement" in settings:
-                    finding["replacement"] = settings["replacement"]
+            # A marker is text, or a pattern whose optional `piece` group is the span reported.
+            rule = marker if isinstance(marker, dict) else dict(pattern=re.escape(marker))
+            if "unless" in rule and rule["unless"] in request["text"]:
+                continue
+            for match in re.finditer(rule["pattern"], request["text"]):
+                start, end = match.span("piece" if "piece" in match.re.groupindex else 0)
+                finding = dict(start=start, end=end, label=rule.get("label", settings.get("label", "MARKER")), score=settings.get("score", 0.9))
+                replacement = rule.get("replacement", settings.get("replacement"))
+                if replacement is not None:
+                    finding["replacement"] = replacement
                 findings.append(finding)
         response = dict(id=request["id"], findings=findings)
         if mode == "duplicate-response":

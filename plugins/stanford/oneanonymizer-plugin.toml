@@ -2,6 +2,8 @@ name = "stanford"
 version = "1.0.0"
 protocols = [1]
 labels = ["PATIENT", "HCW", "HOSPITAL", "VENDOR", "DATE", "ID", "PHONE"]
+# The model labels word pieces, so its findings can start or end inside a word.
+spans = { PATIENT = "name", HCW = "name", HOSPITAL = "word", VENDOR = "word", DATE = "word", ID = "word", PHONE = "word" }
 command = ["python", "adapter.py"]
 [install]
 python = "3.12"

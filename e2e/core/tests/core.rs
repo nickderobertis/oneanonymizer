@@ -1575,6 +1575,8 @@ fn manifests_and_config_reject_invalid_boundary_inputs_before_execution() {
             "requirements = []",
             "requirements = [\"fixture-package>=1\"]",
         ),
+        original.replace("[install]", "spans = { UNDECLARED = \"word\" }\n[install]"),
+        original.replace("[install]", "spans = { MARKER = \"letter\" }\n[install]"),
     ] {
         std::fs::write(&path, invalid).unwrap();
         assert!(

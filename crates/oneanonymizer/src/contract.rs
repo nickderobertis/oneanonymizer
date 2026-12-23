@@ -213,9 +213,23 @@ pub struct PluginManifest {
     pub protocols: Vec<u32>,
     // llmlint: ignore[invalid_states_unrepresentable] PluginManifest name, version, labels and command are protocol-1 manifest wire fields; discovery validates identities and commands before execution. (a109/a110)
     pub labels: Vec<String>,
+    /// Labels whose findings are made whole words; any other label's findings stay exact.
+    // llmlint: ignore[invalid_states_unrepresentable] PluginManifest.spans keys are protocol-1 manifest wire labels; discovery refuses one the manifest's labels do not declare.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub spans: BTreeMap<String, LabelSpan>,
     // llmlint: ignore[invalid_states_unrepresentable] PluginManifest name, version, labels and command are protocol-1 manifest wire fields; discovery validates identities and commands before execution. (a109/a110)
     pub command: Vec<String>,
     pub install: Install,
+}
+
+/// What a word-level label's findings cover, for a detector that may report parts of words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LabelSpan {
+    /// Whole words.
+    Word,
+    /// A person's name: whole words, without what follows it across punctuation.
+    Name,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
