@@ -46,6 +46,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }},cargo-llvm-cov@${{ steps.pins.outputs.cargo-llvm-cov }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: shellcheck@${{ steps.pins.outputs.shellcheck }},shfmt@${{ steps.pins.outputs.shfmt }}
       - name: Bootstrap
         run: just bootstrap
       - name: Build what test-linux builds
@@ -88,6 +91,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }},cargo-llvm-cov@${{ steps.pins.outputs.cargo-llvm-cov }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: shellcheck@${{ steps.pins.outputs.shellcheck }},shfmt@${{ steps.pins.outputs.shfmt }}
       - name: Bootstrap
         run: just bootstrap
       - name: Build what test-windows builds
@@ -130,6 +136,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }},cargo-llvm-cov@${{ steps.pins.outputs.cargo-llvm-cov }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: shellcheck@${{ steps.pins.outputs.shellcheck }},shfmt@${{ steps.pins.outputs.shfmt }}
       - name: Bootstrap
         run: just bootstrap
       - name: Build what test-macos builds

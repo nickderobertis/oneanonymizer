@@ -817,6 +817,151 @@ fn names(list: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
+const SHELL_TOOLS: [&str; 2] = ["shellcheck", "shfmt"];
+
+/// Each way a job of `workflow` could reach `just bootstrap` without the shell tools it
+/// demands, installed at the versions `.github/ci-tool-versions` pins.
+fn shell_tool_faults(workflow: &Value) -> Vec<String> {
+    let mut faults = Vec::new();
+    for (id, job) in workflow["jobs"].as_object().unwrap() {
+        let steps = steps_of(job);
+        let Some(bootstrap) = steps.iter().position(bootstraps) else {
+            continue;
+        };
+        let certain =
+            |step: &Value| step.get("if").is_none() && step.get("continue-on-error").is_none();
+        let pins = steps.iter().position(|step| {
+            certain(step)
+                && step["id"] == "pins"
+                && step["run"]
+                    .as_str()
+                    .is_some_and(|run| run.contains("< .github/ci-tool-versions |"))
+        });
+        for tool in SHELL_TOOLS {
+            let installs: Vec<(usize, &str)> = steps[..bootstrap]
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| {
+                    certain(step)
+                        && step["uses"]
+                            .as_str()
+                            .is_some_and(|action| action.starts_with("taiki-e/install-action@"))
+                })
+                .filter_map(|(index, step)| Some((index, step["with"]["tool"].as_str()?)))
+                .flat_map(|(index, list)| list.split(',').map(move |entry| (index, entry.trim())))
+                .filter(|(_, entry)| entry.split('@').next() == Some(tool))
+                .collect();
+            if installs.is_empty() {
+                faults.push(format!("{id} does not install {tool} before bootstrapping"));
+            }
+            let pinned = format!("{tool}@${{{{ steps.pins.outputs.{tool} }}}}");
+            for (index, entry) in installs {
+                if entry != pinned {
+                    faults.push(format!("{id} installs {entry}, not the shared pin"));
+                } else if pins.is_none_or(|pins| pins > index) {
+                    faults.push(format!("{id} installs {tool} before reading the pins"));
+                }
+            }
+        }
+    }
+    faults
+}
+
+fn bootstraps(step: &Value) -> bool {
+    step["run"]
+        .as_str()
+        .is_some_and(|run| run.lines().any(|line| line.trim() == "just bootstrap"))
+}
+
+#[test]
+fn every_bootstrapping_job_first_installs_the_pinned_shell_tools() {
+    let root = root();
+    let pins = std::fs::read_to_string(root.join(".github/ci-tool-versions")).unwrap();
+    for tool in SHELL_TOOLS {
+        let versions: Vec<_> = pins
+            .lines()
+            .filter_map(|line| line.strip_prefix(tool)?.strip_prefix('='))
+            .collect();
+        assert!(
+            matches!(versions[..], [version] if !version.is_empty()),
+            "{tool} needs one shared pin, not {versions:?}"
+        );
+    }
+    let ci = yaml(&root.join(".github/workflows/ci.yml"));
+    let warm = yaml(&root.join(".github/workflows/rust-cache-warm.yml"));
+    assert!(
+        ci["jobs"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|job| steps_of(job).iter().any(bootstraps)),
+        "no ci.yml job bootstraps; this test holds nothing for it"
+    );
+    for (id, job) in warm["jobs"].as_object().unwrap() {
+        assert!(
+            steps_of(job).iter().any(bootstraps),
+            "{id} does not bootstrap"
+        );
+    }
+    assert_eq!(shell_tool_faults(&ci), Vec::<String>::new());
+    assert_eq!(shell_tool_faults(&warm), Vec::<String>::new());
+}
+
+#[test]
+fn a_warm_job_without_the_pinned_shell_tools_is_refused() {
+    let warm = yaml(&root().join(".github/workflows/rust-cache-warm.yml"));
+    for (id, job) in warm["jobs"].as_object().unwrap() {
+        let install = steps_of(job)
+            .iter()
+            .position(|step| {
+                step["with"]["tool"]
+                    .as_str()
+                    .is_some_and(|list| list.contains("shellcheck@"))
+            })
+            .unwrap();
+        let faults_after = |change: &dyn Fn(&mut Vec<Value>)| {
+            let mut copy = warm.clone();
+            change(copy["jobs"][id]["steps"].as_array_mut().unwrap());
+            shell_tool_faults(&copy)
+        };
+        let missing: Vec<_> = SHELL_TOOLS
+            .iter()
+            .map(|tool| format!("{id} does not install {tool} before bootstrapping"))
+            .collect();
+
+        let removed = faults_after(&|steps| {
+            steps.remove(install);
+        });
+        assert_eq!(removed, missing);
+
+        let late = faults_after(&|steps| {
+            let step = steps.remove(install);
+            steps.push(step);
+        });
+        assert_eq!(late, missing);
+
+        let conditional = faults_after(&|steps| steps[install]["if"] = "false".into());
+        assert_eq!(conditional, missing);
+
+        let unpinned = faults_after(&|steps| {
+            steps[install]["with"]["tool"] =
+                "shellcheck@0.10.0,shfmt@${{ steps.pins.outputs.shfmt }}".into();
+        });
+        assert_eq!(
+            unpinned,
+            [format!(
+                "{id} installs shellcheck@0.10.0, not the shared pin"
+            )]
+        );
+
+        let unread = faults_after(&|steps| steps.retain(|step| step["id"] != "pins"));
+        assert_eq!(
+            unread,
+            SHELL_TOOLS.map(|tool| format!("{id} installs {tool} before reading the pins"))
+        );
+    }
+}
+
 #[test]
 fn release_tail_budgets_report_on_linux_after_publication_and_block_nothing() {
     let release = release_workflow();
