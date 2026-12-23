@@ -1,7 +1,6 @@
-//! `presidio` then `stanford` on text whose names and identifiers the model labels in pieces.
+//! The shipped clinical workflow on text whose names and identifiers the model labels in pieces.
 #[path = "../../../testdata/support.rs"]
 mod support;
-use serde_json::json;
 use std::{collections::BTreeMap, path::Path};
 use support::{Cli, Finding, assert_success};
 
@@ -39,6 +38,20 @@ const NOTES: [Note; 4] = [
         others: &[],
     },
 ];
+/// Added to the shipped clinical workflow: the masking step, and a rule for each label the
+/// notes need replaced.
+const AUGUST_AND_RULES: &str = r"  august:
+    uses: patterns
+    with:
+      regexes: [{regex: 'August \d+th \d{4}', label: DATE}]
+replace:
+  PERSON: {with: name}
+  PATIENT: {with: name}
+  HCW: {with: name}
+  DATE: {with: date}
+  PHONE: {with: phone}
+  ID: {with: pattern, generate: '[A-Z0-9]{9}'}
+";
 const TOOL_CALL: &str = r#"{"tool":"get_location","res":{"location":{"id":"loc_demo_clinic_01","name":"Demo Clinic Main Office","phone":"+15555550123"}}}"#;
 
 fn within<'a>(findings: &'a [Finding], file: &str) -> Vec<&'a Finding> {
@@ -57,27 +70,14 @@ fn names_and_identifiers_the_model_labels_in_pieces_are_handled_as_whole_words()
     assert_success(&cli.run(temp.path(), &["plugins", "install", "presidio", "stanford"]));
     let directory = temp.path().join("notes");
     std::fs::create_dir(&directory).unwrap();
+    let shipped = std::fs::read_to_string(support::checkout().join("workflows/clinical.yaml"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let needs = "needs: [presidio]";
+    assert!(shipped.contains(needs), "{shipped}");
     std::fs::write(
         directory.join("workflow.yaml"),
-        json!({
-            "schema_version": 1,
-            "steps": {
-                "presidio": {"uses": "presidio@1"},
-                "august": {"uses": "patterns", "with": {"regexes": [
-                    {"regex": r"August \d+th \d{4}", "label": "DATE"}
-                ]}},
-                "stanford": {"uses": "stanford@1", "needs": ["presidio", "august"]},
-            },
-            "replace": {
-                "PERSON": {"with": "name"},
-                "PATIENT": {"with": "name"},
-                "HCW": {"with": "name"},
-                "DATE": {"with": "date"},
-                "PHONE": {"with": "phone"},
-                "ID": {"with": "pattern", "generate": "[A-Z0-9]{9}"},
-            }
-        })
-        .to_string(),
+        shipped.replace(needs, "needs: [presidio, august]") + AUGUST_AND_RULES,
     )
     .unwrap();
     for note in &NOTES {

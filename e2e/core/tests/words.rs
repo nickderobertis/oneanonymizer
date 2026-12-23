@@ -286,6 +286,55 @@ fn pieces_of_words_are_found_and_replaced_as_whole_words() {
 }
 
 #[test]
+fn joined_pieces_take_the_surer_label_and_stop_at_a_line_or_another_word() {
+    let repo = Repo::new();
+    repo.workflow(
+        &json!([
+            // Pieces of equal length: the higher score decides the label.
+            {"label": "PATIENT", "pattern": "(?P<piece>Tam)sin", "score": 0.4},
+            {"label": "HCW", "pattern": "Tam(?P<piece>sin)", "score": 0.8},
+            {"label": "HCW", "pattern": "(?P<piece>Isl)a", "score": 0.6},
+            {"label": "HCW", "pattern": "Ulric Vane", "score": 0.7},
+            {"label": "HCW", "pattern": "(?P<piece>Kir)a", "score": 0.5},
+            {"label": "HCW", "pattern": "Noel Fenn", "score": 0.3},
+            // A name and a site found in one word stay two findings, each of it whole.
+            {"label": "HCW", "pattern": "(?P<piece>Quinn Ell)ery", "score": 0.9},
+            {"label": "HOSPITAL", "pattern": "Quinn Ell(?P<piece>ery)", "score": 0.2}
+        ]),
+        json!({}),
+    );
+    repo.write(
+        "note.txt",
+        "Tamsin came with Isla\nUlric Vane met Kira and Noel Fenn\nQuinn Ellery left\n",
+    );
+    let out = repo.cli(&[
+        "scan",
+        "--workflow",
+        "workflow.yaml",
+        "note.txt",
+        "--format",
+        "json",
+    ]);
+    assert_exit(&out, 1);
+    let found: Vec<Value> = rows(&out)
+        .iter()
+        .map(|row| json!([row["label"], row["value"], row["score"]]))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            json!(["HCW", "Tamsin", 0.8]),
+            json!(["HCW", "Isla", 0.6]),
+            json!(["HCW", "Ulric Vane", 0.7]),
+            json!(["HCW", "Kira", 0.5]),
+            json!(["HCW", "Noel Fenn", 0.3]),
+            json!(["HCW", "Quinn Ellery", 0.9]),
+            json!(["HOSPITAL", "Ellery", 0.2]),
+        ]
+    );
+}
+
+#[test]
 fn a_name_reported_across_punctuation_is_trimmed_to_the_name_and_replaced() {
     let repo = Repo::new();
     repo.workflow(
@@ -298,12 +347,14 @@ fn a_name_reported_across_punctuation_is_trimmed_to_the_name_and_replaced() {
             piece("HCW", "Orrin Vane, (?P<piece>born)"),
             piece("HCW", "Hugo Fenwick, Esme Ashdown said"),
             piece("PATIENT", "Larkspur, Pia"),
+            piece("HCW", "J\\. Kestrel, then"),
         ]),
         json!({}),
     );
     let note = "Lev Upton, born in spring.\nThanks Zane, let me look.\n\
                 I saw Faye Marlowe. she left.\nOrrin Vane, born in fall.\n\
-                Hugo Fenwick, Esme Ashdown said so.\nLarkspur, Pia called.\n";
+                Hugo Fenwick, Esme Ashdown said so.\nLarkspur, Pia called.\n\
+                J. Kestrel, then nobody.\n";
     repo.write("note.txt", note);
     assert_eq!(
         repo.scan("note.txt"),
@@ -315,6 +366,7 @@ fn a_name_reported_across_punctuation_is_trimmed_to_the_name_and_replaced() {
             ("HCW", "Hugo Fenwick"),
             ("HCW", "Esme Ashdown"),
             ("PATIENT", "Larkspur, Pia"),
+            ("HCW", "J. Kestrel"),
         ])
     );
     assert_exit(&repo.replace(&["note.txt"]), 0);
@@ -331,6 +383,7 @@ fn a_name_reported_across_punctuation_is_trimmed_to_the_name_and_replaced() {
                 "Hugo Fenwick",
                 "Esme Ashdown",
                 "Larkspur, Pia",
+                "J. Kestrel",
             ]
         )
     );
@@ -404,3 +457,4 @@ fn a_regex_with_a_value_group_keeps_the_prefix_around_its_capture() {
         format!("see rec_{} today\n", map["ABC123"])
     );
 }
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]

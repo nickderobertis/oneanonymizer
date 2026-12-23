@@ -85,7 +85,7 @@ for line in sys.stdin:
                 continue
             for match in re.finditer(rule["pattern"], request["text"]):
                 start, end = match.span("piece" if "piece" in match.re.groupindex else 0)
-                finding = dict(start=start, end=end, label=rule.get("label", settings.get("label", "MARKER")), score=settings.get("score", 0.9))
+                finding = dict(start=start, end=end, label=rule.get("label", settings.get("label", "MARKER")), score=rule.get("score", settings.get("score", 0.9)))
                 replacement = rule.get("replacement", settings.get("replacement"))
                 if replacement is not None:
                     finding["replacement"] = replacement
