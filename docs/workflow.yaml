@@ -29,6 +29,8 @@ steps:
     with:
       command: [python3, tools/house_rule.py]               # run from the repository root
       settings: {strict: true}     # sent with each detect request
+  said:
+    uses: spoken                   # built-in: dates, phones, digit runs, spelled letters and emails said aloud
   known:
     uses: known-values             # runs on every scan given real values, named or not
     with: {forms: true}            # also find each value's other written forms
@@ -37,5 +39,10 @@ replace:                           # how `replace` rewrites each label; a label 
   MRN: {with: pattern, generate: 'MRN-\d{7}'}                 # every repetition bounded
   MEMBER_ID: {with: pattern, match: '^QX-(?P<value>\d{6})$', generate: '9\d{5}'}
   FACILITY: {with: token, token: '[facility]'}
+  SPOKEN_DATE: {with: date}        # said again as the original says it
+  SPOKEN_PHONE: {with: phone}
+  SPOKEN_IDENTIFIER: {with: digits}  # as many other digits
+  SPELLED_OUT: {with: name}        # a fake word, spelled out
+  SPOKEN_EMAIL: {with: email}
   PRIVATE_TERM: {with: remove}     # deleted; the map records it as [removed]
   URL: {with: keep}                # left as written and not reported

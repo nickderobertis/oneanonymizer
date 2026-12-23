@@ -1,5 +1,8 @@
 //! The written forms of a value: finding each in text, and writing a fake the same way.
-use crate::matching::normalized;
+use crate::{
+    matching::normalized,
+    spoken::{self, CountryCode},
+};
 use anyhow::Result;
 use jiff::civil::Date;
 use regex::Regex;
@@ -9,7 +12,7 @@ use std::sync::LazyLock;
 // llmlint: ignore[invalid_states_unrepresentable] The map's documented flat real-to-fake JSON spells a deletion this way; tokens and plugin replacements equal to it are refused where they enter.
 pub(crate) const REMOVED: &str = "[removed]";
 
-const MONTHS: [&str; 12] = [
+pub(crate) const MONTHS: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -23,7 +26,7 @@ const MONTHS: [&str; 12] = [
     "November",
     "December",
 ];
-const UNITS: [&str; 20] = [
+pub(crate) const UNITS: [&str; 20] = [
     "zero",
     "one",
     "two",
@@ -45,7 +48,7 @@ const UNITS: [&str; 20] = [
     "eighteen",
     "nineteen",
 ];
-const TENS: [&str; 10] = [
+pub(crate) const TENS: [&str; 10] = [
     "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
 ];
 
@@ -112,6 +115,26 @@ impl YearWords {
         }
     }
 }
+/// How a date said digit by digit says its year: `nineteen eighty`, `one nine eight oh`, or
+/// `eighty`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DigitYear {
+    Words(YearWords),
+    Digits,
+    /// The last two digits, for a year from 1930 through 2029.
+    Short,
+}
+const DIGIT_YEARS: [DigitYear; 4] = [
+    DigitYear::Words(YearWords::Century),
+    DigitYear::Words(YearWords::Thousand),
+    DigitYear::Digits,
+    DigitYear::Short,
+];
+/// The years a date said digit by digit may be, so a run of digits is not read as a year
+/// nobody says.
+const DIGIT_DATE_YEARS: std::ops::RangeInclusive<i16> = 1900..=2099;
+/// The years two digits say, each the one nearest the present.
+const SHORT_YEARS: std::ops::RangeInclusive<i16> = 1930..=2029;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DateStyle {
@@ -132,8 +155,13 @@ pub(crate) enum DateStyle {
         order: SpokenOrder,
         year: YearWords,
     },
+    /// Month first, digit by digit: `oh three oh five nineteen eighty`, `three five eighty`.
+    Digits {
+        padding: Padding,
+        year: DigitYear,
+    },
 }
-const DATE_STYLES: [DateStyle; 16] = [
+const DATE_STYLES: [DateStyle; 24] = [
     DateStyle::Iso,
     DateStyle::Numeric {
         padding: Padding::Padded,
@@ -202,6 +230,38 @@ const DATE_STYLES: [DateStyle; 16] = [
         order: SpokenOrder::TheOf,
         year: YearWords::Thousand,
     },
+    DateStyle::Digits {
+        padding: Padding::Padded,
+        year: DIGIT_YEARS[0],
+    },
+    DateStyle::Digits {
+        padding: Padding::Padded,
+        year: DIGIT_YEARS[1],
+    },
+    DateStyle::Digits {
+        padding: Padding::Padded,
+        year: DIGIT_YEARS[2],
+    },
+    DateStyle::Digits {
+        padding: Padding::Padded,
+        year: DIGIT_YEARS[3],
+    },
+    DateStyle::Digits {
+        padding: Padding::Bare,
+        year: DIGIT_YEARS[0],
+    },
+    DateStyle::Digits {
+        padding: Padding::Bare,
+        year: DIGIT_YEARS[1],
+    },
+    DateStyle::Digits {
+        padding: Padding::Bare,
+        year: DIGIT_YEARS[2],
+    },
+    DateStyle::Digits {
+        padding: Padding::Bare,
+        year: DIGIT_YEARS[3],
+    },
 ];
 
 /// How one occurrence of a value is written, so its fake can be written the same way.
@@ -215,7 +275,41 @@ pub(crate) enum Form {
     NameForward,
     /// `Last, First`.
     NameReversed,
+    /// A run of digits written as digits, with or without spaces and dashes.
+    DigitsWritten,
+    /// A run of digits said aloud: `eight oh four, double five`.
+    DigitsSpoken,
+    /// Letters said one by one: `d e s m o n d`.
+    Spelled,
+    /// One word of a name, its letters said one by one.
+    SpelledWord(NameWord),
+    /// An email address said aloud: `j smith at example dot com`.
+    EmailSpoken,
 }
+/// Which word of a name an occurrence spells, so a fake name's matching word is spelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameWord {
+    /// A word before the last, by its place.
+    Given(usize),
+    Family,
+}
+impl Form {
+    /// Whether the form says a value aloud, so a fake is said the same way even where the
+    /// occurrence is the real value itself.
+    pub(crate) fn spoken(self) -> bool {
+        matches!(
+            self,
+            Self::Date(DateStyle::Spoken { .. } | DateStyle::Digits { .. })
+                | Self::PhoneSpoken
+                | Self::DigitsSpoken
+                | Self::Spelled
+                | Self::SpelledWord(_)
+                | Self::EmailSpoken
+        )
+    }
+}
+/// The fewest digits a value needs to be a run of digits rather than text.
+const DIGIT_RUN: usize = 4;
 
 /// The seven or ten digits of a phone number, a leading country code `1` dropped.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -251,8 +345,50 @@ pub(crate) enum Kind {
     Phone(PhoneNumber),
     /// Two or more words.
     Name(PersonName),
-    Email,
+    Email(Address),
+    /// Digits that are no date or phone number.
+    Digits(DigitRun),
+    /// Letters said one by one.
+    Spelled(Letters),
     Text,
+}
+/// An email address, lowercase.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Address(String);
+impl Address {
+    pub(crate) fn new(address: &str) -> Option<Self> {
+        let address = address.trim();
+        EMAIL
+            .is_match(address)
+            .then(|| Self(address.to_lowercase()))
+    }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+/// [`DIGIT_RUN`] or more ASCII digits.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct DigitRun(String);
+impl DigitRun {
+    fn new(digits: String) -> Option<Self> {
+        (digits.len() >= DIGIT_RUN && digits.chars().all(|c| c.is_ascii_digit()))
+            .then_some(Self(digits))
+    }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+/// Three or more letters, lowercase and run together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Letters(String);
+impl Letters {
+    pub(crate) fn new(letters: &str) -> Option<Self> {
+        (letters.chars().count() >= 3 && letters.chars().all(char::is_alphabetic))
+            .then(|| Self(letters.to_lowercase()))
+    }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// What makes two writings the same value: any one shared identity joins them.
@@ -262,10 +398,11 @@ pub(crate) enum Identity {
     Text(String),
     Date(Date),
     Phone(PhoneNumber),
-    /// An address, lowercase.
-    Email(String),
+    Email(Address),
     /// A full name, ignoring case and spacing.
     Name(String),
+    /// A run of digits, however written or said.
+    Digits(DigitRun),
 }
 impl Identity {
     pub(crate) fn text(value: &str) -> Self {
@@ -282,7 +419,7 @@ fn ordinal_suffix(day: i8) -> &'static str {
         _ => "th",
     }
 }
-fn below_hundred(n: u32) -> String {
+pub(crate) fn below_hundred(n: u32) -> String {
     match n {
         0..20 => UNITS[n as usize].into(),
         _ if n.is_multiple_of(10) => TENS[(n / 10) as usize].into(),
@@ -323,6 +460,35 @@ fn year_words(year: i16, words: YearWords) -> Option<String> {
             1..10 => format!("{} oh {}", below_hundred(high), UNITS[low as usize]),
             _ => format!("{} {}", below_hundred(high), below_hundred(low)),
         })
+    }
+}
+
+/// A year as a date said digit by digit says it.
+fn digit_year(year: i16, style: DigitYear) -> Option<String> {
+    if !DIGIT_DATE_YEARS.contains(&year) {
+        return None;
+    }
+    match style {
+        DigitYear::Words(words) => year_words(year, words),
+        DigitYear::Digits => {
+            Some(digit_pairs(year as u32 / 100) + " " + &digit_pairs(year as u32 % 100))
+        }
+        DigitYear::Short => SHORT_YEARS
+            .contains(&year)
+            .then(|| digit_pair_or_number(year as u32 % 100)),
+    }
+}
+/// Two digits said one by one, `0` as `oh`: `oh three`, `one two`.
+fn digit_pairs(n: u32) -> String {
+    let said = |d: u32| if d == 0 { "oh" } else { UNITS[d as usize] };
+    format!("{} {}", said(n / 10), said(n % 10))
+}
+/// Two digits said as a number, or as `oh five` below ten.
+fn digit_pair_or_number(n: u32) -> String {
+    if n < 10 {
+        digit_pairs(n)
+    } else {
+        below_hundred(n)
     }
 }
 
@@ -378,6 +544,15 @@ pub(crate) fn render_date(date: Date, style: DateStyle) -> Option<String> {
                 format!("{month} {day}, {year}")
             }
         }
+        DateStyle::Digits { padding, year } => {
+            let year = digit_year(date.year(), year)?;
+            let (month, day) = (date.month() as u32, date.day() as u32);
+            if padding == Padding::Padded {
+                format!("{} {} {year}", digit_pairs(month), digit_pairs(day))
+            } else {
+                format!("{} {} {year}", below_hundred(month), below_hundred(day))
+            }
+        }
     })
 }
 
@@ -403,16 +578,99 @@ fn spoken_words(text: &str) -> Vec<String> {
 fn spoken_ordinal(words: &[String]) -> Option<i8> {
     (1..=31).find(|day| spoken_words(&ordinal_words(*day)) == words)
 }
+/// The year words say, checked against how [`year_words`] says it.
 fn spoken_year(words: &[String]) -> Option<(i16, YearWords)> {
-    (1100..=2099).find_map(|year| {
-        [YearWords::Century, YearWords::Thousand]
-            .into_iter()
-            .find_map(|style| {
-                year_words(year, style)
-                    .filter(|said| spoken_words(said) == words)
-                    .map(|_| (year, style))
-            })
-    })
+    let (year, style) = match words {
+        [two, thousand, rest @ ..] if two == "two" && thousand == "thousand" => {
+            let low = if rest.is_empty() {
+                0
+            } else {
+                spoken::spoken_number(rest)?
+            };
+            (2000 + low, YearWords::Thousand)
+        }
+        [high, rest @ ..] => {
+            let low = match rest {
+                [hundred] if hundred == "hundred" => 0,
+                [oh, unit] if oh == "oh" => spoken::spoken_number(std::slice::from_ref(unit))?,
+                _ => spoken::spoken_number(rest)?,
+            };
+            (spoken::number(high)? * 100 + low, YearWords::Century)
+        }
+        [] => return None,
+    };
+    let year = i16::try_from(year).ok()?;
+    year_words(year, style)
+        .filter(|said| spoken_words(said) == words)
+        .map(|_| (year, style))
+}
+/// A date said digit by digit, month first, its words as [`spoken_words`] gives them.
+fn spoken_digit_date(words: &[String]) -> Option<(Date, DateStyle)> {
+    let words: Vec<String> = words
+        .iter()
+        .map(|w| if w == "zero" { "oh".into() } else { w.clone() })
+        .collect();
+    let number = |part: &[String], padding: Padding| -> Option<i8> {
+        let n = match (padding, part) {
+            (Padding::Padded, [tens, unit]) => {
+                spoken::number(tens).filter(|n| *n < 10)? * 10
+                    + spoken::number(unit).filter(|n| *n < 10)?
+            }
+            (Padding::Bare, part) => spoken::spoken_number(part)?,
+            _ => return None,
+        };
+        i8::try_from(n).ok()
+    };
+    let year = |part: &[String], style: DigitYear| -> Option<i16> {
+        let year = match (style, part) {
+            (DigitYear::Words(words), part) => {
+                spoken_year(part).filter(|(_, said)| *said == words)?.0
+            }
+            (DigitYear::Digits, [_, _, _, _]) => {
+                (number(&part[..2], Padding::Padded)? as i16) * 100
+                    + number(&part[2..], Padding::Padded)? as i16
+            }
+            (DigitYear::Short, part) => {
+                let low =
+                    number(part, Padding::Padded).or_else(|| number(part, Padding::Bare))? as i16;
+                SHORT_YEARS.clone().find(|y| y % 100 == low)?
+            }
+            _ => return None,
+        };
+        Some(year)
+    };
+    for (padding, month_words, day_words) in [
+        (Padding::Padded, 2, 2),
+        (Padding::Bare, 1, 1),
+        (Padding::Bare, 1, 2),
+    ] {
+        let split = month_words + day_words;
+        if words.len() <= split {
+            continue;
+        }
+        let (Some(month), Some(day)) = (
+            number(&words[..month_words], padding),
+            number(&words[month_words..split], padding),
+        ) else {
+            continue;
+        };
+        for style in DIGIT_YEARS {
+            let style = DateStyle::Digits {
+                padding,
+                year: style,
+            };
+            let DateStyle::Digits { year: said, .. } = style else {
+                continue;
+            };
+            if let Some(year) = year(&words[split..], said)
+                && let Ok(date) = Date::new(year, month, day)
+                && render_date(date, style).is_some_and(|r| spoken_words(&r) == words)
+            {
+                return Some((date, style));
+            }
+        }
+    }
+    None
 }
 
 static ISO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4})-(\d{2})-(\d{2})$").unwrap());
@@ -479,9 +737,13 @@ pub(crate) fn parse_date(value: &str) -> Option<(Date, DateStyle)> {
     if words.is_empty() || words.iter().any(|w| !w.chars().all(char::is_alphabetic)) {
         return None;
     }
+    said_date(&words)
+}
+/// A date said aloud with its month named: `March fifth, nineteen eighty`.
+fn named_said_date(words: &[String]) -> Option<(Date, DateStyle)> {
     let (order, rest) = match words.first().map(String::as_str) {
         Some("the") => (SpokenOrder::TheOf, &words[1..]),
-        _ => (SpokenOrder::MonthFirst, &words[..]),
+        _ => (SpokenOrder::MonthFirst, words),
     };
     let (month, day, year) = if order == SpokenOrder::TheOf {
         let of = rest.iter().position(|w| w == "of")?;
@@ -500,18 +762,13 @@ pub(crate) fn parse_date(value: &str) -> Option<(Date, DateStyle)> {
     let date = Date::new(year, month, spoken_ordinal(day)?).ok()?;
     Some((date, DateStyle::Spoken { order, year: words }))
 }
-
-fn digit_word(word: &str) -> Option<char> {
-    match word.to_lowercase().as_str() {
-        "oh" => Some('0'),
-        word => UNITS[..10]
-            .iter()
-            .position(|unit| *unit == word)
-            .and_then(|digit| char::from_digit(digit as u32, 10)),
-    }
+/// A date said aloud with its month named, or said digit by digit.
+fn said_date(words: &[String]) -> Option<(Date, DateStyle)> {
+    named_said_date(words).or_else(|| spoken_digit_date(words))
 }
-/// The digits of a dialable-length number written with digits and punctuation, or as
-/// spoken digits, a leading country code `1` dropped.
+
+/// The digits of a dialable-length number written with digits and punctuation, or said
+/// aloud one by one or in groups, a leading country code `1` dropped.
 pub(crate) fn parse_phone(value: &str) -> Option<(PhoneNumber, Form)> {
     let value = value.trim();
     let digits: String = value.chars().filter(char::is_ascii_digit).collect();
@@ -521,17 +778,12 @@ pub(crate) fn parse_phone(value: &str) -> Option<(PhoneNumber, Form)> {
             .all(|c| c.is_ascii_digit() || " ()+-.".contains(c));
         (punctuation.then_some(digits)?, Form::PhoneDigits)
     } else {
-        let words = value
-            .split(|c: char| c.is_whitespace() || ",.-".contains(c))
-            .filter(|w| !w.is_empty())
-            .map(digit_word)
-            .collect::<Option<String>>()?;
-        (words, Form::PhoneSpoken)
+        (spoken::said_digits(value)?, Form::PhoneSpoken)
     };
     Some((PhoneNumber::new(digits)?, form))
 }
 
-static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$").unwrap()
 });
 static NAME_WORD: LazyLock<Regex> =
@@ -555,8 +807,11 @@ pub(crate) fn parse_name(value: &str) -> Option<(PersonName, Form)> {
 
 /// What a value is, judged from how it is written alone, and the form it is written in.
 pub(crate) fn analyze(value: &str) -> (Kind, Form) {
-    if EMAIL.is_match(value.trim()) {
-        return (Kind::Email, Form::Exact);
+    if let Some(address) = Address::new(value) {
+        return (Kind::Email(address), Form::Exact);
+    }
+    if let Some(address) = spoken::said_email(value) {
+        return (Kind::Email(address), Form::EmailSpoken);
     }
     if let Some((date, style)) = parse_date(value) {
         return (Kind::Date(date), Form::Date(style));
@@ -564,12 +819,37 @@ pub(crate) fn analyze(value: &str) -> (Kind, Form) {
     if let Some((digits, form)) = parse_phone(value) {
         return (Kind::Phone(digits), form);
     }
+    if let Some((digits, form)) = parse_digits(value) {
+        return (Kind::Digits(digits), form);
+    }
     if let Some((name, form)) = parse_name(value)
         && name.words().len() > 1
     {
         return (Kind::Name(name), form);
     }
+    if let Some(letters) = spoken::spelled(value) {
+        return (Kind::Spelled(letters), Form::Spelled);
+    }
     (Kind::Text, Form::Exact)
+}
+/// A run of [`DIGIT_RUN`] or more digits, written with spaces or dashes between them or
+/// said aloud.
+fn parse_digits(value: &str) -> Option<(DigitRun, Form)> {
+    let value = value.trim();
+    let (digits, form) = if value.starts_with(|c: char| c.is_ascii_digit()) {
+        value
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ' ' || c == '-')
+            .then(|| {
+                (
+                    value.chars().filter(char::is_ascii_digit).collect(),
+                    Form::DigitsWritten,
+                )
+            })?
+    } else {
+        (spoken::said_digits(value)?, Form::DigitsSpoken)
+    };
+    Some((DigitRun::new(digits)?, form))
 }
 
 /// The identities a value claims, any one shared with another value making them the same
@@ -579,7 +859,9 @@ pub(crate) fn identities(value: &str) -> Vec<Identity> {
     match analyze(value).0 {
         Kind::Date(date) => keys.push(Identity::Date(date)),
         Kind::Phone(number) => keys.push(Identity::Phone(number)),
-        Kind::Email => keys.push(Identity::Email(value.trim().to_lowercase())),
+        Kind::Email(address) => keys.push(Identity::Email(address)),
+        Kind::Digits(digits) => keys.push(Identity::Digits(digits)),
+        Kind::Spelled(letters) => keys.push(Identity::text(letters.as_str())),
         Kind::Name(name) => {
             keys.push(Identity::Name(normalized(&name.words().join(" "))));
             keys.extend(name.words().iter().map(|w| Identity::text(w)));
@@ -593,13 +875,16 @@ pub(crate) fn primary_identity(value: &str) -> Identity {
     match analyze(value).0 {
         Kind::Date(date) => Identity::Date(date),
         Kind::Phone(number) => Identity::Phone(number),
-        Kind::Email => Identity::Email(value.trim().to_lowercase()),
+        Kind::Email(address) => Identity::Email(address),
+        Kind::Digits(digits) => Identity::Digits(digits),
+        // A word spelled out is the word itself.
+        Kind::Spelled(letters) => Identity::text(letters.as_str()),
         Kind::Name(name) => Identity::Name(normalized(&name.words().join(" "))),
         Kind::Text => Identity::text(value),
     }
 }
 
-fn case_like(original: &str, text: &str) -> String {
+pub(crate) fn case_like(original: &str, text: &str) -> String {
     let letters: Vec<char> = original.chars().filter(|c| c.is_alphabetic()).collect();
     if letters.len() > 1 && letters.iter().all(|c| c.is_uppercase()) {
         text.to_uppercase()
@@ -609,7 +894,7 @@ fn case_like(original: &str, text: &str) -> String {
         text.into()
     }
 }
-fn tokens(text: &str) -> Vec<(usize, usize)> {
+pub(crate) fn tokens(text: &str) -> Vec<(usize, usize)> {
     let mut result = Vec::new();
     let mut start = None;
     for (index, c) in text.char_indices() {
@@ -630,7 +915,7 @@ fn tokens(text: &str) -> Vec<(usize, usize)> {
 }
 /// `rendered` written into `original`'s punctuation and spacing word by word when the two
 /// have as many words, else `rendered` in `original`'s case.
-fn substitute(original: &str, rendered: &str) -> String {
+pub(crate) fn substitute(original: &str, rendered: &str) -> String {
     let (old, new) = (tokens(original), tokens(rendered));
     if old.len() != new.len() {
         return case_like(original, rendered);
@@ -672,27 +957,22 @@ fn substitute_digits(original: &str, digits: &str) -> Option<String> {
             .collect(),
     )
 }
-fn substitute_spoken(original: &str, digits: &str) -> Option<String> {
-    let words = tokens(original);
-    let digits = match words.len().checked_sub(digits.len()) {
-        Some(0) => digits.to_owned(),
-        Some(1) => format!("1{digits}"),
-        _ => return None,
-    };
-    let mut result = String::new();
-    let mut last = 0;
-    for ((start, end), digit) in words.into_iter().zip(digits.chars()) {
-        let word = &original[start..end];
-        let said = match digit.to_digit(10)? {
-            0 if word.eq_ignore_ascii_case("oh") => "oh",
-            digit => UNITS[digit as usize],
-        };
-        result.push_str(&original[last..start]);
-        result.push_str(&case_like(word, said));
-        last = end;
+/// The digits `fake` writes, or says when it writes none.
+fn digits_in(fake: &str) -> Option<String> {
+    let written: String = fake.chars().filter(char::is_ascii_digit).collect();
+    if written.is_empty() {
+        spoken::said_digits(fake)
+    } else {
+        Some(written)
     }
-    result.push_str(&original[last..]);
-    Some(result)
+}
+/// The letters of the one word `fake` writes or spells, lowercase.
+fn letters_in(fake: &str) -> Option<String> {
+    if let Some(letters) = spoken::spelled(fake) {
+        return Some(letters.as_str().to_owned());
+    }
+    let fake = fake.trim();
+    (!fake.is_empty() && fake.chars().all(char::is_alphabetic)).then(|| fake.to_lowercase())
 }
 
 /// `fake` written in `form`, the way `original` writes the value it replaces; `None` when
@@ -718,6 +998,19 @@ pub(crate) fn render(fake: &str, form: Form, original: &str) -> Option<String> {
                         year: year.other(),
                     },
                 ),
+                // A year said short or in words the fake's year cannot be said in is said
+                // in words that can.
+                DateStyle::Digits { padding, .. } => [YearWords::Century, YearWords::Thousand]
+                    .into_iter()
+                    .find_map(|words| {
+                        render_date(
+                            date,
+                            DateStyle::Digits {
+                                padding,
+                                year: DigitYear::Words(words),
+                            },
+                        )
+                    }),
                 _ => None,
             })?;
             // Spoken words do not pair one for one: `ninth` against `twenty-fifth`.
@@ -728,7 +1021,23 @@ pub(crate) fn render(fake: &str, form: Form, original: &str) -> Option<String> {
             })
         }
         Form::PhoneDigits => substitute_digits(original, parse_phone(fake)?.0.digits()),
-        Form::PhoneSpoken => substitute_spoken(original, parse_phone(fake)?.0.digits()),
+        Form::PhoneSpoken => spoken::say_like(original, parse_phone(fake)?.0.digits()),
+        Form::DigitsWritten => substitute_digits(original, &digits_in(fake)?),
+        Form::DigitsSpoken => spoken::say_like(original, &digits_in(fake)?),
+        Form::Spelled => Some(spoken::spell_like(original, &letters_in(fake)?)),
+        Form::SpelledWord(word) => {
+            let (name, _) = parse_name(fake)?;
+            let words = name.words();
+            let said = match word {
+                NameWord::Given(index) => &words[index.min(words.len().saturating_sub(2))],
+                NameWord::Family => words.last()?,
+            };
+            Some(spoken::spell_like(original, &said.to_lowercase()))
+        }
+        Form::EmailSpoken => match analyze(fake).0 {
+            Kind::Email(address) => spoken::say_email_like(original, address.as_str()),
+            _ => None,
+        },
         Form::NameForward => Some(substitute(original, &parse_name(fake)?.0.words().join(" "))),
         Form::NameReversed => {
             let (name, _) = parse_name(fake)?;
@@ -770,7 +1079,35 @@ pub(crate) struct Hit {
 /// holds every literal its matches must contain.
 pub(crate) struct Matcher {
     patterns: Vec<Lazy>,
+    /// The digits of a number found where spoken numbers say them, grouped or one by one.
+    said: Option<SaidDigits>,
     fake: Option<String>,
+}
+/// A number of a matcher's value, found wherever spoken numbers say its digits.
+enum SaidDigits {
+    Phone(PhoneNumber),
+    Digits(DigitRun),
+}
+impl SaidDigits {
+    fn digits(&self) -> &str {
+        match self {
+            Self::Phone(number) => number.digits(),
+            Self::Digits(digits) => digits.as_str(),
+        }
+    }
+    fn form(&self) -> Form {
+        match self {
+            Self::Phone(_) => Form::PhoneSpoken,
+            Self::Digits(_) => Form::DigitsSpoken,
+        }
+    }
+    /// Only a ten-digit phone number can follow a country code.
+    fn country_code(&self) -> CountryCode {
+        match self {
+            Self::Phone(number) if number.digits().len() == 10 => CountryCode::Belongs,
+            _ => CountryCode::None,
+        }
+    }
 }
 struct Lazy {
     pattern: Pattern,
@@ -785,6 +1122,26 @@ struct Pattern {
     form: Form,
     edge: Edge,
     written: String,
+}
+/// `letters` said one by one, in any case, parted by spaces or punctuation.
+fn spelled_pattern(letters: &str, form: Form) -> Pattern {
+    Pattern {
+        regex: format!(
+            "(?i){}",
+            letters
+                .chars()
+                .map(|c| regex::escape(&c.to_string()))
+                .collect::<Vec<_>>()
+                .join(r"[\s,.\-]+")
+        ),
+        form,
+        edge: Edge::Word,
+        written: letters
+            .chars()
+            .map(String::from)
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
 }
 fn flexible(text: &str) -> String {
     tokens(text)
@@ -827,7 +1184,7 @@ impl Matcher {
             Pattern {
                 regex: format!("(?i){words}"),
                 form: Form::Exact,
-                edge: if kind == Kind::Email {
+                edge: if EMAIL.is_match(real) {
                     Edge::Email
                 } else {
                     Edge::Word
@@ -836,20 +1193,38 @@ impl Matcher {
             },
             needles(real.split_whitespace()),
         )];
+        let mut said = None;
         match &kind {
             Kind::Date(date) => {
                 for style in DATE_STYLES {
                     if let Some(written) = render_date(*date, style) {
                         let numeric = matches!(style, DateStyle::Iso | DateStyle::Numeric { .. });
+                        let words = tokens(&written)
+                            .iter()
+                            .map(|(s, e)| &written[*s..*e])
+                            .collect::<Vec<_>>();
                         let literals = if numeric {
                             vec![written.clone()]
                         } else {
-                            needles(tokens(&written).iter().map(|(s, e)| &written[*s..*e]))
+                            // A date said digit by digit may say `zero` for `oh`.
+                            needles(words.iter().copied().filter(|w| *w != "oh"))
                         };
                         patterns.push((
                             Pattern {
                                 regex: if numeric {
                                     regex::escape(&written)
+                                } else if matches!(style, DateStyle::Digits { .. }) {
+                                    format!(
+                                        "(?i){}",
+                                        words
+                                            .iter()
+                                            .map(|w| match *w {
+                                                "oh" => "(?:oh|zero)".to_owned(),
+                                                w => regex::escape(w),
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join(r"[\s,.\-]+")
+                                    )
                                 } else {
                                     format!("(?i){}", flexible(&written))
                                 },
@@ -884,25 +1259,61 @@ impl Matcher {
                     },
                     Vec::new(),
                 ));
-                let said: Vec<&str> = digits
-                    .chars()
-                    .map(|c| UNITS[c.to_digit(10).unwrap_or_default() as usize])
-                    .collect();
+                said = Some(SaidDigits::Phone(number.clone()));
+            }
+            Kind::Digits(run) => {
+                let digits = run.as_str();
                 patterns.push((
                     Pattern {
-                        regex: format!(
-                            "(?i){}",
-                            said.iter()
-                                .map(|w| if *w == "zero" { "(?:zero|oh)" } else { w })
-                                .collect::<Vec<_>>()
-                                .join(r"[\s,.\-]+")
-                        ),
-                        form: Form::PhoneSpoken,
-                        edge: Edge::Word,
-                        written: said.join(" "),
+                        regex: digits
+                            .chars()
+                            .map(String::from)
+                            .collect::<Vec<_>>()
+                            .join(r"[\s\-]?"),
+                        form: Form::DigitsWritten,
+                        edge: Edge::Digits,
+                        written: digits.into(),
                     },
-                    needles(said.iter().copied().filter(|w| *w != "zero")),
+                    Vec::new(),
                 ));
+                said = Some(SaidDigits::Digits(run.clone()));
+            }
+            Kind::Email(address) => {
+                let address = address.as_str();
+                if let Some(regex) = spoken::email_regex(address) {
+                    let mut literals = vec!["at".to_owned()];
+                    if address.contains('.') {
+                        literals.push("dot".into());
+                    }
+                    patterns.push((
+                        Pattern {
+                            regex,
+                            form: Form::EmailSpoken,
+                            edge: Edge::Word,
+                            written: spoken::say_email_like(address, address)
+                                .unwrap_or_else(|| address.into()),
+                        },
+                        literals,
+                    ));
+                }
+            }
+            Kind::Text => {
+                if let Some(letters) = letters_in(real).filter(|l| l.chars().count() >= 3) {
+                    patterns.push((spelled_pattern(&letters, Form::Spelled), Vec::new()));
+                }
+            }
+            Kind::Spelled(letters) => {
+                let letters = letters.as_str();
+                patterns.push((
+                    Pattern {
+                        regex: format!("(?i){}", regex::escape(letters)),
+                        form: Form::Exact,
+                        edge: Edge::Word,
+                        written: letters.into(),
+                    },
+                    vec![letters.into()],
+                ));
+                patterns.push((spelled_pattern(letters, Form::Spelled), Vec::new()));
             }
             Kind::Name(name) => {
                 let words = name.words();
@@ -928,8 +1339,20 @@ impl Matcher {
                     },
                     literals,
                 ));
+                for (index, word) in words.iter().enumerate() {
+                    let part = if index + 1 == words.len() {
+                        NameWord::Family
+                    } else {
+                        NameWord::Given(index)
+                    };
+                    if let Some(letters) = letters_in(word).filter(|l| l.chars().count() >= 3) {
+                        patterns.push((
+                            spelled_pattern(&letters, Form::SpelledWord(part)),
+                            Vec::new(),
+                        ));
+                    }
+                }
             }
-            Kind::Email | Kind::Text => {}
         }
         let mut lazy: Vec<Lazy> = Vec::new();
         for (pattern, needles) in patterns {
@@ -941,9 +1364,16 @@ impl Matcher {
                 });
             }
         }
+        let fake = fake.map(str::to_owned);
+        let said = said.filter(|said| {
+            fake.as_deref().is_none_or(|fake| {
+                render(fake, said.form(), &spoken::one_by_one(said.digits())).is_some()
+            })
+        });
         Ok(Self {
             patterns: lazy,
-            fake: fake.map(str::to_owned),
+            said,
+            fake,
         })
     }
 
@@ -1002,6 +1432,18 @@ impl Matcher {
                     end: found.end(),
                     form,
                 });
+            }
+        }
+        if let Some(said) = &self.said {
+            let runs = spoken::number_runs(text);
+            for (start, end) in spoken::digit_hits(&runs, said.digits(), said.country_code()) {
+                if !hits.iter().any(|h| h.start < end && start < h.end) {
+                    hits.push(Hit {
+                        start,
+                        end,
+                        form: said.form(),
+                    });
+                }
             }
         }
         hits.sort_by_key(|h| h.start);

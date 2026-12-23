@@ -180,6 +180,8 @@ struct Replace {
     // llmlint: ignore[invalid_states_unrepresentable] A clap switch is a bool by nature; run_replace turns it into sdk::Untracked at this boundary.
     #[arg(long, requires = "git_diff")]
     include_untracked: bool,
+    #[arg(long)]
+    known_values: Vec<PathBuf>,
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
 }
@@ -210,6 +212,7 @@ fn run_replace(
         &sdk::ReplaceOptions {
             workflow: cwd.join(replace.workflow),
             replacement_map: replace.replacement_map.map(|p| cwd.join(p)),
+            known_values: replace.known_values.iter().map(|p| cwd.join(p)).collect(),
             input: match (replace.json, replace.git_diff) {
                 (Some(json), _) if json.as_os_str() == "-" => sdk::ReplaceInput::Json(json),
                 (Some(json), _) => sdk::ReplaceInput::Json(cwd.join(json)),

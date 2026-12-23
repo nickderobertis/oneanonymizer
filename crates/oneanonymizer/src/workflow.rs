@@ -7,6 +7,7 @@ use crate::{
     generate::Generator,
     matching::{NormalizedText, Patterns, ValueMatcher, normalized},
     plugins::{self, Session},
+    spoken,
     structured::{self, FieldPath},
 };
 use anyhow::{Context, Result, ensure};
@@ -196,6 +197,7 @@ enum Detector {
         forms: Forms,
     },
     PrivateTerms,
+    Spoken,
     Fields(Vec<FieldRule>),
     Script {
         command: ScriptCommand,
@@ -237,6 +239,7 @@ pub(crate) enum Rule {
     Name,
     Date,
     Phone,
+    Digits,
     Email,
     Pattern {
         matches: Option<Regex>,
@@ -252,6 +255,7 @@ impl Rule {
             ReplaceRule::Name {} => Self::Name,
             ReplaceRule::Date {} => Self::Date,
             ReplaceRule::Phone {} => Self::Phone,
+            ReplaceRule::Digits {} => Self::Digits,
             ReplaceRule::Email {} => Self::Email,
             ReplaceRule::Remove {} => Self::Remove,
             ReplaceRule::Keep {} => Self::Keep,
@@ -375,6 +379,13 @@ fn validate(root: &Path, settings: &Settings, wire: &Workflow) -> Result<Validat
                     "privateterms does not accept with settings"
                 );
                 builtin(Detector::PrivateTerms)?
+            }
+            "spoken" => {
+                ensure!(
+                    step.settings.is_empty(),
+                    "spoken does not accept with settings"
+                );
+                builtin(Detector::Spoken)?
             }
             "fields" => {
                 let parsed: FieldsSettings =
@@ -697,6 +708,23 @@ fn run_step(
                             input.text[..hit.span.start].chars().count(),
                             input.text[..hit.span.end].chars().count(),
                             &Label::try_from("PRIVATE_TERM".to_owned())?,
+                            &name()?,
+                            1.0,
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
+        Detector::Spoken => {
+            for input in inputs {
+                for (start, end, said) in spoken::find(&input.text) {
+                    findings.push(
+                        crate::matching::finding(
+                            input,
+                            input.text[..start].chars().count(),
+                            input.text[..end].chars().count(),
+                            &Label::try_from(said.label().to_owned())?,
                             &name()?,
                             1.0,
                         )

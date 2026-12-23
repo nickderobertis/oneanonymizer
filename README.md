@@ -11,6 +11,7 @@ oneanonymizer scan --workflow workflow.yaml --git-diff main
 oneanonymizer scan --workflow workflow.yaml --json document.json --format json
 oneanonymizer replace --workflow workflow.yaml --replacement-map map.json notes/
 oneanonymizer replace --workflow workflow.yaml --replacement-map map.json --git-diff main --include-untracked
+oneanonymizer replace --workflow calls.yaml --known-values known.txt --replacement-map map.json calls/
 oneanonymizer fakes --replacement-map map.json
 oneanonymizer plugins install presidio stanford
 oneanonymizer config show
@@ -49,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 `replace` rewrites each finding in place by its label's rule in the workflow's `replace:`
-map: a fake `name`, `date`, `phone` or `email` written in the original's form, a fresh
+map: a fake `name`, `date`, `phone`, `digits` or `email` written in the original's form, a fresh
 text of a bounded `pattern`, a `token`, `remove` or `keep`. It then scans the rewritten
 text, recording each real value's fake in the replacement map so the next run reuses it.
 It exits 0 when nothing is left, 1 when a finding remains, each with its reason, and 2 on
@@ -69,6 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             workflow: "workflow.yaml".into(),
             replacement_map: Some("map.json".into()),
             input: ReplaceInput::Paths(vec!["notes".into()]),
+            known_values: Vec::new(),
         },
     )?;
     for left in &result.findings {
@@ -92,6 +94,42 @@ Built-ins `patterns`, `known-values`, `privateterms`, `fields` (JSON and YAML va
 path) and `script` (a command speaking plugin protocol 1) require no installation.
 Plugin manifests are discovered under the directories in `plugins.paths`, then among
 the plugins the installed wheel ships, which a configured plugin of the same name replaces.
+
+## Call transcripts
+
+In a speech-to-text transcript of a call, identifying values arrive said aloud. The
+built-in `spoken` step finds them with no known value, and takes no settings:
+
+| Label | What it finds |
+| --- | --- |
+| `SPOKEN_DATE` | `March fifth, nineteen eighty`, `the fifth of March, two thousand ten`, or month first digit by digit: `oh three oh five nineteen eighty`, `oh three oh five one nine eight oh`, `three five eighty` |
+| `SPOKEN_PHONE` | seven or ten spoken digits, or eleven starting with one, one by one or grouped: `four one five, five fifty-five, double one, two three` |
+| `SPOKEN_IDENTIFIER` | any other spoken run of six to fifteen digits: member, policy and account numbers |
+| `SPELLED_OUT` | three or more single letters said one after another: `d e s m o n d` |
+| `SPOKEN_EMAIL` | words, `at`, then words joined by `dot` ending in a domain ending such as `com`, `net`, `org` or `edu`: `j smith at example dot com` |
+
+Numbers in ordinary speech stay as they are: "two appointments", "at three thirty",
+"room four", as do a single letter ("plan b") and `at` outside an address ("at the
+office"). Turn the step on, with a rule for each label:
+
+```yaml
+schema_version: 1
+steps:
+  said:
+    uses: spoken
+replace:
+  SPOKEN_DATE: {with: date}
+  SPOKEN_PHONE: {with: phone}
+  SPOKEN_IDENTIFIER: {with: digits}
+  SPELLED_OUT: {with: name}
+  SPOKEN_EMAIL: {with: email}
+```
+
+Each fake is said the way its original is: a date digit by digit stays digit by digit, a
+grouped number keeps its groups where its digits allow, a spelled word is a fake word
+spelled out, and an address said aloud stays said aloud. A known value, through
+`--known-values` or the map, is also found in these spoken forms, and `replace
+--known-values` gives each one found a fake of its kind, recorded in the map.
 
 ## Detector plugins
 

@@ -8,6 +8,7 @@ mod inputs;
 mod matching;
 mod plugins;
 mod replace;
+mod spoken;
 mod strict_json;
 mod structured;
 mod workflow;

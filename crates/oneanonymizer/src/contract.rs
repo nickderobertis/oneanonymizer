@@ -44,6 +44,8 @@ pub enum ReplaceRule {
     Date {},
     /// A number that cannot be dialled, in the original's punctuation or spoken digits.
     Phone {},
+    /// Other digits, as many, written or said aloud as the original is.
+    Digits {},
     /// An address at a reserved domain.
     Email {},
     /// Random text matching `generate`; with `match`, only its `value` group is replaced.
