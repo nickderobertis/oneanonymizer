@@ -31,15 +31,17 @@ and [layered settings](oneanonymizer.yaml). All examples use synthetic values.
 
 ## Replacing
 
-`oneanonymizer replace --workflow W [--replacement-map PATH] (PATH... | --json FILE |
---git-diff BASE [--include-untracked]) [--format json]` rewrites each finding in place by
+`oneanonymizer replace --workflow W [--replacement-map PATH] [--known-values FILE]...
+(PATH... | --json FILE | --git-diff BASE [--include-untracked]) [--format json]` rewrites
+each finding in place by
 its label's rule in the workflow's top-level `replace:` map, then scans the rewritten text
 with the same workflow. A workflow without `replace:` scans as before. Rules, by `with`:
 
 - `name`: a fake person. The full name, `Last, First` and each part alone share the
-  fake's matching parts.
+  fake's matching parts. A word spelled out letter by letter gets a fake word spelled out.
 - `date`, `phone`, `email`: another date, a `555-01xx` number, or an address at
   `example.com`.
+- `digits`: as many other digits, written or said aloud as the original is.
 - `pattern`: a fresh text of the `generate` regex. Every repetition in `generate` must be
   bounded. A class with printable ASCII members draws only those, so `\d` writes `0-9`.
   With `match`, the finding must match `match`, and only `match`'s group named `value` is
@@ -54,9 +56,15 @@ The workflow fails to load, and nothing changes, on any of these: an unknown fie
 
 A replaced value is rewritten in every form it is written in:
 
-- dates: ISO, numeric, named, ordinal or spoken;
-- phones: digits or spoken;
-- names: reversed or alone;
+- dates: ISO, numeric, named, ordinal or spoken, and said month first digit by digit:
+  `oh three oh five nineteen eighty`, `oh three oh five one nine eight oh`, `three five
+  eighty`;
+- phones, and other runs of four or more digits such as member numbers and zip codes:
+  digits, or said one by one, grouped or repeated: `four one five, five fifty-five,
+  double one, two three`;
+- names: reversed or alone, and each word spelled letter by letter: `d e s m o n d`;
+- emails: written, or said aloud with the name spelled, as an initial and a word, or as
+  words: `j smith at example dot com`;
 - in every case: upper, lower or title case.
 
 Built-in steps:
@@ -70,9 +78,16 @@ Built-in steps:
   protocol 1 plugin. A relative program with a directory in it, like `tools/rule`, is a
   file under the root, and a bare name is found on `PATH`. Its hello declares its labels,
   and `settings` is sent with each detect request.
+- `spoken` takes no settings and finds values said aloud with no known value:
+  `SPOKEN_DATE`, `SPOKEN_PHONE` (seven or ten digits, or eleven starting with one),
+  `SPOKEN_IDENTIFIER` (any other run of six to fifteen digits), `SPELLED_OUT` (three or
+  more single letters in a row) and `SPOKEN_EMAIL` (words, `at`, and a domain said with
+  `dot` ending in a domain ending such as `com`). A single number word, a single letter
+  and `at` outside an address are no finding.
 - In `patterns` regexes, a group named `value` is the finding.
 - `known-values` with `with: {forms: true}` finds every form of each real value in scans
-  too. `replace` always does.
+  too. `replace` always does. `replace --known-values FILE` gives each real value it
+  finds a fake of its kind, by how the value is written, and records it in the map.
 
 Any plugin's finding may carry an optional `replacement`. Without a map entry, that text
 replaces the finding ahead of the label's rule.
