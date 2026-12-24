@@ -536,7 +536,7 @@ impl Book {
                 .name_word(&word, NamePart::Given)
                 .ok_or(Reason::NoFreeFake(RuleKind::Name));
         }
-        let (name, form) = forms::parse_name(value).ok_or(Reason::NotAName)?;
+        let (name, form) = words::found_name(value).ok_or(Reason::NotAName)?;
         let words = name.words();
         let titles = words.iter().take_while(|w| words::is_title(w)).count();
         if titles == words.len() {
@@ -555,6 +555,11 @@ impl Book {
                 self.name_word(word, part)
                     .ok_or(Reason::NoFreeFake(RuleKind::Name))?,
             );
+        }
+        // The map holds the fake capitalized, so that every occurrence is written in its own
+        // case, however the first one was.
+        if words.iter().any(|w| w.starts_with(char::is_lowercase)) {
+            return Ok(fake.join(" "));
         }
         let (fake, form) = if words.len() == 1 {
             (fake.remove(0), Form::Exact)
@@ -1088,13 +1093,15 @@ fn rewrite(
             workflow.rules.get(d.finding.label.as_str()),
             Some(Rule::Name)
         ) && !matches!(forms::analyze(value).0, Kind::Spelled(_))
-            && let Some((name, _)) = forms::parse_name(value)
+            && let Some((name, _)) = words::found_name(value)
         {
             let words = name.words().iter().filter(|w| !words::is_title(w));
-            new_reals.extend(words.map(|w| Identity::text(w)));
+            let words: Vec<Identity> = words.map(|w| Identity::text(w)).collect();
+            book.reals.extend(words.iter().cloned());
+            new_reals.extend(words);
         }
     }
-    let mut stale: Vec<String> = book
+    let mut stale: Vec<(String, String)> = book
         .entries
         .iter()
         .filter(|(_, fake)| {
@@ -1102,10 +1109,10 @@ fn rewrite(
                 .iter()
                 .any(|identity| new_reals.contains(identity))
         })
-        .map(|(real, _)| real.clone())
+        .map(|(real, fake)| (real.clone(), fake.clone()))
         .collect();
-    stale.sort_by_key(|real| real.split_whitespace().count());
-    for real in &stale {
+    stale.sort_by_key(|(real, _)| real.split_whitespace().count());
+    for (real, _) in &stale {
         book.forget(real);
     }
     let mut order: Vec<&Detected> = subjects.clone();
@@ -1161,9 +1168,13 @@ fn rewrite(
             }
         }
     }
-    for real in stale {
+    for (real, stale) in stale {
         if !book.entries.contains_key(&real) {
-            let fake = book.refresh(&real);
+            // Only its fake tells that a value written in lowercase is a name.
+            let named = matches!(forms::analyze(&real).0, Kind::Text)
+                && forms::parse_name(&stale).is_some();
+            let name = named.then(|| book.fake_name(&real, NamePart::Given).ok());
+            let fake = name.flatten().unwrap_or_else(|| book.refresh(&real));
             book.record(&real, fake);
         }
     }

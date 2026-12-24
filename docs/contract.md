@@ -37,11 +37,18 @@ aligned:
 - the pieces of one word become one finding, under the label that covers most of it;
 - one with no letter or digit, such as the `_` of `get_location`, is dropped;
 - a `name` that runs across punctuation is trimmed to the name: `Lev Upton, born` is
-  `Lev Upton`. `Upton, Lev` is one name, and a finding with no capitalized word is not
-  trimmed;
+  `Lev Upton`. `Upton, Lev` is one name;
+- a `name` stops at a line break, and leaves out the key the next line opens with: `Elian` and
+  `Fairbank` are the names in `first: Elian` above `last: Fairbank`;
+- a `name` leaves out ordinary lowercase words, such as `its for` before `joe`, and is dropped
+  when it holds no other word;
+- a `name` that is only the extension of a file name, whatever the extension, is dropped: the
+  `yaml` of `refill-notes.yaml`. A word after `Dr.`, an initial or a pronoun, as in
+  `call me.joe`, or a capitalized one after a plain word, as in `left.Elian`, is none;
 - a `name` leaves out the title it opens with, such as `Dr.`, `Mr.`, `Mrs.`, `Ms.`, `Mx.` or
-  `Prof.`, and one made only of titles, greetings and filler words, such as `Hi`, `Yeah` or
-  `Uh`, is dropped. A capitalized filler word right after a title is a surname: `Dr. Oh`;
+  `Prof.`, and one made only of titles, greetings, filler words and words that address
+  people in general, such as `Hi`, `Uh`, `guys` or `everyone`, is dropped. A capitalized filler
+  word right after a title is a surname: `Dr. Oh`;
 - a `date` that starts or ends inside an ISO 8601 calendar date or timestamp covers the whole
   of it, and one made only of weekday names, such as `Tuesdays`, is dropped.
 
@@ -63,7 +70,8 @@ with the same workflow. A workflow without `replace:` scans as before. Rules, by
 
 - `name`: a fake person. The full name, `Last, First` and each part alone share the
   fake's matching parts. A word spelled out letter by letter gets one fake word spelled out.
-  A title before the name stays as written: `Dr. Vance` becomes `Dr. Fenwick`.
+  A title before the name stays as written: `Dr. Vance` becomes `Dr. Fenwick`. A name written
+  in lowercase gets a lowercase fake, which the map holds capitalized.
 - `date`, `phone`, `email`: another date, a `555-01xx` number, or an address at
   `example.com`. An ISO 8601 timestamp becomes another of the same format: its date and time
   change, and its precision and zone designator stay.
@@ -596,7 +604,7 @@ It prints the remaining finding as a JSON line with its `reason`, then
             "const": "word"
           },
           {
-            "description": "A person's name: whole words, without what follows it across punctuation or a title\nbefore it, and never titles, greetings or filler words alone.",
+            "description": "A person's name on one line: whole words, without a title or ordinary words beside it\nor what follows it across punctuation, and never a file extension or titles, greetings\nor filler words alone.",
             "type": "string",
             "const": "name"
           },

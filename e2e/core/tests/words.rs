@@ -390,16 +390,15 @@ fn a_name_reported_across_punctuation_is_trimmed_to_the_name_and_replaced() {
         )
     );
 
-    // With no capitalized word, nothing tells the name from its neighbours: it is reported.
-    repo.workflow(&json!([piece("HCW", "wren, hello")]), json!({}));
-    repo.write("lower.txt", "thanks wren, hello again\n");
-    let out = repo.replace(&["lower.txt"]);
-    assert_exit(&out, 1);
-    let left = rows(&out);
-    assert_eq!(left.len(), 1);
-    assert_eq!(left[0]["value"], "wren, hello");
-    assert_eq!(left[0]["reason"], "under name, but no person's name");
-    assert_eq!(repo.read("lower.txt"), "thanks wren, hello again\n");
+    // With no capitalized word, the ordinary words beside the name still tell it apart.
+    repo.workflow(&json!([piece("HCW", "maribel, hello")]), json!({}));
+    let lower = "thanks maribel, hello again\n";
+    repo.write("lower.txt", lower);
+    assert_exit(&repo.replace(&["lower.txt"]), 0);
+    assert_eq!(
+        repo.read("lower.txt"),
+        lower.replace("maribel", &repo.map()["maribel"].to_lowercase())
+    );
 }
 
 #[test]
@@ -861,5 +860,358 @@ fn a_name_made_only_of_titles_greetings_or_fillers_is_no_finding() {
         repo.read("named.txt"),
         with_fakes(&named, &repo.map(), &["So", "Oh", "Wren Tolliver"])
     );
+}
+
+/// The shipped steps as their consumers order them, `spoken` before both, the plugin standing
+/// in for the model and reporting `markers`.
+fn call_workflow(repo: &Repo, markers: &Value) {
+    repo.write(
+        "workflow.yaml",
+        &json!({
+            "schema_version": 1,
+            "steps": {
+                "spoken": {"uses": "spoken"},
+                "presidio": {"uses": "pieces", "needs": ["spoken"], "with": {"markers": []}},
+                "stanford": {
+                    "uses": "pieces", "needs": ["spoken", "presidio"], "with": {"markers": markers}
+                }
+            },
+            "replace": {
+                "PATIENT": {"with": "name"},
+                "HCW": {"with": "name"},
+                "SPOKEN_DATE": {"with": "date"}
+            }
+        })
+        .to_string(),
+    );
+}
+
+#[test]
+fn words_that_address_people_in_general_are_never_a_name_whatever_date_is_drawn() {
+    let repo = Repo::new();
+    call_workflow(
+        &repo,
+        &json!([
+            piece("PATIENT", "You guys|guys|(?i:folks|everyone|you all)"),
+            piece("PATIENT", "y'(?P<piece>all)"),
+            piece("PATIENT", "Y’all"),
+            piece("PATIENT", "Wren Tolliver"),
+        ]),
+    );
+    let call = "opening_verbatim: You guys called me but I couldn't pick up.\nask_wordings:\n  \
+                - oh three, one three, ninety one.\n- speaker: caller\n  \
+                text: You guys called me but I couldn't pick up.\n";
+    let others = "- speaker: caller\n  text: Thanks folks, y'all and Y’all. Folks, tell everyone, you all.\n";
+    let text = format!("{call}{others}- speaker: caller\n  text: This is Wren Tolliver.\n");
+    repo.write("call.txt", &text);
+    let date = "oh three, one three, ninety one";
+    assert_eq!(
+        repo.scan("call.txt"),
+        pairs(&[("SPOKEN_DATE", date), ("PATIENT", "Wren Tolliver")])
+    );
+    for _ in 0..5 {
+        repo.write("call.txt", &text);
+        let _ = std::fs::remove_file(repo.root().join("map.json"));
+        assert_exit(&repo.replace(&["call.txt"]), 0);
+        assert_eq!(
+            repo.read("call.txt"),
+            with_fakes(&text, &repo.map(), &[date, "Wren Tolliver"])
+        );
+    }
+}
+
+#[test]
+fn a_name_typed_in_lowercase_is_trimmed_to_the_name_and_replaced_in_lowercase() {
+    let repo = Repo::new();
+    call_workflow(
+        &repo,
+        &json!([
+            piece("HCW", "thaddeus vanhorne"),
+            piece("PATIENT", "marisela"),
+            piece("HCW", "its for joe|Its for wendell|its from Orson"),
+            piece("HCW", "ines and tobias"),
+            piece("HCW", "dr\\. okafor"),
+            piece("HCW", "Thaddeus Vanhorne|MARISELA|odalys Brandt"),
+            // Ordinary words with no name among them.
+            piece("HCW", "my daughter"),
+        ]),
+    );
+    let text = "- caller: yeah this is thaddeus vanhorne\n\
+                - caller: my daughter marisela needs a refill\n- caller: its for joe\n\
+                - caller: Its for wendell, ines and tobias\n- caller: its from Orson\n\
+                - caller: i saw dr. okafor with odalys Brandt\n";
+    let names = [
+        ("HCW", "thaddeus vanhorne"),
+        ("PATIENT", "marisela"),
+        ("HCW", "joe"),
+        ("HCW", "wendell"),
+        ("HCW", "ines"),
+        ("HCW", "tobias"),
+        ("HCW", "Orson"),
+        ("HCW", "okafor"),
+        ("HCW", "odalys Brandt"),
+    ];
+    repo.write("texts.yaml", text);
+    assert_eq!(repo.scan("texts.yaml"), pairs(&names));
+    // Success means the scan after replacing left no finding.
+    assert_exit(&repo.replace(&["texts.yaml"]), 0);
+    let map = repo.map();
+    let mut recorded: Vec<&str> = names.iter().map(|(_, name)| *name).collect();
+    recorded.extend(["thaddeus", "vanhorne", "odalys", "Brandt"]);
+    recorded.sort_unstable();
+    assert_eq!(map.keys().collect::<Vec<_>>(), recorded);
+    let mut expected = text.to_owned();
+    for name in recorded.iter().filter(|name| !name.contains(' ')) {
+        let fake = &map[*name];
+        assert!(!fake.trim().is_empty(), "{name} has an empty fake");
+        let fake = if name.starts_with(char::is_lowercase) {
+            fake.to_lowercase()
+        } else {
+            fake.clone()
+        };
+        assert_ne!(fake, *name);
+        expected = expected.replace(name, &fake);
+    }
+    assert_eq!(repo.read("texts.yaml"), expected);
+
+    // The same people written in another case get the same fakes, in that case.
+    repo.write("later.txt", "Thaddeus Vanhorne and MARISELA came.\n");
+    assert_exit(&repo.replace(&["later.txt"]), 0);
+    assert_eq!(
+        repo.read("later.txt"),
+        format!(
+            "{} and {} came.\n",
+            map["thaddeus vanhorne"],
+            map["marisela"].to_uppercase()
+        )
+    );
+}
+
+#[test]
+fn a_lowercase_name_whose_fake_turns_out_real_gets_another_name() {
+    let repo = Repo::new();
+    repo.workflow(&json!([piece("PATIENT", "avery quillfeather")]), json!({}));
+    repo.write(
+        "map.json",
+        &json!({"thaddeus vanhorne": "Avery Ashdown", "thaddeus": "Avery", "vanhorne": "Ashdown"})
+            .to_string(),
+    );
+    repo.write("note.txt", "avery quillfeather met thaddeus vanhorne\n");
+    assert_exit(&repo.replace(&["note.txt"]), 0);
+    let map = repo.map();
+    let full = &map["thaddeus vanhorne"];
+    assert_eq!(*full, format!("{} Ashdown", map["thaddeus"]));
+    assert_ne!(map["thaddeus"], "Avery");
+    assert_eq!(
+        repo.read("note.txt"),
+        format!("{} met {full}\n", map["avery quillfeather"]).to_lowercase()
+    );
+}
+
+#[test]
+fn an_ordinary_lowercase_word_no_span_trims_is_reported_and_never_written_over() {
+    let repo = Repo::new();
+    repo.write(
+        "workflow.yaml",
+        &json!({
+            "schema_version": 1,
+            "steps": {"people": {"uses": "patterns", "with": {"regexes": [
+                {"regex": "its for joe", "label": "HCW"}
+            ]}}},
+            "replace": {"HCW": {"with": "name"}}
+        })
+        .to_string(),
+    );
+    repo.write("note.txt", "its for joe\n");
+    let out = repo.replace(&["note.txt"]);
+    assert_exit(&out, 1);
+    assert_eq!(rows(&out)[0]["reason"], "under name, but no person's name");
+    assert_eq!(repo.read("note.txt"), "its for joe\n");
+}
+
+#[test]
+fn a_file_name_extension_is_no_name() {
+    let repo = Repo::new();
+    repo.workflow(
+        &json!([piece("HCW", "yaml|PDF"), piece("PATIENT", "Elian Fairbank")]),
+        json!({}),
+    );
+    let text = "files:\n- file: blood-pressure-pills.yaml\n  turns:\n  \
+                - caller: Hi, this is Elian Fairbank. I need a refill.\n- file: intake_2.PDF\n";
+    repo.write("files.yaml", text);
+    assert_eq!(
+        repo.scan("files.yaml"),
+        pairs(&[("PATIENT", "Elian Fairbank")])
+    );
+    assert_exit(&repo.replace(&["files.yaml"]), 0);
+    assert_eq!(
+        repo.read("files.yaml"),
+        with_fakes(text, &repo.map(), &["Elian Fairbank"])
+    );
+}
+
+#[test]
+fn an_extension_no_list_would_hold_is_no_name_beside_a_real_one() {
+    let repo = Repo::new();
+    repo.workflow(
+        &json!([
+            piece("HCW", "qzvault|KWX|Rmdx|wendell"),
+            piece("PATIENT", "Elian Fairbank"),
+        ]),
+        json!({}),
+    );
+    let text = "files:\n- file: blood-pressure-pills.qzvault\n  turns:\n  \
+                - caller: Hi, this is Elian Fairbank. I need a refill.\n\
+                - file: notes.qzvault\n- file: calls/INTAKE.KWX\n- file: visit_2.Rmdx\n\
+                - file: patient.wendell\n";
+    repo.write("files.yaml", text);
+    assert_eq!(
+        repo.scan("files.yaml"),
+        pairs(&[("PATIENT", "Elian Fairbank")])
+    );
+    assert_exit(&repo.replace(&["files.yaml"]), 0);
+    assert_eq!(
+        repo.read("files.yaml"),
+        with_fakes(text, &repo.map(), &["Elian Fairbank"])
+    );
+}
+
+#[test]
+fn a_name_typed_right_after_a_period_or_in_an_address_is_no_extension() {
+    let repo = Repo::new();
+    repo.workflow(
+        &json!([piece(
+            "HCW",
+            "Okafor|Castellan|Orson|marisela|tolliver|brandt"
+        )]),
+        json!({}),
+    );
+    let text = "Dr.Okafor and J.Castellan left.Orson stayed, call me.marisela\n\
+                ines.tolliver@example.com or desk@clinic.brandt\n";
+    repo.write("note.txt", text);
+    let names = [
+        "Okafor",
+        "Castellan",
+        "Orson",
+        "marisela",
+        "tolliver",
+        "brandt",
+    ];
+    assert_eq!(
+        repo.scan("note.txt"),
+        pairs(&names.map(|name| ("HCW", name)))
+    );
+    assert_exit(&repo.replace(&["note.txt"]), 0);
+    let map = repo.map();
+    let expected = names.iter().fold(text.to_owned(), |text, name| {
+        let fake = if name.starts_with(char::is_lowercase) {
+            map[*name].to_lowercase()
+        } else {
+            map[*name].clone()
+        };
+        text.replace(name, &fake)
+    });
+    assert_eq!(repo.read("note.txt"), expected);
+}
+
+#[test]
+fn a_name_in_a_file_name_or_after_another_dot_is_still_found() {
+    let repo = Repo::new();
+    repo.workflow(
+        &json!([
+            piece("HCW", "Fairbank\\.yaml|marisela\\.txt"),
+            // An extension's letters in the stem, and a name after a dot that ends a sentence.
+            piece("HCW", "Doc(?=\\.notes)|joe"),
+        ]),
+        json!({}),
+    );
+    let text = "- Fairbank.yaml\n- marisela.txt\n- a.Doc.notes\n- call me.joe\n";
+    repo.write("files.txt", text);
+    let names = ["Fairbank", "marisela", "Doc", "joe"];
+    assert_eq!(
+        repo.scan("files.txt"),
+        pairs(&names.map(|name| ("HCW", name)))
+    );
+    assert_exit(&repo.replace(&["files.txt"]), 0);
+    let map = repo.map();
+    let expected = text
+        .replace("Fairbank", &map["Fairbank"])
+        .replace("marisela", &map["marisela"].to_lowercase())
+        .replace("Doc", &map["Doc"])
+        .replace("joe", &map["joe"].to_lowercase());
+    assert_eq!(repo.read("files.txt"), expected);
+}
+
+#[test]
+fn a_name_span_stops_at_a_line_break_before_the_next_key() {
+    let repo = Repo::new();
+    repo.workflow(
+        &json!([
+            piece("PATIENT", r"Elian\s+last|Fairbank"),
+            // Lowercase, a key cut short, a quoted key, a key of two words, and a value too.
+            piece("PATIENT", r"marisela\s+dos(?=age)"),
+            piece("PATIENT", r#"Orson",\s+"last": "Brandt"#),
+            piece("PATIENT", r"Wendell\r\n +Last Name: Okafor"),
+            // A name wrapped over two lines is a name on each.
+            piece("PATIENT", r"Ines\s+Castellan"),
+        ]),
+        json!({}),
+    );
+    let yaml = "name:\n  first: Elian\n  last: Fairbank\nnext:\n  first: marisela\n  dosage: two\n";
+    let wrapped = "Name: Wendell\r\n  Last Name: Okafor\r\nseen by Ines\nCastellan today\n";
+    let json = "{\"first\": \"Orson\",\n \"last\": \"Brandt\"}";
+    repo.write("name.yaml", yaml);
+    repo.write("wrapped.txt", wrapped);
+    repo.write("name.json", json);
+    let patients = |names: &[&str]| -> Vec<(String, String)> {
+        names
+            .iter()
+            .map(|name| ("PATIENT".to_owned(), (*name).to_owned()))
+            .collect()
+    };
+    assert_eq!(
+        repo.scan("name.yaml"),
+        patients(&["Elian", "Fairbank", "marisela"])
+    );
+    let split = ["Wendell", "Okafor", "Ines", "Castellan"];
+    assert_eq!(repo.scan("wrapped.txt"), patients(&split));
+    assert_eq!(repo.scan("name.json"), patients(&["Orson", "Brandt"]));
+
+    assert_exit(&repo.replace(&["name.yaml", "wrapped.txt", "name.json"]), 0);
+    let map = repo.map();
+    assert!(!map.keys().any(|real| real.contains('\n')), "{map:?}");
+    assert_eq!(
+        repo.read("name.yaml"),
+        with_fakes(yaml, &map, &["Elian", "Fairbank"])
+            .replace("marisela", &map["marisela"].to_lowercase())
+    );
+    assert_eq!(repo.read("wrapped.txt"), with_fakes(wrapped, &map, &split));
+    assert_eq!(
+        repo.read("name.json"),
+        with_fakes(json, &map, &["Orson", "Brandt"])
+    );
+
+    // An escaped line break in a JSON string ends a line too.
+    repo.workflow(&json!([piece("PATIENT", r"Tobias\\nOdalys")]), json!({}));
+    repo.write("escaped.json", r#"{"note": "Tobias\nOdalys"}"#);
+    assert_eq!(repo.scan("escaped.json"), patients(&["Tobias", "Odalys"]));
+}
+
+#[test]
+fn a_name_on_one_line_is_found_whole_beside_a_line_break() {
+    let repo = Repo::new();
+    repo.workflow(
+        &json!([piece("PATIENT", r"Elian Fairbank\s+Wren Tolliver")]),
+        json!({}),
+    );
+    let text = "Elian Fairbank\nWren Tolliver: here\n";
+    repo.write("note.txt", text);
+    let names = ["Elian Fairbank", "Wren Tolliver"];
+    assert_eq!(
+        repo.scan("note.txt"),
+        pairs(&names.map(|name| ("PATIENT", name)))
+    );
+    assert_exit(&repo.replace(&["note.txt"]), 0);
+    assert_eq!(repo.read("note.txt"), with_fakes(text, &repo.map(), &names));
 }
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]

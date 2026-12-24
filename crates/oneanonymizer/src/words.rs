@@ -4,7 +4,8 @@
 //! one. Only labels whose plugin manifest declares `spans` are aligned: any other finding,
 //! such as a regex's `value` group, covers exactly what its detector meant it to.
 use crate::{
-    Finding, LabelSpan, forms,
+    Finding, LabelSpan,
+    forms::{self, Form, PersonName},
     workflow::{Detected, Extent},
 };
 use std::{collections::BTreeMap, ops::Range};
@@ -41,8 +42,8 @@ const TITLES: [&str; 17] = [
     "ma'am",
     "maam",
 ];
-/// Greetings and filler words a transcript opens a line with, lowercase.
-const FILLERS: [&str; 51] = [
+/// Greetings, filler words, and words that address people in general, lowercase.
+const FILLERS: [&str; 61] = [
     "hi",
     "hi there",
     "hello",
@@ -94,7 +95,199 @@ const FILLERS: [&str; 51] = [
     "hmm",
     "mm",
     "mhm",
+    "guys",
+    "you guys",
+    "folks",
+    "you folks",
+    "y'all",
+    "yall",
+    "everyone",
+    "everybody",
+    "all",
+    "you all",
 ];
+/// Words that stand beside a name in ordinary speech, lowercase. A word that is also a name in
+/// common use, such as `will`, `mark` or `do`, stays out, so that no name is trimmed away.
+const ORDINARY: [&str; 175] = [
+    "a",
+    "the",
+    "this",
+    "that",
+    "these",
+    "those",
+    "it",
+    "its",
+    "it's",
+    "i",
+    "i'm",
+    "im",
+    "i've",
+    "i'll",
+    "me",
+    "my",
+    "mine",
+    "we",
+    "we're",
+    "our",
+    "us",
+    "you",
+    "your",
+    "you're",
+    "he",
+    "he's",
+    "she",
+    "she's",
+    "his",
+    "him",
+    "her",
+    "they",
+    "they're",
+    "their",
+    "them",
+    "who",
+    "who's",
+    "is",
+    "isn't",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "am",
+    "has",
+    "have",
+    "had",
+    "does",
+    "did",
+    "can",
+    "could",
+    "would",
+    "should",
+    "and",
+    "or",
+    "but",
+    "if",
+    "not",
+    "for",
+    "from",
+    "to",
+    "of",
+    "in",
+    "on",
+    "at",
+    "by",
+    "with",
+    "about",
+    "as",
+    "up",
+    "out",
+    "here",
+    "here's",
+    "there",
+    "there's",
+    "that's",
+    "what",
+    "what's",
+    "when",
+    "where",
+    "why",
+    "how",
+    "because",
+    "just",
+    "also",
+    "then",
+    "than",
+    "now",
+    "still",
+    "again",
+    "too",
+    "very",
+    "call",
+    "called",
+    "calling",
+    "calls",
+    "speak",
+    "speaking",
+    "talk",
+    "talking",
+    "ask",
+    "asked",
+    "asking",
+    "see",
+    "seeing",
+    "saw",
+    "need",
+    "needs",
+    "want",
+    "wants",
+    "wanted",
+    "get",
+    "gets",
+    "got",
+    "know",
+    "think",
+    "let",
+    "say",
+    "says",
+    "said",
+    "tell",
+    "told",
+    "take",
+    "takes",
+    "took",
+    "named",
+    "born",
+    "name",
+    "names",
+    "first",
+    "last",
+    "middle",
+    "full",
+    "caller",
+    "agent",
+    "patient",
+    "patients",
+    "nurse",
+    "client",
+    "customer",
+    "member",
+    "speaker",
+    "user",
+    "husband",
+    "wife",
+    "son",
+    "daughter",
+    "mother",
+    "father",
+    "mom",
+    "mum",
+    "dad",
+    "brother",
+    "sister",
+    "aunt",
+    "uncle",
+    "cousin",
+    "grandmother",
+    "grandfather",
+    "grandma",
+    "grandpa",
+    "parent",
+    "child",
+    "baby",
+    "kid",
+    "friend",
+    "partner",
+    "refill",
+    "appointment",
+    "prescription",
+    "medication",
+    "today",
+    "tomorrow",
+    "yesterday",
+];
+/// Words a sentence ends in, so that a name typed right after its period is no file extension:
+/// `call me.joe`.
+const PRONOUNS: [&str; 7] = ["me", "you", "him", "her", "it", "us", "them"];
 const WEEKDAYS: [&str; 7] = [
     "monday",
     "tuesday",
@@ -135,7 +328,28 @@ pub(crate) fn is_title(word: &str) -> bool {
 fn only_titles(text: &[char]) -> bool {
     lower_words(text).iter().all(|word| is_title(word))
 }
-/// Whether `text` holds titles, greetings and filler words and no other word.
+/// Whether `word`, lowercase, stands beside names rather than in one.
+fn is_ordinary(word: &str) -> bool {
+    ORDINARY.contains(&word)
+        || FILLERS
+            .iter()
+            .any(|f| f.split(' ').any(|part| part == word))
+}
+/// Whether `text` holds only ordinary words, in any case.
+fn only_ordinary(text: &[char]) -> bool {
+    let words = lower_words(text);
+    !words.is_empty() && words.iter().all(|word| is_ordinary(word))
+}
+/// The name `value` writes in any case; none when an ordinary lowercase word is part of it,
+/// which would be replaced wherever else it is written.
+pub(crate) fn found_name(value: &str) -> Option<(PersonName, Form)> {
+    forms::parse_name_in_any_case(value).filter(|(name, _)| {
+        !name.words().iter().any(|word| {
+            word.starts_with(char::is_lowercase) && only_ordinary(&word.chars().collect::<Vec<_>>())
+        })
+    })
+}
+/// Whether `text` holds titles, fillers and words addressing anyone, and no other word.
 fn is_filler(text: &[char]) -> bool {
     let words = lower_words(text);
     let mut rest = words.as_slice();
@@ -289,9 +503,83 @@ impl Text {
         index > end && is_title(&self.0[end - length..end].iter().collect::<String>())
     }
 
+    /// Whether `word` is the extension of a file name, the `yaml` of `refill-notes.yaml`,
+    /// judged by how the file name is written, since any word can be an extension.
+    fn is_extension(&self, word: &Range<usize>) -> bool {
+        let in_stem = |c: char| is_word(c) || is_connector(c);
+        let goes_on = self
+            .at(word.end)
+            .is_some_and(|c| in_stem(c) || matches!(c, '@' | '/'))
+            || (self.at(word.end) == Some('.') && self.word_at(word.end + 1));
+        if word.is_empty() || goes_on || self.before(word.start) != Some('.') {
+            return false;
+        }
+        let dot = word.start - 1;
+        let mut start = dot;
+        while self.before(start).is_some_and(|c| in_stem(c) || c == '.')
+            && !self.escape_letter(start - 1)
+        {
+            start -= 1;
+        }
+        let stem = &self.0[start..dot];
+        if !stem.last().is_some_and(|c| in_stem(*c)) || self.before(start) == Some('@') {
+            return false;
+        }
+        // `left.Elian` opens a sentence, but no sentence ends in the stem of `visit_2.Rmd`.
+        let extension = &self.0[word.clone()];
+        let sentence_case =
+            extension[0].is_uppercase() && extension.iter().any(|c| c.is_lowercase());
+        let plain = stem.iter().all(|c| c.is_alphabetic());
+        let before_name = matches!(stem, [initial] if initial.is_uppercase())
+            || only_titles(stem)
+            || PRONOUNS.contains(&stem.iter().collect::<String>().to_lowercase().as_str());
+        !(plain && (sentence_case || before_name))
+    }
+
+    /// Whether a line ends at `index`, by a line break or the letter of an escaped one.
+    fn breaks_line(&self, index: usize) -> bool {
+        matches!(self.0[index], '\n' | '\r')
+            || (matches!(self.0[index], 'n' | 'r') && self.escape_letter(index))
+    }
+
+    /// Where the value starts when `start`, the first word of a line, opens a key before a
+    /// colon: one lowercase word, or ordinary words in any case.
+    fn past_key(&self, start: usize) -> Option<usize> {
+        let length = self.0[start..]
+            .iter()
+            .position(|c| !(is_word(*c) || is_connector(*c) || *c == ' '))?;
+        let key = &self.0[start..start + length];
+        let quoted = matches!(self.at(start + length), Some('"' | '\''));
+        let colon = start + length + usize::from(quoted);
+        let one_lowercase = !key.contains(&' ') && !key.iter().any(|c| c.is_uppercase());
+        (self.at(colon) == Some(':') && (one_lowercase || only_ordinary(key))).then_some(colon + 1)
+    }
+
+    /// The part of `span`, a name, on each line it touches, without the key a later line
+    /// opens with.
+    fn lines(&self, span: Range<usize>) -> Vec<Range<usize>> {
+        let mut lines = Vec::new();
+        let mut start = span.start;
+        // An escape's letter that opens the span ends the line before it.
+        let breaks = (span.start + 1..span.end).filter(|i| self.breaks_line(*i));
+        for end in breaks.chain([span.end]) {
+            let mut line = self.without_outer_marks(start..end);
+            if start > span.start
+                && let Some(value) = self.past_key(line.start)
+            {
+                line = self.without_outer_marks(value.min(line.end)..line.end);
+            }
+            if !line.is_empty() {
+                lines.push(line);
+            }
+            start = end + 1;
+        }
+        lines
+    }
+
     /// Whether `span`, found under a label of `kind`, names no one: a weekday under a date,
-    /// or titles, greetings and filler words under a name. After a title such a word is a
-    /// surname, `Oh` or `So`.
+    /// or under a name a file extension, or titles and fillers. After a title such a word is
+    /// a surname, `Oh` or `So`.
     fn names_no_one(&self, span: &Range<usize>, kind: LabelSpan) -> bool {
         let value = &self.0[span.clone()];
         match kind {
@@ -302,7 +590,7 @@ impl Text {
                 let surname = self.titled(name)
                     && self.0[name].is_uppercase()
                     && !only_titles(&self.0[name..span.end]);
-                is_filler(value) && !surname
+                self.is_extension(span) || (is_filler(value) && !surname)
             }
         }
     }
@@ -379,29 +667,30 @@ impl Text {
             c if is_apostrophe(c) || c == '-' => {
                 !(self.word_before(index) && self.word_at(index + 1))
             }
-            // `J. Marlowe` and `Dr. Marlowe` go on; `Zane. let` does not.
-            '.' => !self.0[index + 1..]
-                .iter()
-                .find(|c| !c.is_whitespace())
-                .is_some_and(|c| c.is_uppercase()),
+            // `J. Marlowe` and `dr. marlowe` go on; `Zane. let` and `Marlowe.PDF` do not.
+            '.' => {
+                let letters = |c: &&char| is_word(**c);
+                let before = self.0[..index].iter().rev().take_while(letters).count();
+                let after = self.0[index + 1..].iter().take_while(letters).count();
+                let abbreviated = before == 1
+                    || is_title(&self.0[index - before..index].iter().collect::<String>());
+                let capital_next = self.0[index + 1..]
+                    .iter()
+                    .find(|c| !c.is_whitespace())
+                    .is_some_and(|c| c.is_uppercase());
+                self.is_extension(&(index + 1..index + 1 + after)) || !(abbreviated || capital_next)
+            }
             _ => true,
         }
     }
 
-    /// The names in `span`: all of it when it is one name or crosses no punctuation, else
-    /// each phrase from its first capitalized word to its last. A span with no capitalized
-    /// word stays whole, since nothing tells its name from the words beside it.
-    fn names(&self, span: Range<usize>) -> Vec<Range<usize>> {
-        let value: String = self.0[span.clone()].iter().collect();
-        if forms::parse_name(&value).is_some() || !span.clone().any(|i| self.ends_phrase(i)) {
-            return vec![span];
-        }
-        let mut names = Vec::new();
-        let mut name: Option<Range<usize>> = None;
+    /// The words of `span`, in the phrases punctuation parts it into.
+    fn phrases(&self, span: Range<usize>) -> Vec<Vec<Range<usize>>> {
+        let mut phrases = vec![Vec::new()];
         let mut index = span.start;
         while index < span.end {
             if self.ends_phrase(index) {
-                names.extend(name.take());
+                phrases.push(Vec::new());
                 index += 1;
                 continue;
             }
@@ -409,18 +698,63 @@ impl Text {
             while index < span.end && !self.0[index].is_whitespace() && !self.ends_phrase(index) {
                 index += 1;
             }
-            if self.0[word].is_uppercase() {
-                name = Some(name.map_or(word, |n| n.start)..index);
+            if index > word
+                && let Some(phrase) = phrases.last_mut()
+            {
+                phrase.push(word..index);
             }
             index = index.max(word + 1);
         }
-        names.extend(name);
-        if names.is_empty() {
+        phrases
+    }
+
+    /// Whether the word at `index` of `phrase` is an ordinary one beside a name: written in
+    /// lowercase, or opening a phrase that goes on in lowercase, as `Its` in `Its for joe`.
+    fn beside_name(&self, phrase: &[Range<usize>], index: usize) -> bool {
+        let lowercase = |word: &Range<usize>| self.0[word.start].is_lowercase();
+        only_ordinary(&self.0[phrase[index].clone()])
+            && (lowercase(&phrase[index]) || (index == 0 && phrase.get(1).is_some_and(lowercase)))
+    }
+
+    /// The names in `span`: all of it when it is one capitalized name, else what ordinary
+    /// words leave of each phrase. Of a span that crosses punctuation and has a capitalized
+    /// word, each phrase is first cut to its capitalized words.
+    fn names(&self, span: Range<usize>) -> Vec<Range<usize>> {
+        let value: String = self.0[span.clone()].iter().collect();
+        if forms::parse_name(&value).is_some() {
             return vec![span];
+        }
+        let phrases = self.phrases(span);
+        let capital = |phrase: &[Range<usize>], index: usize| {
+            self.0[phrase[index].start].is_uppercase() && !self.beside_name(phrase, index)
+        };
+        let by_capitals = phrases.len() > 1
+            && phrases
+                .iter()
+                .any(|phrase| (0..phrase.len()).any(|i| capital(phrase, i)));
+        let mut names = Vec::new();
+        for phrase in &phrases {
+            let mut capitals = (0..phrase.len()).filter(|i| capital(phrase, *i));
+            let kept = match (by_capitals, capitals.next()) {
+                (false, _) => 0..phrase.len(),
+                (true, Some(first)) => first..capitals.next_back().unwrap_or(first) + 1,
+                (true, None) => continue,
+            };
+            let mut name: Option<Range<usize>> = None;
+            for index in kept {
+                if self.beside_name(phrase, index) {
+                    names.extend(name.take());
+                } else {
+                    let start = name.map_or(phrase[index].start, |n| n.start);
+                    name = Some(start..phrase[index].end);
+                }
+            }
+            names.extend(name);
         }
         names
             .into_iter()
             .map(|name| self.without_outer_marks(name))
+            .filter(|name| !name.is_empty())
             .collect()
     }
 }
@@ -566,7 +900,19 @@ pub(crate) fn align(
     for d in detected {
         match spans.get(&d.finding.label) {
             Some(kind) if d.replacement.is_none() => {
-                pieces.extend(Piece::new(&text, &iso_tokens, d.finding, *kind));
+                let reported = d.finding.start..d.finding.end;
+                let spans = match kind {
+                    LabelSpan::Name => text.lines(reported),
+                    LabelSpan::Word | LabelSpan::Date => vec![reported],
+                };
+                pieces.extend(spans.into_iter().filter_map(|span| {
+                    let finding = Finding {
+                        start: span.start,
+                        end: span.end,
+                        ..d.finding.clone()
+                    };
+                    Piece::new(&text, &iso_tokens, finding, *kind)
+                }));
             }
             _ => aligned.push(d),
         }
