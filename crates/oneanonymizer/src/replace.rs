@@ -870,7 +870,8 @@ impl Fakes {
         })
     }
     /// `d` with its value read from the unmasked `text` and narrowed to its rule's `match`
-    /// group, or nothing when it is a fake or made only of fakes. A real value is neither.
+    /// group, or nothing when it is a fake or made only of fakes, in a name beside titles and
+    /// fillers too. A real value is neither.
     fn answerable(
         &self,
         workflow: &ValidatedWorkflow,
@@ -900,7 +901,13 @@ impl Fakes {
             && (whole_fake
                 || (d.finding.start..d.finding.end).all(|i| {
                     !text.chars[i].is_alphanumeric() || text.covered.iter().any(|r| r.contains(&i))
-                }));
+                })
+                || (d.is_name(&workflow.rules)
+                    && words::only_fakes_and_fillers(
+                        &text.chars,
+                        d.finding.start..d.finding.end,
+                        &text.covered,
+                    )));
         let real = d.origin == Origin::Declared || d.finding.plugin == "known-values";
         (real || !only_fakes).then_some(d)
     }

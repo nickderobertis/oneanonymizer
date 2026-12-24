@@ -42,6 +42,8 @@ const TITLES: [&str; 17] = [
     "ma'am",
     "maam",
 ];
+/// The titles whose period is part of them, lowercase.
+const ABBREVIATED_TITLES: [&str; 7] = ["dr", "mr", "mrs", "ms", "mx", "prof", "rev"];
 /// Greetings, filler words, and words that address people in general, lowercase.
 const FILLERS: [&str; 61] = [
     "hi",
@@ -352,7 +354,11 @@ pub(crate) fn found_name(value: &str) -> Option<(PersonName, Form)> {
 /// Whether `text` holds titles, fillers and words addressing anyone, and no other word.
 fn is_filler(text: &[char]) -> bool {
     let words = lower_words(text);
-    let mut rest = words.as_slice();
+    !words.is_empty() && only_fillers(&words)
+}
+/// Whether each of `words`, lowercase, is a title or part of a filler phrase.
+fn only_fillers(words: &[String]) -> bool {
+    let mut rest = words;
     while !rest.is_empty() {
         let taken = (1..=rest.len().min(2)).rev().find(|n| {
             let phrase = rest[..*n].join(" ");
@@ -363,7 +369,77 @@ fn is_filler(text: &[char]) -> bool {
         };
         rest = &rest[taken..];
     }
-    !words.is_empty()
+    true
+}
+/// Whether a title stands right before `index`, making the word there a name: `Dr. Oh`.
+fn titled(text: &[char], index: usize) -> bool {
+    title_before(text, index).is_some()
+}
+/// The title right before `index`, with its period.
+fn title_before(text: &[char], index: usize) -> Option<String> {
+    let spaced = text[..index]
+        .iter()
+        .rev()
+        .take_while(|c| c.is_whitespace() && **c != '\n')
+        .count();
+    let end = index - spaced;
+    let length = text[..end]
+        .iter()
+        .rev()
+        .take_while(|c| is_word(**c) || is_apostrophe(**c) || **c == '.')
+        .count();
+    let title: String = text[end - length..end].iter().collect();
+    (index > end && is_title(&title)).then_some(title)
+}
+/// Whether the word at `index` is a surname for the title before it. A period after a title
+/// written in full ends a sentence instead: `Yes, sir. Okay, Elian`.
+fn is_titled_surname(text: &[char], index: usize) -> bool {
+    text[index].is_uppercase()
+        && title_before(text, index).is_some_and(|title| {
+            title
+                .strip_suffix('.')
+                .is_none_or(|title| ABBREVIATED_TITLES.contains(&title.to_lowercase().as_str()))
+        })
+}
+/// Whether `span` of `text`, a name, holds a fake and otherwise only titles, fillers, and an
+/// `and` between two fakes. `fakes` are the ranges of `text` that fakes occupy.
+pub(crate) fn only_fakes_and_fillers(
+    text: &[char],
+    span: Range<usize>,
+    fakes: &[Range<usize>],
+) -> bool {
+    let is_fake = |index: usize| fakes.iter().any(|fake| fake.contains(&index));
+    let mut index = span.start;
+    let mut fake_before = false;
+    while index < span.end {
+        let fake = is_fake(index);
+        let end = (index..span.end)
+            .find(|i| is_fake(*i) != fake)
+            .unwrap_or(span.end);
+        if !fake {
+            let surname = (index..end).any(|i| {
+                is_word(text[i])
+                    && (i == index || !is_word(text[i - 1]))
+                    && is_titled_surname(text, i)
+                    && !lower_words(&text[i..end])
+                        .first()
+                        .is_some_and(|word| is_title(word))
+            });
+            let words = lower_words(&text[index..end]);
+            let between_fakes = fake_before && end < span.end;
+            let filler = if between_fakes {
+                words.split(|word| word == "and").all(only_fillers)
+            } else {
+                only_fillers(&words)
+            };
+            if surname || !filler {
+                return false;
+            }
+        }
+        fake_before |= fake;
+        index = end;
+    }
+    fake_before
 }
 /// Whether `text` holds weekday names, one or a list of them, and no other word.
 fn is_weekdays(text: &[char]) -> bool {
@@ -487,22 +563,6 @@ impl Text {
         tokens
     }
 
-    /// Whether a title stands right before `index`, making the word there a name: `Dr. Oh`.
-    fn titled(&self, index: usize) -> bool {
-        let spaced = self.0[..index]
-            .iter()
-            .rev()
-            .take_while(|c| c.is_whitespace() && **c != '\n')
-            .count();
-        let end = index - spaced;
-        let length = self.0[..end]
-            .iter()
-            .rev()
-            .take_while(|c| is_word(**c) || is_apostrophe(**c) || **c == '.')
-            .count();
-        index > end && is_title(&self.0[end - length..end].iter().collect::<String>())
-    }
-
     /// Whether `word` is the extension of a file name, the `yaml` of `refill-notes.yaml`,
     /// judged by how the file name is written, since any word can be an extension.
     fn is_extension(&self, word: &Range<usize>) -> bool {
@@ -587,7 +647,7 @@ impl Text {
             LabelSpan::Date => is_weekdays(value),
             LabelSpan::Name => {
                 let name = span.start + title_length(value);
-                let surname = self.titled(name)
+                let surname = titled(&self.0, name)
                     && self.0[name].is_uppercase()
                     && !only_titles(&self.0[name..span.end]);
                 self.is_extension(span) || (is_filler(value) && !surname)

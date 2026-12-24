@@ -58,6 +58,13 @@ impl From<Finding> for Detected {
         }
     }
 }
+impl Detected {
+    /// Whether it is a person's name, by its plugin's manifest or by its label's rule.
+    pub(crate) fn is_name(&self, rules: &BTreeMap<Label, Rule>) -> bool {
+        self.span == Some(LabelSpan::Name)
+            || matches!(rules.get(self.finding.label.as_str()), Some(Rule::Name))
+    }
+}
 /// Where a finding's value comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -573,9 +580,7 @@ impl StepFindings {
         let mut sorted = Self::default();
         for mut d in detected {
             let mut accepted = ignored(&d.finding, ignores)?;
-            let name = d.span == Some(LabelSpan::Name)
-                || matches!(rules.get(d.finding.label.as_str()), Some(Rule::Name));
-            if !accepted && name {
+            if !accepted && d.is_name(rules) {
                 d = words::without_title(d);
                 accepted = ignored(&d.finding, ignores)?;
             }

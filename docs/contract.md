@@ -128,8 +128,12 @@ replaces the finding ahead of the label's rule.
 
 The replacement map is flat JSON from real to fake. It is read when it exists and written
 with each new pair. A deleted value is recorded as `[removed]`, which is never written into
-text, so a `token` rule or a plugin replacement of `[removed]` is refused. Fakes in the map are no finding, nor is text made only of fakes, in `replace` and in
-`scan --replacement-map`. A value the map
+text, so a `token` rule or a plugin replacement of `[removed]` is refused.
+Fakes in the map are no finding, nor is text made only of fakes, in `replace` and in
+`scan --replacement-map`. A `name` there may also hold titles, the greetings, filler words
+and words addressing people in general that are never a name alone, and an `and` between two
+fakes: with the fakes `Elian` and `Zane`, `Sure, Elian`, `Elian, guys` and `Elian and Zane`
+are no finding. One that holds any other word still is. A value the map
 holds as real is still a finding wherever it appears, even in a fake. A fake that a new real
 value would make ambiguous is replaced by a fresh one. `oneanonymizer fakes
 --replacement-map PATH` prints each fake once, and `scan --replacement-map` and `ignores
