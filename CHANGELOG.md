@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.5](https://github.com/nickderobertis/oneanonymizer/compare/v0.3.4...v0.3.5) - 2026-12-24
+
+### Fixed
+
+- *(detect)* never take an appointment time for an address or a structural key for a name ([#54](https://github.com/nickderobertis/oneanonymizer/pull/54))
+
 ## [0.3.4](https://github.com/nickderobertis/oneanonymizer/compare/v0.3.3...v0.3.4) - 2026-12-24
 
 ### Other
