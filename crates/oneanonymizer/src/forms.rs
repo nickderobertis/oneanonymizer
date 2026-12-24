@@ -911,13 +911,14 @@ pub(crate) fn analyze(value: &str) -> (Kind, Form) {
     if let Some((digits, form)) = parse_digits(value) {
         return (Kind::Digits(digits), form);
     }
+    // Before a name: `X Q T` is one word spelled, not three names of a letter each.
+    if let Some(letters) = spoken::spelled(value) {
+        return (Kind::Spelled(letters), Form::Spelled);
+    }
     if let Some((name, form)) = parse_name(value)
         && name.words().len() > 1
     {
         return (Kind::Name(name), form);
-    }
-    if let Some(letters) = spoken::spelled(value) {
-        return (Kind::Spelled(letters), Form::Spelled);
     }
     (Kind::Text, Form::Exact)
 }

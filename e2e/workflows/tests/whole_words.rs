@@ -75,9 +75,12 @@ fn the_shipped_plugins_findings_are_whole_words_that_name_someone_and_never_acce
         std::fs::create_dir(&directory).unwrap();
         directory
     };
-    names_and_identifiers_are_whole_words(&cli, &directory("notes"));
-    a_scan_accepts_the_fakes_replace_wrote(&cli, &directory("identifiers"));
-    timestamps_weekdays_titles_and_greetings_are_told_apart(&cli, &directory("calls"));
+    let [notes, identifiers, calls] = ["notes", "identifiers", "calls"].map(directory);
+    std::thread::scope(|scope| {
+        scope.spawn(|| names_and_identifiers_are_whole_words(&cli, &notes));
+        scope.spawn(|| a_scan_accepts_the_fakes_replace_wrote(&cli, &identifiers));
+        scope.spawn(|| timestamps_weekdays_titles_and_greetings_are_told_apart(&cli, &calls));
+    });
 }
 
 fn read_map(directory: &Path) -> BTreeMap<String, String> {
@@ -135,15 +138,41 @@ replace:
     assert_eq!(scan.code, Some(0), "{:?} {}", scan.findings, scan.stderr);
 }
 
-const CALLS: &str = "time: '2026-07-14T15:00:00Z'
-start: 2026-08-19T09:30:00.123456+05:30
-end: 2026-09-21T16:45:10
-- agent: Dr. Marsh sees new patients on Tuesdays and Thursdays.
-- agent: Dr. Halvorsen is in Tuesday, born July 25th 1986, back Thursdays.
-- caller: Hi, this is about my bill.
-- caller: Yeah, uh, Pia Larkspur is my name.
-Dr. Vance
-";
+/// Files as short as the lines consumers reported, since the model labels a line by what stands
+/// around it, each with the values found and replaced in it.
+const CALLS: [(&str, &str, &[&str]); 6] = [
+    (
+        "zulu.txt",
+        "time: '2026-07-14T15:00:00Z'\n",
+        &["2026-07-14T15:00:00Z"],
+    ),
+    (
+        "offset.txt",
+        "start: 2026-08-19T09:30:00.123456+05:30\nend: 2026-09-21T16:45:10\n",
+        &["2026-08-19T09:30:00.123456+05:30", "2026-09-21T16:45:10"],
+    ),
+    (
+        "weekdays.txt",
+        "- agent: Dr. Marsh sees new patients on Tuesdays and Thursdays.\n",
+        &["Marsh"],
+    ),
+    (
+        "dated.txt",
+        "- agent: Dr. Halvorsen is in Tuesday, born July 25th 1986, back Thursdays.\n",
+        &["Halvorsen", "July 25th 1986"],
+    ),
+    (
+        "greeting.txt",
+        "- caller: Hi, this is about my bill.\nDr. Vance\n",
+        &[],
+    ),
+    (
+        "caller.txt",
+        "- agent: Dr. Vance sees you.\n- caller: Hi, this is about my bill.\n\
+         - caller: Yeah, uh, Pia Larkspur is my name.\n",
+        &["Pia Larkspur"],
+    ),
+];
 fn timestamps_weekdays_titles_and_greetings_are_told_apart(cli: &Cli, directory: &Path) {
     std::fs::write(
         directory.join("calls.yaml"),
@@ -160,39 +189,37 @@ replace:
 ",
     )
     .unwrap();
-    std::fs::write(directory.join("calls.txt"), CALLS).unwrap();
-    let timestamps = [
-        "2026-07-14T15:00:00Z",
-        "2026-08-19T09:30:00.123456+05:30",
-        "2026-09-21T16:45:10",
-    ];
+    for (file, text, _) in CALLS {
+        std::fs::write(directory.join(file), text).unwrap();
+    }
+    let mut args = vec!["--workflow", "calls.yaml"];
+    args.extend(CALLS.map(|(file, _, _)| file));
+    let scan = cli.scan(directory, &args);
+    assert_eq!(scan.code, Some(1), "{}", scan.stderr);
+    for (file, _, reals) in CALLS {
+        let found: Vec<&str> = within(&scan.findings, file)
+            .iter()
+            .map(|f| f.value.as_str())
+            .collect();
+        assert_eq!(found, reals, "{file}");
+    }
+
+    args.splice(0..0, ["replace", "--replacement-map", "map.json"]);
     // Success means the scan after replacing left no finding.
-    assert_success(&cli.run(
-        directory,
-        &[
-            "replace",
-            "--workflow",
-            "calls.yaml",
-            "--replacement-map",
-            "map.json",
-            "calls.txt",
-        ],
-    ));
+    assert_success(&cli.run(directory, &args));
     let map = read_map(directory);
-    let mut reals = timestamps.to_vec();
-    reals.extend(["July 25th 1986", "Marsh", "Halvorsen", "Pia Larkspur"]);
-    assert_eq!(
-        std::fs::read_to_string(directory.join("calls.txt")).unwrap(),
-        with_fakes(CALLS, &map, &reals)
-    );
-    let mut recorded = reals.clone();
-    recorded.extend(["Pia", "Larkspur"]);
+    let mut recorded = vec!["Pia", "Larkspur"];
+    let shape = |text: &str| text.replace(|c: char| c.is_ascii_digit(), "0");
+    for (file, text, reals) in CALLS {
+        let rewritten = std::fs::read_to_string(directory.join(file)).unwrap();
+        assert_eq!(rewritten, with_fakes(text, &map, reals), "{file}");
+        recorded.extend(reals);
+        for timestamp in reals.iter().filter(|real| real.contains('T')) {
+            assert_eq!(shape(&map[*timestamp]), shape(timestamp));
+        }
+    }
     recorded.sort_unstable();
     assert_eq!(map.keys().collect::<Vec<_>>(), recorded);
-    let shape = |text: &str| text.replace(|c: char| c.is_ascii_digit(), "0");
-    for real in timestamps {
-        assert_eq!(shape(&map[real]), shape(real));
-    }
 }
 
 fn names_and_identifiers_are_whole_words(cli: &Cli, directory: &Path) {

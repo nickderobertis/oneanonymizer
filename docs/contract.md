@@ -62,7 +62,7 @@ its label's rule in the workflow's top-level `replace:` map, then scans the rewr
 with the same workflow. A workflow without `replace:` scans as before. Rules, by `with`:
 
 - `name`: a fake person. The full name, `Last, First` and each part alone share the
-  fake's matching parts. A word spelled out letter by letter gets a fake word spelled out.
+  fake's matching parts. A word spelled out letter by letter gets one fake word spelled out.
   A title before the name stays as written: `Dr. Vance` becomes `Dr. Fenwick`.
 - `date`, `phone`, `email`: another date, a `555-01xx` number, or an address at
   `example.com`. An ISO 8601 timestamp becomes another of the same format: its date and time
@@ -109,7 +109,7 @@ Built-in steps:
   `SPOKEN_IDENTIFIER` (any other run of six to fifteen digits, and a run said one digit at a
   time that goes on past a date), `SPELLED_OUT` (three or more single letters in a row) and `SPOKEN_EMAIL` (words, `at`, and a domain said with
   `dot` ending in a domain ending such as `com`). A single number word, a single letter
-  and `at` outside an address are no finding.
+  and `at` outside an address are no finding, and no finding crosses a line break.
 - In `patterns` regexes, a group named `value` is the finding.
 - `known-values` with `with: {forms: true}` finds every form of each real value in scans
   too. `replace` always does. `replace --known-values FILE` gives each real value it

@@ -362,15 +362,19 @@ pub(crate) fn spell_like(original: &str, letters: &str) -> String {
         [first, second, ..] => &original[first.end..second.start],
         _ => " ",
     };
-    let parted = letters
-        .chars()
-        .map(String::from)
-        .collect::<Vec<_>>()
-        .join(gap);
+    // Cased as a whole first: one capital letter alone does not say the run is in capitals.
+    let parted = case_like(
+        original,
+        &letters
+            .chars()
+            .map(String::from)
+            .collect::<Vec<_>>()
+            .join(gap),
+    );
     if letters.chars().count() == words.len() {
         substitute(original, &parted)
     } else {
-        case_like(original, &parted)
+        parted
     }
 }
 
@@ -649,9 +653,43 @@ fn longer_than_its_dates(
         })
 }
 
-/// Every value `text` says aloud, as byte ranges with what each is: addresses, then dates,
-/// then runs of number words, then letters spelled one by one.
+/// The byte ranges of the lines of `text`, parted by line breaks and by the escapes a JSON
+/// string writes for them and other blanks, whose letter is no word said.
+fn lines(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices();
+    while let Some((index, c)) = chars.next() {
+        let end = match c {
+            '\n' | '\r' => index + 1,
+            '\\' => match chars.next() {
+                Some((at, 'b' | 'f' | 'n' | 'r' | 't')) => at + 1,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        lines.push(start..index);
+        start = end;
+    }
+    lines.push(start..text.len());
+    lines
+}
+
+/// Every value `text` says aloud, each within one line, as byte ranges with what each is.
 pub(crate) fn find(text: &str) -> Vec<(usize, usize, Said)> {
+    lines(text)
+        .into_iter()
+        .flat_map(|line| {
+            let start = line.start;
+            find_in_line(&text[line])
+                .into_iter()
+                .map(move |(from, to, said)| (start + from, start + to, said))
+        })
+        .collect()
+}
+/// What one line says aloud: addresses, then dates, then runs of number words, then letters
+/// spelled one by one.
+fn find_in_line(text: &str) -> Vec<(usize, usize, Said)> {
     let words = words(text);
     let mut taken = vec![false; words.len()];
     let mut found = Vec::new();

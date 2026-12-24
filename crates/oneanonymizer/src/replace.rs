@@ -1087,7 +1087,8 @@ fn rewrite(
         if matches!(
             workflow.rules.get(d.finding.label.as_str()),
             Some(Rule::Name)
-        ) && let Some((name, _)) = forms::parse_name(value)
+        ) && !matches!(forms::analyze(value).0, Kind::Spelled(_))
+            && let Some((name, _)) = forms::parse_name(value)
         {
             let words = name.words().iter().filter(|w| !words::is_title(w));
             new_reals.extend(words.map(|w| Identity::text(w)));
