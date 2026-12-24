@@ -75,11 +75,13 @@ fn the_shipped_plugins_findings_are_whole_words_that_name_someone_and_never_acce
         std::fs::create_dir(&directory).unwrap();
         directory
     };
-    let [notes, identifiers, calls] = ["notes", "identifiers", "calls"].map(directory);
+    let [notes, identifiers, calls, texts] =
+        ["notes", "identifiers", "calls", "texts"].map(directory);
     std::thread::scope(|scope| {
         scope.spawn(|| names_and_identifiers_are_whole_words(&cli, &notes));
         scope.spawn(|| a_scan_accepts_the_fakes_replace_wrote(&cli, &identifiers));
         scope.spawn(|| timestamps_weekdays_titles_and_greetings_are_told_apart(&cli, &calls));
+        scope.spawn(|| texts_and_files_name_only_the_people_in_them(&cli, &texts));
     });
 }
 
@@ -220,6 +222,88 @@ replace:
     }
     recorded.sort_unstable();
     assert_eq!(map.keys().collect::<Vec<_>>(), recorded);
+}
+
+/// Each file with the people named in it and the dates said in it.
+const TEXTS: [(&str, &str, &[&str], &[&str]); 4] = [
+    (
+        "guys.txt",
+        "opening_verbatim: You guys called me but I couldn't pick up.\nask_wordings:\n  \
+         - oh three, one three, ninety one.\n- speaker: caller\n  \
+         text: You guys called me but I couldn't pick up.\n",
+        &[],
+        &["oh three, one three, ninety one"],
+    ),
+    (
+        "lowercase.yaml",
+        "- caller: yeah this is thaddeus vanhorne\n\
+         - caller: my daughter marisela needs a refill\n- caller: its for joe\n",
+        &["thaddeus vanhorne", "marisela", "joe"],
+        &[],
+    ),
+    (
+        "extension.yaml",
+        "files:\n- file: blood-pressure-pills.yaml\n  turns:\n  \
+         - caller: Hi, this is Elian Fairbank. I need a refill.\n",
+        &["Elian Fairbank"],
+        &[],
+    ),
+    (
+        "keys.yaml",
+        "name:\n  first: Elian\n  last: Fairbank\n",
+        &["Elian", "Fairbank"],
+        &[],
+    ),
+];
+fn texts_and_files_name_only_the_people_in_them(cli: &Cli, directory: &Path) {
+    std::fs::write(
+        directory.join("texts.yaml"),
+        r"schema_version: 1
+steps:
+  spoken: {uses: spoken}
+  presidio: {uses: presidio@1, needs: [spoken]}
+  stanford: {uses: stanford@1, needs: [spoken, presidio]}
+replace:
+  PATIENT: {with: name}
+  HCW: {with: name}
+  SPOKEN_DATE: {with: date}
+",
+    )
+    .unwrap();
+    for (file, text, _, _) in TEXTS {
+        std::fs::write(directory.join(file), text).unwrap();
+    }
+    let mut args = vec!["--workflow", "texts.yaml"];
+    args.extend(TEXTS.map(|(file, _, _, _)| file));
+    let scan = cli.scan(directory, &args);
+    assert_eq!(scan.code, Some(1), "{}", scan.stderr);
+    for (file, _, people, dates) in TEXTS {
+        let found: Vec<&str> = within(&scan.findings, file)
+            .iter()
+            .map(|f| f.value.as_str())
+            .collect();
+        assert_eq!(found, [people, dates].concat(), "{file}");
+    }
+
+    args.splice(0..0, ["replace", "--replacement-map", "map.json"]);
+    // Success means the scan after replacing left no finding.
+    assert_success(&cli.run(directory, &args));
+    let map = read_map(directory);
+    for (file, text, people, dates) in TEXTS {
+        let mut expected = with_fakes(text, &map, dates);
+        for person in people {
+            let fake = &map[*person];
+            assert!(!fake.trim().is_empty(), "{person} has an empty fake");
+            let fake = if person.starts_with(char::is_lowercase) {
+                fake.to_lowercase()
+            } else {
+                fake.clone()
+            };
+            expected = expected.replace(person, &fake);
+        }
+        let rewritten = std::fs::read_to_string(directory.join(file)).unwrap();
+        assert_eq!(rewritten, expected, "{file}");
+    }
 }
 
 fn names_and_identifiers_are_whole_words(cli: &Cli, directory: &Path) {

@@ -228,8 +228,9 @@ pub struct PluginManifest {
 pub enum LabelSpan {
     /// Whole words.
     Word,
-    /// A person's name: whole words, without what follows it across punctuation or a title
-    /// before it, and never titles, greetings or filler words alone.
+    /// A person's name on one line: whole words, without a title or ordinary words beside it
+    /// or what follows it across punctuation, and never a file extension or titles, greetings
+    /// or filler words alone.
     Name,
     /// A date: whole words and whole ISO 8601 dates and timestamps, never weekday names alone.
     Date,

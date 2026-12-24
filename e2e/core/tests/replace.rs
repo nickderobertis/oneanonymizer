@@ -708,7 +708,7 @@ fn values_no_rule_can_replace_are_reported_and_the_rest_replaced() {
     );
     repo.write(
         "rec.json",
-        r#"{"patient": "Wilder Ashgrove", "code": "ZX-99", "birth_date": "unknown", "record_id": "abc999", "site": "Harbor Lane Clinic", "alias": "lower case", "phone": "12", "token": "T-1"}"#,
+        r#"{"patient": "Wilder Ashgrove", "code": "ZX-99", "birth_date": "unknown", "record_id": "abc999", "site": "Harbor Lane Clinic", "alias": "room 12", "phone": "12", "token": "T-1"}"#,
     );
     let out = repo.cli(&["replace", "--workflow", "workflow.yaml", "rec.json"]);
     assert_exit(&out, 1);
@@ -718,7 +718,7 @@ fn values_no_rule_can_replace_are_reported_and_the_rest_replaced() {
         "CLINIC patterns \"Harbor Lane Clinic\" (CLINIC is kept, and keep never leaves a known real value)",
         "BIRTH_DATE fields \"unknown\" (under date, but no date)",
         "RECORD_ID fields \"abc999\" (does not fit its rule's match)",
-        "PATIENT fields \"lower case\" (under name, but no person's name)",
+        "PATIENT fields \"room 12\" (under name, but no person's name)",
         "PHONE fields \"12\" (under phone, but no phone number)",
         "IMPOSSIBLE fields \"T-1\" (its rule's generate gave no unused text)",
     ] {

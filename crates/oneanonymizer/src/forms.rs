@@ -326,12 +326,12 @@ impl PhoneNumber {
         &self.0
     }
 }
-/// One to four capitalized words in their spoken order, first name first.
+/// One to four words in their spoken order, first name first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PersonName(Vec<String>);
 impl PersonName {
-    fn new(words: Vec<String>) -> Option<Self> {
-        ((1..=4).contains(&words.len()) && words.iter().all(|w| NAME_WORD.is_match(w)))
+    fn new(words: Vec<String>, written: &Regex) -> Option<Self> {
+        ((1..=4).contains(&words.len()) && words.iter().all(|w| written.is_match(w)))
             .then_some(Self(words))
     }
     pub(crate) fn words(&self) -> &[String] {
@@ -986,6 +986,8 @@ pub(crate) static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
 });
 static NAME_WORD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\p{Lu}[\p{L}\p{M}'’-]*\.?$").unwrap());
+static NAME_WORD_IN_ANY_CASE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\p{L}[\p{L}\p{M}'’-]*\.?$").unwrap());
 
 /// A person's name of one to four capitalized words, or `Last, First`, in spoken order.
 pub(crate) fn parse_name(value: &str) -> Option<(PersonName, Form)> {
@@ -1000,7 +1002,16 @@ pub(crate) fn parse_name(value: &str) -> Option<(PersonName, Form)> {
             Form::NameForward,
         ),
     };
-    Some((PersonName::new(words)?, form))
+    Some((PersonName::new(words, &NAME_WORD)?, form))
+}
+/// A person's name as [`parse_name`] reads it, or one to four words in any case. Only for a
+/// value something else says is a name, since most words read as one this way.
+pub(crate) fn parse_name_in_any_case(value: &str) -> Option<(PersonName, Form)> {
+    parse_name(value).or_else(|| {
+        let words = value.split_whitespace().map(str::to_owned).collect();
+        let name = PersonName::new(words, &NAME_WORD_IN_ANY_CASE)?;
+        Some((name, Form::NameForward))
+    })
 }
 
 /// What a value is, judged from how it is written alone, and the form it is written in.
@@ -1188,9 +1199,14 @@ pub(crate) fn render(fake: &str, form: Form, original: &str) -> Option<String> {
     match form {
         // Only words written in a case of their own, a name or a month, follow the original's;
         // a token or a generated id is written exactly.
-        Form::Exact if parse_name(fake).is_some() || EMAIL.is_match(fake) => {
-            Some(case_like(original, fake))
+        Form::Exact if parse_name(fake).is_some() => {
+            Some(if parse_name_in_any_case(original).is_some() {
+                substitute(original, fake)
+            } else {
+                case_like(original, fake)
+            })
         }
+        Form::Exact if EMAIL.is_match(fake) => Some(case_like(original, fake)),
         Form::Exact => Some(fake.into()),
         Form::Date(style) => {
             let (date, _) = parse_date(fake)?;
