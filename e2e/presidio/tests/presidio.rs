@@ -416,12 +416,13 @@ fn tree(directory: &Path) -> Tree {
     entries
 }
 
-/// Every directory's mode is restored when dropped, so a failed assertion leaves nothing
-/// the test's temporary directory cannot delete.
+/// Directories that refuse new, renamed and deleted entries until dropped, so a failed
+/// assertion leaves nothing the temporary directory cannot delete. Files keep their modes:
+/// uv may hard-link them to its shared cache, whose modes would change too.
 #[cfg(unix)]
-struct ReadOnly(Vec<(std::path::PathBuf, u32)>);
+struct ReadOnlyDirectories(Vec<(std::path::PathBuf, u32)>);
 #[cfg(unix)]
-impl ReadOnly {
+impl ReadOnlyDirectories {
     fn new(directory: &Path) -> Self {
         let directories = tree(directory)
             .into_iter()
@@ -445,7 +446,7 @@ impl ReadOnly {
     }
 }
 #[cfg(unix)]
-impl Drop for ReadOnly {
+impl Drop for ReadOnlyDirectories {
     fn drop(&mut self) {
         self.set(|mode| mode);
     }
@@ -486,7 +487,7 @@ fn a_read_only_install_scans_emails_and_urls_offline(
     let writable = [scan("reserved.txt"), scan("person.txt")];
 
     let logged = std::fs::read_to_string(connections).unwrap().len();
-    let read_only = ReadOnly::new(environment);
+    let read_only = ReadOnlyDirectories::new(environment);
     let before = tree(environment);
     let reserved = scan("reserved.txt");
     let person = scan("person.txt");
