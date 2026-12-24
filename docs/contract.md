@@ -151,6 +151,12 @@ value would make ambiguous is replaced by a fresh one. `oneanonymizer fakes
 --replacement-map PATH` prints each fake once, and `scan --replacement-map` and `ignores
 sync` read the same file.
 
+When the scan after replacing labels text that overlaps or directly adjoins a fake this run
+drew, that fake is drawn again, every occurrence is rewritten with the new one, and the files
+that change are scanned again, up to eight times. The map then holds only the new fake. A
+finding still there after that, one elsewhere, and one at a fake the map already held or a
+workflow or step named are reported.
+
 `--git-diff BASE` rewrites only lines added since `BASE`, and untracked files only with
 `--include-untracked`. A value outside those lines stays unchanged. `--json FILE` rewrites
 one JSON document. JSON and YAML stay valid: escapes and quotes are kept, and an unquoted
@@ -163,7 +169,7 @@ Each finding left is reported with its reason:
 - no unused fake found, as when `generate` runs out;
 - a fake that cannot be written in that form or scalar;
 - an occurrence that crosses a JSON or YAML structure, or a line the diff did not add;
-- a value found only after replacing.
+- a value found only after replacing, and not cleared by drawing its fake again.
 
 A value that was replaced elsewhere is shown as `[replaced]`. Exits: 0 when nothing is left,
 1 when something is, and 2 on an error, with no file or map changed: every file is

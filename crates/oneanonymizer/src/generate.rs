@@ -36,12 +36,15 @@ impl Rng {
     pub(crate) fn pick<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
         items.get(self.below(items.len() as u128) as usize)
     }
-    /// One of `names`. A debug build draws the one `ONEANONYMIZER_TEST_DRAW` names whenever it
-    /// is among them, so a test can force a collision; a release build never reads it.
+    /// One of `names`. A debug build draws the first of the comma-separated names in
+    /// `ONEANONYMIZER_TEST_DRAW` that is among them, so a test can force a collision; a release
+    /// build never reads it.
     pub(crate) fn pick_name<'a>(&mut self, names: &[&'a str]) -> Option<&'a str> {
         #[cfg(debug_assertions)]
         if let Ok(forced) = std::env::var("ONEANONYMIZER_TEST_DRAW")
-            && let Some(name) = names.iter().find(|name| **name == forced)
+            && let Some(name) = forced
+                .split(',')
+                .find_map(|forced| names.iter().find(|name| **name == forced))
         {
             return Some(name);
         }
