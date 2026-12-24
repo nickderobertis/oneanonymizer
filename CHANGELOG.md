@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.2](https://github.com/nickderobertis/oneanonymizer/compare/v0.3.1...v0.3.2) - 2026-12-24
+
+### Fixed
+
+- *(detect)* mask accepted fakes in scan, keep timestamps and spoken values whole, and leave weekdays, titles and greetings as written ([#46](https://github.com/nickderobertis/oneanonymizer/pull/46))
+
 ## [0.3.1](https://github.com/nickderobertis/oneanonymizer/compare/v0.3.0...v0.3.1) - 2026-12-23
 
 ### Fixed
