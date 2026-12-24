@@ -5,8 +5,10 @@ the core e2e suite compares that output, the SDK and the generated block below.
 
 Workflow schema 1 is a flat graph. Steps without `needs` run in parallel on the
 original input. Dependencies, including transitive dependencies, mask their findings
-with one `*` per Unicode code point before the dependent reads the text. Every
-step's findings survive in the union after its policy and reviewed ignores.
+with one `*` per Unicode code point before the dependent reads the text, findings that the
+ignore file or a replacement map accepts among them; a dependent's finding that holds only
+text accepted before it is dropped. Every other finding survives in the union after its
+step's policy.
 Known real values always run on the original input, immune to policy and ignores.
 
 Offsets count Unicode code points, per source. Each JSON string leaf is its own
@@ -26,7 +28,7 @@ manifest, workflow and protocol are
 versioned contracts: incompatible changes require a new accepted version.
 
 A plugin that may report parts of words, as a model labelling word pieces does, declares
-its word-level labels in its manifest: `spans = { PATIENT = "name", ID = "word" }`. After the
+its word-level labels in its manifest: `spans = { PATIENT = "name", ID = "word", DATE = "date" }`. After the
 step's policy, and before ignores and `replace` read them, findings under those labels are
 aligned:
 
@@ -36,10 +38,16 @@ aligned:
 - one with no letter or digit, such as the `_` of `get_location`, is dropped;
 - a `name` that runs across punctuation is trimmed to the name: `Lev Upton, born` is
   `Lev Upton`. `Upton, Lev` is one name, and a finding with no capitalized word is not
-  trimmed.
+  trimmed;
+- a `name` leaves out the title it opens with, such as `Dr.`, `Mr.`, `Mrs.`, `Ms.`, `Mx.` or
+  `Prof.`, and one made only of titles, greetings and filler words, such as `Hi`, `Yeah` or
+  `Uh`, is dropped. A capitalized filler word right after a title is a surname: `Dr. Oh`;
+- a `date` that starts or ends inside an ISO 8601 calendar date or timestamp covers the whole
+  of it, and one made only of weekday names, such as `Tuesdays`, is dropped.
 
 Every other finding keeps its exact span: a `patterns` regex's `value` group, a label
-without a declared span, and a finding carrying its own `replacement`.
+without a declared span, and a finding carrying its own `replacement`. Only the title is left
+out of any finding whose label has a `name` rule.
 
 See the annotated [workflow](workflow.yaml), [ignore file](.oneanonymizer-ignore.yaml),
 [replacement map](replacement-map.json), [plugin manifest](oneanonymizer-plugin.toml)
@@ -54,9 +62,11 @@ its label's rule in the workflow's top-level `replace:` map, then scans the rewr
 with the same workflow. A workflow without `replace:` scans as before. Rules, by `with`:
 
 - `name`: a fake person. The full name, `Last, First` and each part alone share the
-  fake's matching parts. A word spelled out letter by letter gets a fake word spelled out.
+  fake's matching parts. A word spelled out letter by letter gets one fake word spelled out.
+  A title before the name stays as written: `Dr. Vance` becomes `Dr. Fenwick`.
 - `date`, `phone`, `email`: another date, a `555-01xx` number, or an address at
-  `example.com`.
+  `example.com`. An ISO 8601 timestamp becomes another of the same format: its date and time
+  change, and its precision and zone designator stay.
 - `digits`: as many other digits, written or said aloud as the original is.
 - `pattern`: a fresh text of the `generate` regex. Every repetition in `generate` must be
   bounded. A class with printable ASCII members draws only those, so `\d` writes `0-9`.
@@ -96,10 +106,10 @@ Built-in steps:
   and `settings` is sent with each detect request.
 - `spoken` takes no settings and finds values said aloud with no known value:
   `SPOKEN_DATE`, `SPOKEN_PHONE` (seven or ten digits, or eleven starting with one),
-  `SPOKEN_IDENTIFIER` (any other run of six to fifteen digits), `SPELLED_OUT` (three or
-  more single letters in a row) and `SPOKEN_EMAIL` (words, `at`, and a domain said with
+  `SPOKEN_IDENTIFIER` (any other run of six to fifteen digits, and a run said one digit at a
+  time that goes on past a date), `SPELLED_OUT` (three or more single letters in a row) and `SPOKEN_EMAIL` (words, `at`, and a domain said with
   `dot` ending in a domain ending such as `com`). A single number word, a single letter
-  and `at` outside an address are no finding.
+  and `at` outside an address are no finding, and no finding crosses a line break.
 - In `patterns` regexes, a group named `value` is the finding.
 - `known-values` with `with: {forms: true}` finds every form of each real value in scans
   too. `replace` always does. `replace --known-values FILE` gives each real value it
@@ -110,7 +120,8 @@ replaces the finding ahead of the label's rule.
 
 The replacement map is flat JSON from real to fake. It is read when it exists and written
 with each new pair. A deleted value is recorded as `[removed]`, which is never written into
-text, so a `token` rule or a plugin replacement of `[removed]` is refused. Fakes in the map are no finding, nor is text made only of fakes. A value the map
+text, so a `token` rule or a plugin replacement of `[removed]` is refused. Fakes in the map are no finding, nor is text made only of fakes, in `replace` and in
+`scan --replacement-map`. A value the map
 holds as real is still a finding wherever it appears, even in a fake. A fake that a new real
 value would make ambiguous is replaced by a fresh one. `oneanonymizer fakes
 --replacement-map PATH` prints each fake once, and `scan --replacement-map` and `ignores
@@ -585,9 +596,14 @@ It prints the remaining finding as a JSON line with its `reason`, then
             "const": "word"
           },
           {
-            "description": "A person's name: whole words, without what follows it across punctuation.",
+            "description": "A person's name: whole words, without what follows it across punctuation or a title\nbefore it, and never titles, greetings or filler words alone.",
             "type": "string",
             "const": "name"
+          },
+          {
+            "description": "A date: whole words and whole ISO 8601 dates and timestamps, never weekday names alone.",
+            "type": "string",
+            "const": "date"
           }
         ]
       },

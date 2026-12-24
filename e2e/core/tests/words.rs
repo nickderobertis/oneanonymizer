@@ -1,5 +1,6 @@
-//! Findings a plugin reports in pieces of words, made whole before `scan` or `replace` uses
-//! them, and findings that are partial by design, kept exact.
+//! What `scan` and `replace` make of the findings a model reports, a plugin standing in for the
+//! model: pieces made whole, words that name no one dropped, accepted fakes masked for the
+//! steps after them, and findings that are partial by design kept exact.
 // llmlint: ignore-block[binary_e2e_is_its_own_crate] Aligning spans is SDK logic driven through the built command, as replace.rs is, so an SDK-only change must reach these journeys in the shared fixture suite.
 use serde_json::{Value, json};
 use std::{
@@ -12,8 +13,8 @@ use tempfile::TempDir;
 const MANIFEST: &str = r#"name = "pieces"
 version = "1.0.0"
 protocols = [1]
-labels = ["PATIENT", "HCW", "HOSPITAL", "ID", "EXACT"]
-spans = { PATIENT = "name", HCW = "name", HOSPITAL = "word", ID = "word" }
+labels = ["PATIENT", "HCW", "HOSPITAL", "ID", "DATE", "EXACT"]
+spans = { PATIENT = "name", HCW = "name", HOSPITAL = "word", ID = "word", DATE = "date" }
 command = ["python", "adapter.py"]
 [install]
 python = "3.12"
@@ -73,6 +74,7 @@ impl Repo {
                 "replace": {
                     "PATIENT": {"with": "name"},
                     "HCW": {"with": "name"},
+                    "DATE": {"with": "date"},
                     "ID": {"with": "pattern", "generate": "[0-9]{9}"},
                     "HOSPITAL": {"with": "token", "token": "site"},
                     "EXACT": {"with": "token", "token": "exactly"}
@@ -455,6 +457,409 @@ fn a_regex_with_a_value_group_keeps_the_prefix_around_its_capture() {
     assert_eq!(
         repo.read("note.txt"),
         format!("see rec_{} today\n", map["ABC123"])
+    );
+}
+
+/// Identifiers found by a regex, then a step standing in for the model, which `needs` it. That
+/// step reports a whole identifier it can read, and any run of masks.
+fn identifiers_then_model(repo: &Repo) {
+    repo.write(
+        "ids.yaml",
+        &json!({
+            "schema_version": 1,
+            "steps": {
+                "ids": {"uses": "patterns", "with": {"regexes": [
+                    {"regex": r"\bconv_(?P<value>[a-z0-9]+)", "label": "CONVERSATION_ID"}
+                ]}},
+                "model": {"uses": "pieces", "needs": ["ids"], "with": {
+                    "record": repo.root().join("received.json"),
+                    "markers": [piece("ID", "conv_[a-z0-9]+"), piece("EXACT", r"\*+")]
+                }}
+            },
+            "replace": {
+                "CONVERSATION_ID": {"with": "pattern", "generate": "[a-z0-9]{12}"},
+                "ID": {"with": "pattern", "generate": "[A-Z0-9]{9}"},
+                "EXACT": {"with": "pattern", "generate": "[a-z0-9]{12}"}
+            }
+        })
+        .to_string(),
+    );
+}
+/// `scan` of `id.txt` with `flags`, and the text its second step received.
+fn scan_identifiers(repo: &Repo, flags: &[&str]) -> (Output, String) {
+    let _ = std::fs::remove_file(repo.root().join("received.json"));
+    let mut args = vec![
+        "scan",
+        "--workflow",
+        "ids.yaml",
+        "--format",
+        "json",
+        "id.txt",
+    ];
+    args.extend(flags);
+    let out = repo.cli(&args);
+    let received: Value = serde_json::from_str(&repo.read("received.json")).unwrap();
+    (out, text(&received["text"]))
+}
+
+#[test]
+fn accepted_fakes_are_masked_for_the_steps_that_need_theirs_and_other_values_reported() {
+    let repo = Repo::new();
+    identifiers_then_model(&repo);
+    repo.write("id.txt", "conversation_id: conv_qrs123tuv456\n");
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "ids.yaml",
+        "--replacement-map",
+        "map.json",
+        "id.txt",
+    ]);
+    assert_exit(&out, 0);
+    let fake = repo.map()["qrs123tuv456"].clone();
+    let rewritten = repo.read("id.txt");
+    assert_eq!(rewritten, format!("conversation_id: conv_{fake}\n"));
+    let sync = repo.cli(&[
+        "ignores",
+        "--ignores-path",
+        "fakes.yaml",
+        "sync",
+        "--replacement-map",
+        "map.json",
+    ]);
+    assert_exit(&sync, 0);
+
+    let by_ignores = ["--ignores-path", "fakes.yaml"];
+    let by_map = ["--replacement-map", "map.json"];
+    let by_both = [by_ignores, by_map].concat();
+    let masked = "conversation_id: conv_************\n";
+    for flags in [&by_ignores[..], &by_map, &by_both] {
+        let (out, received) = scan_identifiers(&repo, flags);
+        assert_exit(&out, 0);
+        assert_eq!(rows(&out), Vec::<Value>::new(), "{flags:?}");
+        assert_eq!(received, masked, "{flags:?}");
+    }
+
+    // A value nothing accepts is reported by the step that finds it, and masked after it.
+    repo.write("id.txt", &format!("{rewritten}also conv_planted77\n"));
+    for flags in [&[][..], &by_ignores, &by_map, &by_both] {
+        let (out, received) = scan_identifiers(&repo, flags);
+        assert_exit(&out, 1);
+        let found: Vec<(String, String)> = rows(&out)
+            .iter()
+            .filter(|row| row["plugin"] == "patterns")
+            .map(|row| (text(&row["label"]), text(&row["value"])))
+            .collect();
+        let mut expected = vec![("CONVERSATION_ID", "planted77")];
+        if flags.is_empty() {
+            expected.insert(0, ("CONVERSATION_ID", &fake));
+        }
+        assert_eq!(found, pairs(&expected), "{flags:?}");
+        assert_eq!(received, format!("{masked}also conv_*********\n"));
+    }
+}
+
+#[test]
+fn a_date_that_cuts_an_iso_8601_token_covers_and_replaces_all_of_it() {
+    let repo = Repo::new();
+    repo.workflow(
+        &json!([
+            piece("DATE", "2026-07-14T15(?=:00:00Z)"),
+            piece("DATE", "2031-02-03T(?P<piece>04:05)"),
+            // Pieces under two labels, as a model labels a fraction an identifier.
+            piece("DATE", "2027-08-15T16(?=:17)"),
+            piece("ID", "123456"),
+            piece("DATE", "2028-(?P<piece>09)"),
+            piece("DATE", "(?P<piece>2029-10)-11"),
+            piece("DATE", "(?P<piece>20300405)T06"),
+            piece("DATE", "2032-(?P<piece>12)-01"),
+            piece("DATE", "2033-05-06T24|2016-12-31T23"),
+            // Inside a longer word it is no token, so only the word is made whole.
+            piece("DATE", "v(?P<piece>20)33-01-02"),
+        ]),
+        json!({}),
+    );
+    let note = "time: '2026-07-14T15:00:00Z'\nend 2031-02-03T04:05.\n\
+                at 2027-08-15T16:17:18.123456+05:30, on 2028-09-10 and 2029-10-11;\n\
+                compact 20300405T060708,5-0700, short 2032-12-01t07z done\n\
+                a day's end 2033-05-06T24:00:00.0Z and a leap second 2016-12-31T23:59:60Z\n";
+    let tokens = [
+        "2026-07-14T15:00:00Z",
+        "2031-02-03T04:05",
+        "2027-08-15T16:17:18.123456+05:30",
+        "2028-09-10",
+        "2029-10-11",
+        "20300405T060708,5-0700",
+        "2032-12-01t07z",
+        "2033-05-06T24:00:00.0Z",
+        "2016-12-31T23:59:60Z",
+    ];
+    repo.write("note.txt", note);
+    let expected: Vec<_> = tokens.iter().map(|token| ("DATE", *token)).collect();
+    assert_eq!(repo.scan("note.txt"), pairs(&expected));
+
+    repo.write("word.txt", "build v2033-01-02 shipped\n");
+    assert_eq!(repo.scan("word.txt"), pairs(&[("DATE", "v2033")]));
+    // In JSON, the letter of an escape is no part of the timestamp after it.
+    repo.write("note.json", r#"{"note":"from\n2026-07-14T15:00:00Z on"}"#);
+    assert_eq!(repo.scan("note.json"), pairs(&[("DATE", tokens[0])]));
+
+    assert_exit(&repo.replace(&["note.txt", "note.json"]), 0);
+    let map = repo.map();
+    assert_eq!(
+        map.keys().collect::<Vec<_>>(),
+        {
+            let mut sorted = tokens.to_vec();
+            sorted.sort_unstable();
+            sorted
+        },
+        "only whole tokens are recorded"
+    );
+    assert_eq!(repo.read("note.txt"), with_fakes(note, &map, &tokens));
+    for token in tokens {
+        assert_iso_like(token, &map[token]);
+    }
+    // The map gives the same timestamp the same fake later, though no step reports it.
+    repo.workflow(&json!([]), json!({}));
+    repo.write("later.txt", "again 2026-07-14T15:00:00Z\n");
+    assert_exit(&repo.replace(&["later.txt"]), 0);
+    assert_eq!(
+        repo.read("later.txt"),
+        format!("again {}\n", map[tokens[0]])
+    );
+}
+/// Assert `fake` is a real date, and time if any, written as `real` is, its zone unchanged.
+#[track_caller]
+fn assert_iso_like(real: &str, fake: &str) {
+    let shape = |text: &str| -> String {
+        text.chars()
+            .map(|c| if c.is_ascii_digit() { '0' } else { c })
+            .collect()
+    };
+    assert_eq!(shape(fake), shape(real));
+    let digits = |text: &str| text.replace(|c: char| !c.is_ascii_digit(), "");
+    let field = |at: std::ops::Range<usize>| digits(fake)[at].parse::<u32>().unwrap();
+    assert!((1..=12).contains(&field(4..6)) && (1..=31).contains(&field(6..8)));
+    assert_ne!(digits(fake)[..8], digits(real)[..8], "the date changes");
+    if let Some((_, time)) = real.split_once(['T', 't']) {
+        assert!(field(8..10) < 24, "{fake}");
+        assert!(digits(fake).len() < 12 || field(10..12) < 60, "{fake}");
+        let zone = time.find(['Z', 'z', '+', '-']).map_or("", |at| &time[at..]);
+        assert!(fake.ends_with(zone), "{fake} keeps {zone}");
+    }
+}
+
+#[test]
+fn a_timestamp_of_no_real_moment_is_left_and_reported_whole() {
+    let repo = Repo::new();
+    repo.workflow(&json!([piece("DATE", r"2026-\d\d-\d\dT\d\d")]), json!({}));
+    let unreal = [
+        "2026-13-40T15:00:00Z",
+        "2026-07-14T25:00Z",
+        "2026-07-14T24:30Z",
+        "2026-07-14T24:00:00.5Z",
+        "2026-07-14T15:60",
+        "2026-07-14T15:00:61Z",
+        "2026-07-14T15:00+24:00",
+        "2026-07-14T15:00-05:60",
+    ];
+    let note: String = unreal.iter().map(|value| format!("at {value}\n")).collect();
+    repo.write("note.txt", &note);
+    let out = repo.replace(&["note.txt"]);
+    assert_exit(&out, 1);
+    let left: Vec<(String, String)> = rows(&out)
+        .iter()
+        .map(|row| (text(&row["reason"]), text(&row["value"])))
+        .collect();
+    let expected = unreal.map(|value| ("under date, but no date", value));
+    assert_eq!(left, pairs(&expected));
+    assert_eq!(repo.read("note.txt"), note);
+}
+
+#[test]
+fn a_date_made_only_of_weekday_names_is_no_finding() {
+    let repo = Repo::new();
+    repo.workflow(
+        &json!([
+            piece("DATE", "Tuesdays|Thursdays|Monday(?= at)|friday"),
+            // Pieces of one weekday, and a list of them as one finding.
+            piece("DATE", "(?P<piece>Satur)day"),
+            piece("DATE", "Wednesday's|Mon, Wed and Fri"),
+            piece("DATE", r"July 9th, 1984|Sunday the ninth"),
+        ]),
+        json!({}),
+    );
+    let weekdays = "- agent: Dr. Vance sees new patients on Tuesdays and Thursdays.\n\
+                    Monday at nine, or friday, Saturday, Wednesday's slot, Mon, Wed and Fri.\n";
+    repo.write("week.txt", weekdays);
+    let scan = repo.cli(&["scan", "--workflow", "workflow.yaml", "week.txt"]);
+    assert_exit(&scan, 0);
+    assert_exit(&repo.replace(&["week.txt"]), 0);
+    assert_eq!(repo.read("week.txt"), weekdays);
+
+    let dated = "Back on Tuesdays, born July 9th, 1984, and Thursdays.\n";
+    repo.write("dated.txt", dated);
+    assert_eq!(repo.scan("dated.txt"), pairs(&[("DATE", "July 9th, 1984")]));
+    assert_exit(&repo.replace(&["dated.txt"]), 0);
+    assert_eq!(
+        repo.read("dated.txt"),
+        with_fakes(dated, &repo.map(), &["July 9th, 1984"])
+    );
+    // A weekday beside any other word is still a finding.
+    repo.write("beside.txt", "Sunday the ninth\n");
+    assert_eq!(
+        repo.scan("beside.txt"),
+        pairs(&[("DATE", "Sunday the ninth")])
+    );
+}
+
+#[test]
+fn a_name_rule_keeps_the_title_a_name_opens_with() {
+    let repo = Repo::new();
+    let titled = [
+        ("Dr. ", "Vance"),
+        ("Mr. ", "Halvorsen"),
+        ("Mrs. ", "Lindqvist"),
+        ("Ms. ", "Okafor"),
+        ("Mx. ", "Tremblay"),
+        ("Prof. ", "Castellan"),
+        ("DR ", "MARCHETTI"),
+        ("Prof. Dr. ", "Ingrid Solberg"),
+        ("Mr. and Mrs. ", "Abernathy"),
+    ];
+    let markers: Vec<Value> = titled
+        .iter()
+        .map(|(title, name)| piece("HCW", &format!("{title}{name}").replace('.', "\\.")))
+        .collect();
+    repo.workflow(&json!(markers), json!({}));
+    let note: String = titled
+        .iter()
+        .map(|(title, name)| format!("- agent: {title}{name} is in.\n"))
+        .collect();
+    repo.write("note.txt", &note);
+    let names = titled.map(|(_, name)| name);
+    let expected: Vec<_> = names.iter().map(|name| ("HCW", *name)).collect();
+    assert_eq!(repo.scan("note.txt"), pairs(&expected));
+
+    assert_exit(&repo.replace(&["note.txt"]), 0);
+    let map = repo.map();
+    assert_eq!(repo.read("note.txt"), with_fakes(&note, &map, &names));
+    let recorded: Vec<&String> = map.keys().collect();
+    let mut words: Vec<&str> = names.to_vec();
+    words.extend(["Ingrid", "Solberg"]);
+    words.sort_unstable();
+    assert_eq!(recorded, words, "no title is recorded");
+
+    // An ignore written for the name with its title still accepts it, and one written for
+    // the name alone accepts it under a title.
+    repo.write("one.txt", "Dr. Vance is in.\n");
+    for value in ["Dr. Vance", "Vance"] {
+        repo.write(
+            "reviewed.yaml",
+            &json!({"schema_version": 1, "ignores": [{"value": value, "reason": "reviewed"}]})
+                .to_string(),
+        );
+        let out = repo.cli(&[
+            "scan",
+            "--ignores-path",
+            "reviewed.yaml",
+            "--workflow",
+            "workflow.yaml",
+            "one.txt",
+        ]);
+        assert_exit(&out, 0);
+    }
+}
+
+#[test]
+fn a_title_stays_whatever_step_or_known_value_brings_the_name() {
+    let repo = Repo::new();
+    repo.write(
+        "workflow.yaml",
+        &json!({
+            "schema_version": 1,
+            "steps": {"people": {"uses": "patterns", "with": {"regexes": [
+                {"regex": r"(?:Dr|Ms)\. \w+|Prof\.", "label": "HCW"}
+            ]}}},
+            "replace": {"HCW": {"with": "name"}}
+        })
+        .to_string(),
+    );
+    repo.write("real.txt", "Dr. Ada Quillfeather\n");
+    let note = "Dr. Vance, Ms. Okafor.\nDr. Ada Quillfeather and Dr. Halvorsen.\n";
+    repo.write("note.txt", note);
+    let known = ["--known-values", "real.txt"];
+    assert_exit(&repo.replace(&["note.txt", known[0], known[1]]), 0);
+    let map = repo.map();
+    assert!(!map.contains_key("Dr."), "{map:?}");
+    let full = &map["Dr. Ada Quillfeather"];
+    assert_eq!(*full, format!("Dr. {} {}", map["Ada"], map["Quillfeather"]));
+    assert_eq!(
+        repo.read("note.txt"),
+        with_fakes(
+            note,
+            &map,
+            &["Dr. Ada Quillfeather", "Vance", "Okafor", "Halvorsen"]
+        )
+    );
+
+    // A regex that finds a title alone is reported as no name, never written over.
+    repo.write("title.txt", "Prof. nobody\n");
+    let out = repo.replace(&["title.txt"]);
+    assert_exit(&out, 1);
+    assert_eq!(rows(&out)[0]["reason"], "under name, but no person's name");
+    assert_eq!(repo.read("title.txt"), "Prof. nobody\n");
+}
+
+#[test]
+fn a_name_made_only_of_titles_greetings_or_fillers_is_no_finding() {
+    let repo = Repo::new();
+    repo.write(
+        "workflow.yaml",
+        &json!({
+            "schema_version": 1,
+            "steps": {
+                "kept": {"uses": "patterns", "with": {"regexes": [
+                    {"regex": "Vance", "label": "KEEP"}
+                ]}},
+                "model": {"uses": "pieces", "needs": ["kept"], "with": {"markers": [
+                    piece("HCW", "Hi|Yeah, uh|Uh|Good morning|Thank you|Dr(?=\\. \\*)"),
+                    piece("HCW", "(?P<piece>Hel)lo"),
+                    piece("HCW", "Mr\\. \\*+"),
+                    piece("PATIENT", "Wren Tolliver"),
+                    piece("HCW", "Dr\\. Oh|(?<=Ms\\. )So"),
+                ]}}
+            },
+            "replace": {
+                "KEEP": {"with": "keep"},
+                "HCW": {"with": "name"},
+                "PATIENT": {"with": "name"}
+            }
+        })
+        .to_string(),
+    );
+    let call = "- caller: Hi, this is about my bill.\n- agent: Good morning. Thank you.\n\
+                - caller: Yeah, uh, Hello? Uh, Dr. Vance or Mr. Vance.\n";
+    repo.write("call.txt", call);
+    let scan = repo.cli(&["scan", "--workflow", "workflow.yaml", "call.txt"]);
+    assert_exit(&scan, 0);
+    assert_eq!(
+        String::from_utf8_lossy(&scan.stdout).trim_end(),
+        "0 finding(s) in 1 source(s)"
+    );
+
+    // Real names in the same call are found; after a title, a filler word is a surname.
+    let named = format!("{call}- caller: Hi, Wren Tolliver for Dr. Oh and Ms. So.\n");
+    repo.write("named.txt", &named);
+    assert_eq!(
+        repo.scan("named.txt"),
+        pairs(&[("PATIENT", "Wren Tolliver"), ("HCW", "Oh"), ("HCW", "So")])
+    );
+    assert_exit(&repo.replace(&["named.txt", "call.txt"]), 0);
+    assert_eq!(repo.read("call.txt"), call);
+    assert_eq!(
+        repo.read("named.txt"),
+        with_fakes(&named, &repo.map(), &["So", "Oh", "Wren Tolliver"])
     );
 }
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]

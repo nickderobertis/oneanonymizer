@@ -27,6 +27,11 @@ ignores:
     plugins: [stanford]
     paths: ["fixtures/patients/**", "tests/data/x12/**"]
     reason: "billing and drug codes, claim and control numbers, and fragments of the fixtures' fake numbers"
+  - pattern: '^[A-Z]\d{2}\.\d{1,4}$'
+    labels: [ID]
+    plugins: [stanford]
+    paths: ["fixtures/patients/**"]
+    reason: "ICD-10 diagnosis codes, public codes the model flags once the fakes around them are masked"
   - pattern: '^[A-Z]+( [A-Z]+)*(\*[A-Z]+)?$'
     labels: [HCW, HOSPITAL, PATIENT]
     plugins: [stanford]

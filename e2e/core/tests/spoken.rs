@@ -1221,4 +1221,145 @@ fn known_values_are_found_in_written_runs_and_spellings_and_left_when_their_fake
     );
     assert_eq!(unsayable.read("call.txt"), call);
 }
+
+#[test]
+fn a_run_of_single_digits_longer_than_a_date_is_one_identifier() {
+    let repo = Repo::new();
+    repo.write("workflow.yaml", &spoken_workflow().to_string());
+    let runs = [
+        "two two one, nine zero four, seven one six",
+        // Fewer digits than an identifier has alone, and more.
+        "three five zero eight, two",
+        "oh three oh five one nine eight oh, four one five, two two one, nine zero four, six",
+    ];
+    let born = "oh four one two nineteen eighty-one";
+    for run in runs {
+        let call = format!(
+            "- caller: It's X Q T, {run}.\n- agent: And the birth date?\n- caller: {born}.\n"
+        );
+        repo.write("call.txt", &call);
+        let _ = std::fs::remove_file(repo.root().join("map.json"));
+        let args = ["--workflow", "workflow.yaml", "call.txt"];
+        let expected = [
+            ("SPELLED_OUT", "X Q T"),
+            ("SPOKEN_IDENTIFIER", run),
+            ("SPOKEN_DATE", born),
+        ]
+        .map(|(label, value)| (label.to_owned(), value.to_owned()));
+        assert_eq!(repo.scan(&args), expected);
+
+        repo.replace(&args);
+        let rewritten = repo.read("call.txt");
+        let lines: Vec<&str> = rewritten.lines().collect();
+        let fake = lines[0].split_once(", ").unwrap().1.trim_end_matches('.');
+        assert_eq!(said_digits(fake), said_digits(&repo.map()[run]));
+        assert_eq!(said_digits(fake).len(), said_digits(run).len());
+        assert_ne!(said_digits(fake), said_digits(run));
+        assert_eq!(lines[1], "- agent: And the birth date?");
+        assert_eq!(lines[2], format!("- caller: {}.", repo.map()[born]));
+    }
+
+    // A birth date said before a phone number, together too long for an identifier, stays one.
+    let date = "oh three oh five one nine eight oh";
+    let phone = "four one five, five five five, oh one two three";
+    repo.write("call.txt", &format!("{date}, {phone}\n"));
+    assert_eq!(
+        repo.scan(&["--workflow", "workflow.yaml", "call.txt"]),
+        [("SPOKEN_DATE", date), ("SPOKEN_PHONE", phone)]
+            .map(|(label, value)| (label.to_owned(), value.to_owned()))
+    );
+}
+
+#[test]
+fn spoken_values_on_adjacent_lines_are_found_and_replaced_each_on_its_own() {
+    let repo = Repo::new();
+    repo.write("workflow.yaml", &spoken_workflow().to_string());
+    let letters = "X Q T";
+    let email = "r o s a l i n d, dot pemberwick, at hotmail dot com";
+    let text = format!("- It's {letters}.\n- {email}.\n- nine zero four,\n- seven one six.\n");
+    repo.write("call.txt", &text);
+    // YAML lines are the document's structure, and JSON writes a line break as an escape.
+    repo.write("call.yaml", &text);
+    repo.write("call.json", &json!({"turns": text}).to_string());
+    let expected = [("SPELLED_OUT", letters), ("SPOKEN_EMAIL", email)]
+        .map(|(label, value)| (label.to_owned(), value.to_owned()));
+    for file in ["call.txt", "call.yaml", "call.json"] {
+        assert_eq!(
+            repo.scan(&["--workflow", "workflow.yaml", file]),
+            expected,
+            "{file}"
+        );
+    }
+    repo.replace(&[
+        "--workflow",
+        "workflow.yaml",
+        "call.txt",
+        "call.yaml",
+        "call.json",
+    ]);
+    let rewritten = repo.read("call.txt");
+    let lines: Vec<&str> = rewritten.lines().collect();
+    let fake_letters = lines[0]
+        .strip_prefix("- It's ")
+        .unwrap()
+        .trim_end_matches('.');
+    let fake_email = lines[1].strip_prefix("- ").unwrap().trim_end_matches('.');
+    assert!(spelled(fake_letters) && fake_letters != letters);
+    let map = repo.map();
+    assert_eq!(said_email(fake_email), said_email(&map[email]));
+    assert_ne!(said_email(fake_email), said_email(email));
+    assert_eq!(lines[2..], ["- nine zero four,", "- seven one six."]);
+    assert_eq!(repo.read("call.yaml"), rewritten);
+    let document: Value = serde_json::from_str(&repo.read("call.json")).unwrap();
+    assert_eq!(document["turns"], rewritten);
+}
+
+#[test]
+fn a_spelled_run_is_one_value_and_a_lone_letter_elsewhere_stays() {
+    let repo = Repo::new();
+    repo.write("workflow.yaml", &spoken_workflow().to_string());
+    for run in ["X Q T", "b-r-e-k", "W, O, L, V"] {
+        let _ = std::fs::remove_file(repo.root().join("map.json"));
+        let call = |said: &str| {
+            format!("- caller: It's {said}.\n- caller: T shirts and vitamin B are fine, X.\n")
+        };
+        repo.write("call.txt", &call(run));
+        let args = ["--workflow", "workflow.yaml", "call.txt"];
+        assert_eq!(
+            repo.scan(&args),
+            [("SPELLED_OUT".to_owned(), run.to_owned())]
+        );
+        repo.replace(&args);
+        let map = repo.map();
+        assert!(
+            map.keys().all(|real| real.chars().count() > 1),
+            "no letter is a value: {map:?}"
+        );
+        let rewritten = repo.read("call.txt");
+        let fake = rewritten
+            .lines()
+            .next()
+            .unwrap()
+            .strip_prefix("- caller: It's ")
+            .unwrap()
+            .trim_end_matches('.');
+        assert_eq!(rewritten, call(fake), "only the run changes");
+        // One letter at a time, in the run's own case and spacing.
+        let gap = &run[1..run.len() - 1]
+            .split(char::is_alphabetic)
+            .next()
+            .unwrap();
+        let mut spelling = map[run].to_lowercase();
+        if run.starts_with(char::is_uppercase) {
+            spelling = spelling.to_uppercase();
+        }
+        let letters: Vec<String> = spelling.chars().map(String::from).collect();
+        assert_eq!(fake, letters.join(gap));
+        assert_ne!(fake, run);
+        // Later files spell the same fake.
+        repo.write("call.txt", &call(run));
+        repo.replace(&args);
+        assert_eq!(repo.read("call.txt"), rewritten);
+    }
+}
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
