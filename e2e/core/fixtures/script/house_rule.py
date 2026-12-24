@@ -2,8 +2,13 @@
 
 Its one optional argument breaks the handshake, which comes before any settings:
 `protocol-2` offers only protocol 2, and `empty-label` declares an empty label.
+
+The `log` setting appends each text it reads to that file, as JSON lines. `grudge` names a
+`regex` and a `file`: the first text the regex matches is kept in the file, and that text alone
+is found from then on.
 """
 import json
+import pathlib
 import re
 import sys
 import time
@@ -28,8 +33,19 @@ for line in sys.stdin:
             continue
         if mode == "timeout":
             time.sleep(30)
+        if "log" in settings:
+            with open(settings["log"], "a", encoding="utf-8") as log:
+                print(json.dumps(request["text"]), file=log)
+        markers = list(settings.get("markers", []))
+        if "grudge" in settings:
+            held = pathlib.Path(settings["grudge"]["file"])
+            match = re.search(settings["grudge"]["regex"], request["text"])
+            if match and not held.exists():
+                held.write_text(match.group(), encoding="utf-8")
+            if held.exists():
+                markers.append(dict(text=held.read_text(encoding="utf-8")))
         findings = []
-        for marker in settings.get("markers", []):
+        for marker in markers:
             for match in re.finditer(re.escape(marker["text"]), request["text"]):
                 finding = dict(start=match.start(), end=match.end(), label=marker.get("label", "HOUSE"), score=1.0)
                 if "replacement" in marker:
