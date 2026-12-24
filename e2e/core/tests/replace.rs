@@ -2999,6 +2999,27 @@ fn a_labelled_fake_of_any_kind_is_drawn_again() {
 }
 
 #[test]
+fn a_finding_that_only_adjoins_a_fake_has_it_drawn_again() {
+    for (regex, text) in [
+        ("Avery(?P<value>'s)", "See Wren's chart.\n"),
+        ("(?P<value>x-)Avery", "See x-Wren there.\n"),
+    ] {
+        let repo = Repo::new();
+        repo.draw.set(Some("Avery,Blair"));
+        let mut workflow = labelling_workflow(json!({}));
+        workflow["steps"]["beside"] = json!({"uses": "patterns", "with": {
+            "regexes": [{"regex": regex, "label": "PATIENT"}]
+        }});
+        repo.workflow("workflow.yaml", workflow);
+        repo.write("note.md", text);
+        assert_exit(&replace_files(&repo, &["note.md"]), 0);
+        assert_eq!(repo.read("note.md"), text.replace("Wren", "Blair"));
+        assert_eq!(repo.map(), map_of(&[("Wren", "Blair")]));
+        assert_eq!(scans(&repo).len(), 3);
+    }
+}
+
+#[test]
 fn a_real_value_left_beside_no_fake_is_refused_without_a_redraw() {
     // `Mapleton` was there to find all along; `Then` stands one space from the fake.
     for marker in ["Mapleton", "Then"] {
@@ -3062,6 +3083,40 @@ fn a_fake_still_labelled_after_the_bounded_redraws_is_refused() {
     assert_eq!(repo.read("note.md"), "[x] came.\n");
     assert_eq!(repo.map(), map_of(&[("QX-1", "[x]")]));
     assert_eq!(self::scans(&repo).len(), 2);
+}
+
+#[test]
+fn a_name_that_cannot_be_redrawn_whole_keeps_every_fake_it_had() {
+    // The map holds every given name but `Avery`, so only the family name has another fake.
+    let given = "Blair Calla Darcy Elian Faye Gideon Halle Ivo Juno Kai Lorna Milo Nadia Orrin Pia \
+        Quinn Rhea Soren Tamsin Ulric Vera Wren Xavi Yara Zane Bryn Cleo Dov Esme Finn Greta Hugo \
+        Isla Jory Kira Lev Mira Noel Opal";
+    let mut map: BTreeMap<String, String> = given
+        .split_whitespace()
+        .enumerate()
+        .map(|(index, fake)| (format!("held-{index}"), fake.to_owned()))
+        .collect();
+    let repo = labelling_repo("Avery,Ashdown,Birchall", "Avery Ashdown called");
+    repo.write("map.json", &json!(map).to_string());
+    repo.write("note.md", "Wren Halloway called.\n");
+    repo.write("relative.md", "Halloway came.\n");
+    let out = replace_files(&repo, &["note.md", "relative.md"]);
+    assert_refused(&out, "Avery Ashdown called");
+    assert_eq!(repo.read("note.md"), "Avery Ashdown called.\n");
+    assert_eq!(repo.read("relative.md"), "Ashdown came.\n");
+    map.extend(map_of(&[
+        ("Wren", "Avery"),
+        ("Halloway", "Ashdown"),
+        ("Wren Halloway", "Avery Ashdown"),
+    ]));
+    let held = repo.map();
+    // `Wren` is real here, so the fake that was `Wren` is drawn anew or removed.
+    let stale = map.iter().find(|(_, fake)| *fake == "Wren").unwrap().0;
+    for (real, fake) in map.iter().filter(|(real, _)| *real != stale) {
+        assert_eq!(held.get(real), Some(fake), "{real}");
+    }
+    assert_eq!(held.len(), map.len());
+    assert_eq!(scans(&repo).len(), 4);
 }
 
 #[test]
