@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.4](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.3...oneanonymizer-v0.3.4) - 2026-12-24
+
+### Fixed
+
+- *(replace)* accept a name finding made only of fakes and listed filler words ([#52](https://github.com/nickderobertis/oneanonymizer/pull/52))
+
 ## [0.3.3](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.2...oneanonymizer-v0.3.3) - 2026-12-24
 
 ### Fixed
