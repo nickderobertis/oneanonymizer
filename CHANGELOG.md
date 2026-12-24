@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.7](https://github.com/nickderobertis/oneanonymizer/compare/v0.3.6...v0.3.7) - 2026-12-24
+
+### Other
+
+- updated the following local packages: oneanonymizer
+
 ## [0.3.6](https://github.com/nickderobertis/oneanonymizer/compare/v0.3.5...v0.3.6) - 2026-12-24
 
 ### Other

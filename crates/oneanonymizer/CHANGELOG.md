@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.7](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.6...oneanonymizer-v0.3.7) - 2026-12-24
+
+### Fixed
+
+- *(replace)* draw a fake again when the scan after replacing labels it ([#58](https://github.com/nickderobertis/oneanonymizer/pull/58))
+
 ## [0.3.6](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.5...oneanonymizer-v0.3.6) - 2026-12-24
 
 ### Fixed
