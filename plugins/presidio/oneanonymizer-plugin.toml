@@ -1,5 +1,5 @@
 name = "presidio"
-version = "1.0.1"
+version = "1.0.2"
 protocols = [1]
 labels = ["EMAIL", "SSN", "MRN", "PHONE", "DATE", "ADDRESS"]
 # A pattern can stop inside an ISO 8601 timestamp.

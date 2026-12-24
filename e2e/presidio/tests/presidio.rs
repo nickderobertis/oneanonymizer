@@ -1,6 +1,7 @@
 //! The presidio plugin, installed and run through the built CLI on generated exports.
 #[path = "../../../testdata/support.rs"]
 mod support;
+use std::path::Path;
 use support::{Cli, assert_success, flagged, seeds};
 
 const KINDS: [&str; 4] = ["SSN", "PHONE", "EMAIL", "ADDRESS"];
@@ -56,10 +57,10 @@ fn presidio_flags_seeded_identifiers_in_every_format_offline_and_nothing_in_clea
     let adapter = plugins.join("presidio/adapter.py");
     let fixed_manifest = std::fs::read_to_string(&manifest).unwrap();
     let fixed_adapter = std::fs::read_to_string(&adapter).unwrap();
-    std::fs::write(&manifest, fixed_manifest.replace("1.0.1", "1.0.0")).unwrap();
+    std::fs::write(&manifest, fixed_manifest.replace("1.0.2", "1.0.0")).unwrap();
     std::fs::write(
         &adapter,
-        fixed_adapter.replace("1.0.1", "1.0.0").replace(
+        fixed_adapter.replace("1.0.2", "1.0.0").replace(
             "\"findings\": detect(engine,",
             "\"findings\": detect_piece(engine,",
         ),
@@ -78,7 +79,7 @@ fn presidio_flags_seeded_identifiers_in_every_format_offline_and_nothing_in_clea
     let listed = cli.run(&exports, &["plugins", "list"]);
     assert_success(&listed);
     let status: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
-    assert_eq!(status["version"], "1.0.1");
+    assert_eq!(status["version"], "1.0.2");
     assert_eq!(status["installed"], false);
     assert_success(&cli.run(&exports, &["plugins", "install", "presidio"]));
     assert_success(&cli.run(&exports, &["plugins", "check"]));
@@ -94,6 +95,8 @@ fn presidio_flags_seeded_identifiers_in_every_format_offline_and_nothing_in_clea
         "the public suffix list is seeded into the environment at install"
     );
     let connections = support::record_connections(&data, "presidio", &mut cli);
+
+    appointments_are_no_address_and_streets_are(&cli, &exports, workflow);
 
     // Short input retains the established labels, offsets and exit semantics.
     let short = "Call (202) 555-0142.\n";
@@ -319,4 +322,60 @@ fn presidio_flags_seeded_identifiers_in_every_format_offline_and_nothing_in_clea
     for line in log.lines() {
         assert_eq!(line, "started with HTTPS_PROXY=http://127.0.0.1:9", "{log}");
     }
+}
+
+/// A time, or a number beside a doctor's title, opens no street address, and a street
+/// address is found capitalized and in lowercase.
+fn appointments_are_no_address_and_streets_are(cli: &Cli, directory: &Path, workflow: &str) {
+    let spoken = [
+        "- agent: You are booked on Tuesday at 10 AM with Dr. Brandvold.",
+        "at 3:30 pm with Dr. Ito",
+        "at 9 a.m. with dr. okafor",
+        "at 9 A.M. with Dr. Okafor",
+        "at 4 P.M. with Dr Lane",
+        "10 am fernhollow drive",
+        "you are number 12 with Dr. Brandvold",
+        "room 4 with Dr. Ito",
+        "room 4 with dr. okafor",
+        "ROOM 4 WITH DR. ITO",
+        "you are number 12 with Dr Lane",
+        "there are 3 openings before Dr. Ito",
+        "we have 3 openings Dr. Ito",
+        "be on floor 4 at St. Brannoc's",
+    ];
+    let streets = [
+        ("12 Fernhollow Drive", "12 Fernhollow Drive"),
+        ("12 Fernhollow Dr.", "12 Fernhollow Dr."),
+        ("i live at 12 fernhollow drive", "12 fernhollow drive"),
+        ("i live at 12 fernhollow dr", "12 fernhollow dr"),
+        ("i live at 12 fernhollow dr. thanks", "12 fernhollow dr."),
+        ("12 Fernhollow Dr. Springfield", "12 Fernhollow Dr."),
+        ("5 Amber Court", "5 Amber Court"),
+        ("7 Dr Brannoc St", "7 Dr Brannoc St"),
+        (
+            "at 12 Fernhollow Drive with Dr Lane at 10 AM",
+            "12 Fernhollow Drive",
+        ),
+    ];
+    let files = directory.join("appointments");
+    std::fs::create_dir(&files).unwrap();
+    std::fs::write(files.join("spoken.txt"), spoken.join("\n")).unwrap();
+    std::fs::write(
+        files.join("streets.txt"),
+        streets.map(|(line, _)| line).join("\n"),
+    )
+    .unwrap();
+    let scan = cli.scan(
+        &files,
+        &["spoken.txt", "streets.txt", "--workflow", workflow],
+    );
+    assert_eq!(scan.code, Some(1), "{}", scan.stderr);
+    let found: Vec<_> = scan
+        .findings
+        .iter()
+        .filter(|f| f.label == "ADDRESS")
+        .map(|f| (f.source.rsplit('/').next().unwrap(), f.value.as_str()))
+        .collect();
+    let expected = streets.map(|(_, address)| ("streets.txt", address));
+    assert_eq!(found, expected);
 }

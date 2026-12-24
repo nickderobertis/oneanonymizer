@@ -84,6 +84,9 @@ impl Repo {
         );
     }
     fn cli(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+    fn command(&self, args: &[&str]) -> Command {
         let path = |name: &str| self.root().join(name).to_string_lossy().into_owned();
         let mut command = Command::new(binary());
         command.current_dir(self.root()).args([
@@ -103,9 +106,8 @@ impl Repo {
         }
         command
             .args(args)
-            .env("XDG_CONFIG_HOME", self.root().join("config"))
-            .output()
-            .unwrap()
+            .env("XDG_CONFIG_HOME", self.root().join("config"));
+        command
     }
     /// The label and value of each finding `scan` prints for `path`.
     fn scan(&self, path: &str) -> Vec<(String, String)> {
@@ -1352,5 +1354,177 @@ fn a_name_holding_any_word_but_fakes_titles_and_listed_words_is_reported() {
     let out = scan_with_map(&repo, "note.txt");
     assert_exit(&out, 1);
     assert_eq!(rows(&out)[0]["value"], "Sure");
+}
+
+/// Text a `patterns` step matches first, then the plugin standing in for the model, which
+/// reports each of `names` and of `ids`, and a piece of the word `patients`.
+fn pattern_then_model(repo: &Repo, pattern: &str, names: &str, ids: &str) {
+    repo.write(
+        "workflow.yaml",
+        &json!({
+            "schema_version": 1,
+            "steps": {
+                "house": {"uses": "patterns", "with": {"regexes": [
+                    {"regex": pattern, "label": "HOUSE"}
+                ]}},
+                "model": {"uses": "pieces", "needs": ["house"], "with": {"markers": [
+                    piece("HCW", names),
+                    piece("HCW", "(?P<piece>pati)ents"),
+                    piece("ID", ids)
+                ]}}
+            },
+            "replace": {
+                "HOUSE": {"with": "token", "token": "house"},
+                "ID": {"with": "digits"},
+                "HCW": {"with": "name"}
+            }
+        })
+        .to_string(),
+    );
+}
+/// The plugin, value and start of each finding of a scan of `path` given known values.
+fn scan_known(repo: &Repo, path: &str) -> Vec<(String, String, u64)> {
+    let out = repo.cli(&[
+        "scan",
+        "--workflow",
+        "workflow.yaml",
+        "--known-values",
+        "known.txt",
+        "--format",
+        "json",
+        path,
+    ]);
+    assert_exit(&out, 1);
+    rows(&out)
+        .iter()
+        .map(|row| {
+            (
+                text(&row["plugin"]),
+                text(&row["value"]),
+                row["start"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_model_finding_on_a_lowercase_identifier_key_is_structure_and_any_other_is_reported() {
+    let repo = Repo::new();
+    repo.write("known.txt", "Marisol\n");
+    let names = r"\b(?:vars|call_2|marisol|Odalys Ramirez|Odalys)\b";
+    let ids = r"\b(?:48213377|2nd_call|member_id|Case_Notes)\b";
+    // The masked `house_key` opens its line with `*`, which YAML reads as an alias.
+    pattern_then_model(&repo, r"\bhouse_key\b", names, ids);
+
+    let structure = [
+        (
+            "case.yaml",
+            "house: plain\ncase:\n  vars:\n    call_2: {vars: 1}\n  \"call_2\": yes\n  member_id: 1\n  patients: 1\n",
+        ),
+        (
+            "case.json",
+            "{\"case\": {\"vars\": {\"call_2\": 1, \"patients\": 1}, \"list\": [{\"vars\" : null}]}}\n",
+        ),
+    ];
+    for (path, document) in structure {
+        repo.write(path, document);
+        let out = repo.cli(&["scan", "--workflow", "workflow.yaml", path]);
+        assert_exit(&out, 0);
+        let out = repo.replace(&[path]);
+        assert_exit(&out, 0);
+        assert_eq!(rows(&out), Vec::<Value>::new());
+        assert_eq!(repo.read(path), document);
+    }
+
+    let reported = [
+        (
+            "kept.yaml",
+            "vars:\n  marisol: 1\n  48213377: 1\n  2nd_call: 1\n  house_key: 1\n  Odalys Ramirez: 1\n  Odalys: 1\n  Case_Notes: 1\n  note: vars\n",
+        ),
+        (
+            "kept.json",
+            "{\"vars\": {\"marisol\": 1, \"48213377\": 1, \"2nd_call\": 1, \"house_key\": 1, \"Odalys Ramirez\": 1, \"Odalys\": 1, \"Case_Notes\": 1, \"note\": \"vars\"}}\n",
+        ),
+    ];
+    for (path, document) in reported {
+        repo.write(path, document);
+        let found = scan_known(&repo, path);
+        let of = |plugin: &str| -> Vec<&str> {
+            let mine = found.iter().filter(|(by, ..)| by == plugin);
+            mine.map(|(_, value, _)| value.as_str()).collect()
+        };
+        assert_eq!(of("patterns"), ["house_key"], "{path}");
+        assert_eq!(of("known-values"), ["marisol"], "{path}");
+        let by_model = [
+            "48213377",
+            "2nd_call",
+            "Odalys Ramirez",
+            "Odalys",
+            "Case_Notes",
+            "vars",
+        ];
+        assert_eq!(of("pieces"), by_model, "{path}");
+        let value = document.rfind("vars").unwrap() as u64;
+        assert_eq!(found.last().unwrap().2, value, "the value, not the key");
+
+        // Once `replace` records the value as real, its key is a known value too.
+        repo.replace(&[path]);
+        let fake = repo.map()["vars"].to_lowercase();
+        let replaced = repo.read(path);
+        assert_eq!(replaced.matches(&fake).count(), 2, "{replaced}");
+        assert!(!replaced.contains("vars"), "{replaced}");
+        assert!(!replaced.contains("Odalys"), "{replaced}");
+    }
+}
+
+#[test]
+fn only_a_model_label_in_a_whole_document_that_parses_drops_an_identifier_key() {
+    let repo = Repo::new();
+    let replaced = json!({"label": "HCW", "pattern": "with_own", "replacement": "other"});
+    repo.workflow(
+        &json!([piece("HCW", "vars"), piece("EXACT", "undeclared"), replaced]),
+        json!({}),
+    );
+    // `EXACT` declares no span, so its plugin is no model for it.
+    repo.write("labels.yaml", "vars: 1\nundeclared: 1\nwith_own: 1\n");
+    assert_eq!(repo.scan("labels.yaml"), pairs(&[("EXACT", "undeclared")]));
+
+    let vars = pairs(&[("HCW", "vars")]);
+    for (path, document) in [("vars.txt", "vars:\n"), ("broken.json", "{\"vars\": \n")] {
+        repo.write(path, document);
+        assert_eq!(repo.scan(path), vars, "{path}");
+    }
+
+    let scan = ["scan", "--workflow", "workflow.yaml", "--format", "json"];
+    let found = |command: &mut Command| {
+        let out = command.output().unwrap();
+        assert_exit(&out, 1);
+        let found = rows(&out);
+        let found = found
+            .iter()
+            .map(|row| (text(&row["label"]), text(&row["value"])));
+        found.collect::<Vec<_>>()
+    };
+    // A JSON leaf is a value alone, and its key is not read.
+    repo.write("leaves.json", "{\"vars\": \"vars\"}\n");
+    let leaves = [&scan[..], &["--json", "leaves.json"]].concat();
+    assert_eq!(found(&mut repo.command(&leaves)), vars);
+
+    repo.write("case.yaml", "vars:\n");
+    let stdin = std::fs::File::open(repo.root().join("case.yaml")).unwrap();
+    assert_eq!(found(repo.command(&scan).stdin(stdin)), vars);
+
+    let git = |args: &[&str]| {
+        let mut command = Command::new("git");
+        command.current_dir(repo.root()).args(args);
+        assert_exit(&command.output().unwrap(), 0);
+    };
+    let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+    git(&["init", "--quiet"]);
+    git(&["add", "case.yaml"]);
+    git(&[&identity[..], &["commit", "--quiet", "-m", "base"]].concat());
+    let diff = [&scan[..], &["--git-diff", "HEAD"]].concat();
+    repo.write("case.yaml", "vars:\nother:\n  vars:\n");
+    assert_eq!(found(&mut repo.command(&diff)), vars);
 }
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]

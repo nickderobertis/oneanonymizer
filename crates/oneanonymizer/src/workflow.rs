@@ -15,7 +15,8 @@ use anyhow::{Context, Result, ensure};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -730,10 +731,23 @@ fn known_hits(
     }
 }
 
+/// Where `input`, a whole YAML or JSON file, writes a mapping key as a lowercase identifier.
+/// Text that does not parse has no keys to tell apart.
+fn identifier_keys(input: &Input) -> HashSet<Range<usize>> {
+    let (Source::Path(path), None) = (&input.source, input.line) else {
+        return HashSet::new();
+    };
+    structured::Format::of(path)
+        .and_then(|format| structured::identifier_keys(format, &input.text).ok())
+        .unwrap_or_default()
+}
+
+/// What `step` finds in `inputs`, the `originals` with its dependencies' findings masked.
 fn run_step(
     root: &Path,
     settings: &Settings,
     step: &GraphStep,
+    originals: &[Input],
     inputs: &[Input],
     known: &[KnownValue],
     mode: Mode,
@@ -855,8 +869,9 @@ fn run_step(
             let plugin = available
                 .get(&reference.name)
                 .context("plugin disappeared after validation")?;
+            let spans = &plugin.manifest.spans;
             let mut session = Session::start(root, settings, plugin)?;
-            for (index, input) in inputs.iter().enumerate() {
+            for (index, (input, original)) in inputs.iter().zip(originals).enumerate() {
                 let mut detected: Vec<Detected> = session
                     .detect(
                         input,
@@ -872,7 +887,21 @@ fn run_step(
                     .collect();
                 // Before joining, so a finding the policy drops lends no word its label.
                 detected.retain(reported);
-                findings.extend(words::align(&input.text, detected, &plugin.manifest.spans));
+                if detected.is_empty() {
+                    continue;
+                }
+                // Read from the original, since a mask can leave a document that does not parse.
+                let keys = identifier_keys(original);
+                // A plugin is a model for the labels it declares `spans` for, and what a model
+                // finds over exactly such a key is the document's structure.
+                let kept = |d: &Detected| {
+                    let f = &d.finding;
+                    !(spans.contains_key(&f.label) && keys.contains(&(f.start..f.end)))
+                };
+                // Aligning cuts `call_2` to `2`, and widens a piece of `vars` to all of it.
+                detected.retain(kept);
+                let aligned = words::align(&input.text, detected, spans);
+                findings.extend(aligned.into_iter().filter(kept));
             }
             session.shutdown()?;
         }
@@ -947,7 +976,7 @@ pub(crate) fn execute(
                     .collect();
                 let sender = sender.clone();
                 scope.spawn(move || {
-                    let result = run_step(root, settings, step, &masked, known, mode)
+                    let result = run_step(root, settings, step, inputs, &masked, known, mode)
                         .and_then(|found| StepFindings::sort(found, ignores, &workflow.rules));
                     let _ = sender.send((id, result));
                 });
