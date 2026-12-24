@@ -85,6 +85,8 @@ with the same workflow. A workflow without `replace:` scans as before. Rules, by
 - `date`, `phone`, `email`: another date, a `555-01xx` number, or an address at
   `example.com`. An ISO 8601 timestamp becomes another of the same format: its date and time
   change, and its precision and zone designator stay.
+  No name in a fake email is a known value, a value the run finds or one the replacement map
+  holds as an original. A mapped fake email whose name has since become one is drawn again.
 - `digits`: as many other digits, written or said aloud as the original is.
 - `pattern`: a fresh text of the `generate` regex. Every repetition in `generate` must be
   bounded. A class with printable ASCII members draws only those, so `\d` writes `0-9`.

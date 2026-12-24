@@ -42,12 +42,15 @@ fn house_rule() -> String {
 struct Repo {
     temp: TempDir,
     wait: std::cell::Cell<u64>,
+    /// The pool name every fake email that may use it draws.
+    draw: std::cell::Cell<Option<&'static str>>,
 }
 impl Repo {
     fn new() -> Self {
         Self {
             temp: tempfile::tempdir().unwrap(),
             wait: PLUGIN_WAIT_SECS.into(),
+            draw: None.into(),
         }
     }
     fn root(&self) -> &Path {
@@ -103,6 +106,10 @@ impl Repo {
                 "ONEANONYMIZER_{}",
                 key.replace('.', "_").to_uppercase()
             ));
+        }
+        // llmlint: ignore[tests_mirror_real_usage] Fakes are drawn at random and no public setting may steer them, so only this debug-build hook makes a collision certain rather than likely; the command under test is otherwise the real one.
+        if let Some(name) = self.draw.get() {
+            command.env("ONEANONYMIZER_TEST_DRAW", name);
         }
         let Some(text) = stdin else {
             return command.output().unwrap();
@@ -2535,5 +2542,244 @@ fn replacing_through_a_link_rewrites_its_target_and_keeps_the_link() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(left, ["real.md"]);
+}
+
+/// How a run comes to know that a value is real.
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    Known,
+    /// Found by a detection step, alone.
+    Found,
+    /// Found by a detection step as the family name of a full name.
+    FoundInName,
+    /// An original of the replacement map passed in.
+    Mapped,
+}
+const SOURCES: [Source; 4] = [
+    Source::Known,
+    Source::Found,
+    Source::FoundInName,
+    Source::Mapped,
+];
+
+/// Finds emails written or said aloud, and `found` as a patient.
+fn email_workflow(found: &[&str]) -> Value {
+    let values: Vec<Value> = found
+        .iter()
+        .map(|value| json!({"value": value, "label": "PATIENT"}))
+        .collect();
+    json!({
+        "schema_version": 1,
+        "steps": {
+            "said": {"uses": "spoken"},
+            "named": {"uses": "patterns", "with": {
+                "values": values,
+                "regexes": [{"regex": r"[a-z.]+\d*@[a-z.]+[a-z]", "label": "EMAIL"}]
+            }}
+        },
+        "replace": {
+            "SPOKEN_EMAIL": {"with": "email"},
+            "EMAIL": {"with": "email"},
+            "PATIENT": {"with": "name"}
+        }
+    })
+}
+/// Replace `note.md` with `map.json` and `known.txt`, asserting that nothing is left.
+#[track_caller]
+fn replace_note(repo: &Repo) {
+    let out = replace_note_in_json(repo);
+    assert_exit(&out, 0);
+    let rows = remaining(&out);
+    assert!(rows.is_empty(), "{rows:?}");
+}
+fn replace_note_in_json(repo: &Repo) -> Output {
+    repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "--known-values",
+        "known.txt",
+        "--format",
+        "json",
+        "note.md",
+    ])
+}
+fn remaining(out: &Output) -> Vec<Value> {
+    stdout(out)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|row: &Value| row.get("label").is_some())
+        .collect()
+}
+/// `text`'s letters alone, lowercase, so a name spelled out or beside digits reads as itself.
+fn letters_of(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphabetic())
+        .collect()
+}
+/// Replace `email` where every draw gives the pool's `name`: with no collision its fake has
+/// `shape`, which holds `name`, and with `name` real from each source its fake never does.
+#[track_caller]
+fn assert_fake_avoids(email: &str, name: &'static str, shape: &str) {
+    let repo = Repo::new();
+    repo.draw.set(Some(name));
+    repo.workflow("workflow.yaml", email_workflow(&[]));
+    repo.write("known.txt", "");
+    repo.write("note.md", &format!("Write to {email}, thanks.\n"));
+    replace_note(&repo);
+    let fake = repo.map()[email].clone();
+    assert!(
+        regex::Regex::new(shape).unwrap().is_match(&fake),
+        "{email} drew {fake}"
+    );
+    assert_eq!(repo.read("note.md"), format!("Write to {fake}, thanks.\n"));
+
+    for source in SOURCES {
+        let repo = Repo::new();
+        repo.draw.set(Some(name));
+        let full = format!("Dana {name}");
+        let (real, found): (&str, &[&str]) = match source {
+            Source::Known | Source::Mapped => (name, &[]),
+            Source::Found => (name, &[name]),
+            Source::FoundInName => (&full, &[&full]),
+        };
+        repo.workflow("workflow.yaml", email_workflow(found));
+        repo.write(
+            "known.txt",
+            if matches!(source, Source::Known) {
+                name
+            } else {
+                ""
+            },
+        );
+        if matches!(source, Source::Mapped) {
+            repo.write("map.json", &json!({name: "Zorin"}).to_string());
+        }
+        repo.write("note.md", &format!("Write to {email}, or ask {real}.\n"));
+        replace_note(&repo);
+        let map = repo.map();
+        let fake = &map[email];
+        assert!(
+            !letters_of(fake).contains(&name.to_lowercase()),
+            "{source:?}: {email} drew {fake}"
+        );
+        assert_ne!(fake, email);
+        assert_ne!(map[real], real);
+        let note = repo.read("note.md");
+        assert_eq!(
+            note,
+            format!("Write to {fake}, or ask {}.\n", map[real]),
+            "{source:?}"
+        );
+        // The map serves later runs.
+        replace_note(&repo);
+        assert_eq!(repo.read("note.md"), note, "{source:?}");
+        assert_eq!(repo.map(), map, "{source:?}");
+    }
+}
+
+#[test]
+fn a_fake_email_said_aloud_never_holds_a_real_family_name() {
+    for (email, shape) in [
+        (
+            "r dot smithers at mailbox dot net",
+            r"^[a-z] dot fenwick at example dot com$",
+        ),
+        (
+            "r smithers at mailbox dot net",
+            r"^[a-z] fenwick at example dot com$",
+        ),
+        (
+            "r s m i t h at mailbox dot net",
+            r"^[a-z] f e n w i c k at example dot com$",
+        ),
+    ] {
+        assert_fake_avoids(email, "Fenwick", shape);
+    }
+}
+
+#[test]
+fn a_fake_email_written_never_holds_a_real_given_name() {
+    assert_fake_avoids(
+        "r.smithers@mailbox.net",
+        "Avery",
+        r"^avery\d{1,3}@example\.com$",
+    );
+}
+
+#[test]
+fn a_fake_email_drawn_before_its_name_was_found_real_is_drawn_again() {
+    let repo = Repo::new();
+    repo.draw.set(Some("Avery"));
+    repo.workflow("workflow.yaml", email_workflow(&["Fenwick", "Avery"]));
+    // An earlier run drew `Fenwick` for the first; the second, a known value, draws `Avery`
+    // before any step has found that name. The others hold no name found here.
+    repo.write(
+        "map.json",
+        &json!({
+            "r dot smithers at mailbox dot net": "d dot fenwick at example dot com",
+            "l.park@mailbox.net": "blair7@example.com",
+            "k.moss@mailbox.net": "avery@desk.test"
+        })
+        .to_string(),
+    );
+    repo.write("known.txt", "t.quill@mailbox.net\n");
+    repo.write(
+        "note.md",
+        "Fenwick: r dot smithers at mailbox dot net. Avery: t.quill@mailbox.net, l.park@mailbox.net\n",
+    );
+    replace_note(&repo);
+    let map = repo.map();
+    let spoken = &map["r dot smithers at mailbox dot net"];
+    let written = &map["t.quill@mailbox.net"];
+    assert!(!letters_of(spoken).contains("fenwick"), "{spoken}");
+    assert!(!letters_of(written).contains("avery"), "{written}");
+    assert_eq!(map["l.park@mailbox.net"], "blair7@example.com");
+    // Not an address `email` draws, so it stays as its author wrote it.
+    assert_eq!(map["k.moss@mailbox.net"], "avery@desk.test");
+    assert_eq!(
+        repo.read("note.md"),
+        format!(
+            "{}: {spoken}. {}: {written}, blair7@example.com\n",
+            map["Fenwick"], map["Avery"]
+        )
+    );
+}
+
+#[test]
+fn an_email_whose_every_fake_holds_a_real_value_is_reported_and_left() {
+    let families = "Ashdown Birchall Calloway Dunmore Ellery Fairbank Glenholm Hartwell Ingram \
+        Jessop Kestrel Larkspur Merriweather Northcott Oakhurst Pemberton Quarrie Redfern \
+        Stanmore Thistlewood Upton Vantreight Westbrook Yardley Zephyrine Ambridge Bellamy \
+        Cresswell Delacourt Everleigh Fenwick Gallant Holloway Ivesdale Juniper Kingsley \
+        Lockridge Marlowe Netherby Ormsby";
+    let initials: Vec<String> = ('a'..='z').map(String::from).collect();
+    let suffixes: Vec<String> = (0..1000).map(|n| n.to_string()).collect();
+    let spoken = "rowan dot smithers at mailbox dot net";
+    let written = "r.smithers@post.net";
+    // Each part only one kind of fake has, so the other email is still replaced.
+    for (reals, label, left, replaced) in [
+        (families.replace(' ', "\n"), "SPOKEN_EMAIL", spoken, written),
+        (initials.join("\n"), "SPOKEN_EMAIL", spoken, written),
+        (suffixes.join("\n"), "EMAIL", written, spoken),
+    ] {
+        let repo = Repo::new();
+        repo.workflow("workflow.yaml", email_workflow(&[]));
+        repo.write("known.txt", &reals);
+        repo.write("note.md", &format!("Write to {left} or {replaced}\n"));
+        let out = replace_note_in_json(&repo);
+        assert_exit(&out, 1);
+        let rows = remaining(&out);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["label"], label);
+        assert_eq!(rows[0]["reason"], "no unused fake address was found");
+        assert_eq!(
+            repo.read("note.md"),
+            format!("Write to {left} or {}\n", repo.map()[replaced])
+        );
+    }
 }
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
