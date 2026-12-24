@@ -618,6 +618,37 @@ fn email_around(text: &str, words: &[Word], at: usize) -> Option<(usize, usize)>
     (start < at).then_some((start, at + 1 + length))
 }
 
+/// Whether `stretch`, said one digit at a time, runs on past the `dates` read in it, so that
+/// it is one longer number. One too long for an identifier is only where splitting it would
+/// leave digits that are no value of their own, as a birth date said before a phone does not.
+fn longer_than_its_dates(
+    words: &[Word],
+    stretch: &std::ops::Range<usize>,
+    dates: &[std::ops::Range<usize>],
+) -> bool {
+    let digits = |range: std::ops::Range<usize>| read(&words[range]).map(|g| digits_of(&g));
+    let one_by_one = read(&words[stretch.clone()]).is_some_and(|groups| {
+        groups
+            .iter()
+            .all(|g| matches!(g.saying, Saying::Digit(_) | Saying::Repeated { .. }))
+    });
+    if !one_by_one || dates.is_empty() || dates == [stretch.clone()] {
+        return false;
+    }
+    if digits(stretch.clone()).is_some_and(|d| IDENTIFIER_DIGITS.contains(&d.len())) {
+        return true;
+    }
+    let mut last = stretch.start;
+    dates
+        .iter()
+        .map(|date| (date.start, date.end))
+        .chain([(stretch.end, stretch.end)])
+        .any(|(start, end)| {
+            let between = std::mem::replace(&mut last, end)..start;
+            !between.is_empty() && digits(between).and_then(|d| digits_said(&d)).is_none()
+        })
+}
+
 /// Every value `text` says aloud, as byte ranges with what each is: addresses, then dates,
 /// then runs of number words, then letters spelled one by one.
 pub(crate) fn find(text: &str) -> Vec<(usize, usize, Said)> {
@@ -670,6 +701,7 @@ pub(crate) fn find(text: &str) -> Vec<(usize, usize, Said)> {
         let parted = |i: usize| {
             i == stretch.end || (split && text[words[i - 1].end..words[i].start].contains(','))
         };
+        let mut dates = Vec::new();
         let mut first = stretch.start;
         while first < stretch.end {
             let date = (first + 3..=stretch.end).rev().find(|last| {
@@ -685,9 +717,16 @@ pub(crate) fn find(text: &str) -> Vec<(usize, usize, Said)> {
                     .unwrap_or(stretch.end)
             });
             if date.is_some() {
-                claim(first..next, Said::Date, &mut taken);
+                dates.push(first..next);
             }
             first = next;
+        }
+        if longer_than_its_dates(&words, &stretch, &dates) {
+            claim(stretch, Said::Identifier, &mut taken);
+        } else {
+            for date in dates {
+                claim(date, Said::Date, &mut taken);
+            }
         }
     }
     for run in runs_in(text, &words, |i| !taken[i]) {

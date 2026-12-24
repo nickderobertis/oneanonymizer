@@ -2,6 +2,8 @@ name = "presidio"
 version = "1.0.1"
 protocols = [1]
 labels = ["EMAIL", "SSN", "MRN", "PHONE", "DATE", "ADDRESS"]
+# A pattern can stop inside an ISO 8601 timestamp.
+spans = { DATE = "date" }
 command = ["python", "adapter.py"]
 [install]
 python = "3.12"

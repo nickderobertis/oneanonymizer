@@ -1,4 +1,5 @@
-//! The shipped clinical workflow on text whose names and identifiers the model labels in pieces.
+//! The shipped plugins on text their model labels in pieces, on words it mistakes for names and
+//! dates, and on the fakes `replace` writes.
 #[path = "../../../testdata/support.rs"]
 mod support;
 use std::{collections::BTreeMap, path::Path};
@@ -61,15 +62,140 @@ fn within<'a>(findings: &'a [Finding], file: &str) -> Vec<&'a Finding> {
         .collect()
 }
 
+/// The journeys share one installation, whose packages and model weights are its slowest part.
 #[test]
-fn names_and_identifiers_the_model_labels_in_pieces_are_handled_as_whole_words() {
+fn the_shipped_plugins_findings_are_whole_words_that_name_someone_and_never_accepted_fakes() {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("data");
     let plugins = support::plugin_directory(temp.path(), &["presidio", "stanford"]);
     let cli = Cli::new(support::built_cli(), &data, temp.path()).with_plugins(&plugins);
     assert_success(&cli.run(temp.path(), &["plugins", "install", "presidio", "stanford"]));
-    let directory = temp.path().join("notes");
-    std::fs::create_dir(&directory).unwrap();
+    let directory = |name: &str| {
+        let directory = temp.path().join(name);
+        std::fs::create_dir(&directory).unwrap();
+        directory
+    };
+    names_and_identifiers_are_whole_words(&cli, &directory("notes"));
+    a_scan_accepts_the_fakes_replace_wrote(&cli, &directory("identifiers"));
+    timestamps_weekdays_titles_and_greetings_are_told_apart(&cli, &directory("calls"));
+}
+
+fn read_map(directory: &Path) -> BTreeMap<String, String> {
+    serde_json::from_value(support::read_json(&directory.join("map.json"))).unwrap()
+}
+/// `text` with each of `reals` written as the fake `map` holds for it.
+#[track_caller]
+fn with_fakes(text: &str, map: &BTreeMap<String, String>, reals: &[&str]) -> String {
+    let mut expected = text.to_owned();
+    for real in reals {
+        let fake = map
+            .get(*real)
+            .unwrap_or_else(|| panic!("{real} has no fake in {map:?}"));
+        assert!(!fake.trim().is_empty() && fake != real, "{real}: {fake}");
+        assert!(text.contains(real), "{real} is planted");
+        expected = expected.replace(real, fake);
+    }
+    expected
+}
+
+fn a_scan_accepts_the_fakes_replace_wrote(cli: &Cli, directory: &Path) {
+    std::fs::write(
+        directory.join("ids.yaml"),
+        r#"schema_version: 1
+steps:
+  ids:
+    uses: patterns
+    with: {regexes: [{regex: '\bconv_(?P<value>[a-z0-9]+)', label: CONVERSATION_ID}]}
+  stanford: {uses: stanford@1, needs: [ids]}
+replace:
+  CONVERSATION_ID: {with: pattern, generate: "[a-z0-9]{12}"}
+  ID: {with: pattern, generate: "[A-Z0-9]{9}"}
+"#,
+    )
+    .unwrap();
+    let text = "conversation_id: conv_qrs123tuv456\n";
+    std::fs::write(directory.join("id.txt"), text).unwrap();
+    let workflow = ["--workflow", "ids.yaml", "--replacement-map", "map.json"];
+    let replace = [&["replace"], &workflow[..], &["id.txt"]].concat();
+    assert_success(&cli.run(directory, &replace));
+    assert_eq!(
+        std::fs::read_to_string(directory.join("id.txt")).unwrap(),
+        with_fakes(text, &read_map(directory), &["qrs123tuv456"])
+    );
+    let ignores = directory.join("ignores.yaml");
+    let ignores = ["--ignores-path", ignores.to_str().unwrap()];
+    let sync = [
+        &["ignores"],
+        &ignores[..],
+        &["sync", "--replacement-map", "map.json"],
+    ]
+    .concat();
+    assert_success(&cli.run(directory, &sync));
+    let scan = cli.scan(directory, &[&workflow[..], &ignores, &["id.txt"]].concat());
+    assert_eq!(scan.code, Some(0), "{:?} {}", scan.findings, scan.stderr);
+}
+
+const CALLS: &str = "time: '2026-07-14T15:00:00Z'
+start: 2026-08-19T09:30:00.123456+05:30
+end: 2026-09-21T16:45:10
+- agent: Dr. Marsh sees new patients on Tuesdays and Thursdays.
+- agent: Dr. Halvorsen is in Tuesday, born July 25th 1986, back Thursdays.
+- caller: Hi, this is about my bill.
+- caller: Yeah, uh, Pia Larkspur is my name.
+Dr. Vance
+";
+fn timestamps_weekdays_titles_and_greetings_are_told_apart(cli: &Cli, directory: &Path) {
+    std::fs::write(
+        directory.join("calls.yaml"),
+        r"schema_version: 1
+steps:
+  kept: {uses: patterns, with: {regexes: [{regex: Vance, label: KEEP}]}}
+  presidio: {uses: presidio@1, needs: [kept]}
+  stanford: {uses: stanford@1, needs: [kept, presidio]}
+replace:
+  KEEP: {with: keep}
+  PATIENT: {with: name}
+  HCW: {with: name}
+  DATE: {with: date}
+",
+    )
+    .unwrap();
+    std::fs::write(directory.join("calls.txt"), CALLS).unwrap();
+    let timestamps = [
+        "2026-07-14T15:00:00Z",
+        "2026-08-19T09:30:00.123456+05:30",
+        "2026-09-21T16:45:10",
+    ];
+    // Success means the scan after replacing left no finding.
+    assert_success(&cli.run(
+        directory,
+        &[
+            "replace",
+            "--workflow",
+            "calls.yaml",
+            "--replacement-map",
+            "map.json",
+            "calls.txt",
+        ],
+    ));
+    let map = read_map(directory);
+    let mut reals = timestamps.to_vec();
+    reals.extend(["July 25th 1986", "Marsh", "Halvorsen", "Pia Larkspur"]);
+    assert_eq!(
+        std::fs::read_to_string(directory.join("calls.txt")).unwrap(),
+        with_fakes(CALLS, &map, &reals)
+    );
+    let mut recorded = reals.clone();
+    recorded.extend(["Pia", "Larkspur"]);
+    recorded.sort_unstable();
+    assert_eq!(map.keys().collect::<Vec<_>>(), recorded);
+    let shape = |text: &str| text.replace(|c: char| c.is_ascii_digit(), "0");
+    for real in timestamps {
+        assert_eq!(shape(&map[real]), shape(real));
+    }
+}
+
+fn names_and_identifiers_are_whole_words(cli: &Cli, directory: &Path) {
     let shipped = std::fs::read_to_string(support::checkout().join("workflows/clinical.yaml"))
         .unwrap()
         .replace("\r\n", "\n");
@@ -87,7 +213,7 @@ fn names_and_identifiers_the_model_labels_in_pieces_are_handled_as_whole_words()
     let mut args = vec!["--workflow", "workflow.yaml", "call.json"];
     args.extend(NOTES.iter().map(|note| note.file));
 
-    let scan = cli.scan(&directory, &args);
+    let scan = cli.scan(directory, &args);
     assert_eq!(scan.code, Some(1), "{}", scan.stderr);
     for note in &NOTES {
         let names: Vec<&str> = within(&scan.findings, note.file)
@@ -107,7 +233,7 @@ fn names_and_identifiers_the_model_labels_in_pieces_are_handled_as_whole_words()
 
     args.extend(["--replacement-map", "map.json", "--format", "json"]);
     args.insert(0, "replace");
-    let replaced = cli.run(&directory, &args);
+    let replaced = cli.run(directory, &args);
     let stdout = String::from_utf8_lossy(&replaced.stdout);
     // The clinic's name has no rule, so the tool call alone leaves findings.
     assert_eq!(replaced.status.code(), Some(1), "{stdout}");
@@ -116,17 +242,16 @@ fn names_and_identifiers_the_model_labels_in_pieces_are_handled_as_whole_words()
     assert!(left.iter().all(|f| f.label != "ID"), "{stdout}");
     assert!(!stdout.contains("found after replacing"), "{stdout}");
 
-    let map: BTreeMap<String, String> =
-        serde_json::from_value(support::read_json(&directory.join("map.json"))).unwrap();
+    let map = read_map(directory);
     for note in &NOTES {
-        let mut expected = note.text.to_owned();
-        for real in note.names.iter().chain(note.others) {
-            let fake = &map[*real];
-            assert!(!fake.trim().is_empty() && fake != real, "{real}: {fake}");
-            expected = expected.replace(real, fake);
-        }
+        let reals = [&note.names[..], note.others].concat();
         let rewritten = std::fs::read_to_string(directory.join(note.file)).unwrap();
-        assert_eq!(rewritten, expected, "{}", note.file);
+        assert_eq!(
+            rewritten,
+            with_fakes(note.text, &map, &reals),
+            "{}",
+            note.file
+        );
     }
     let call = support::read_json(&directory.join("call.json"));
     assert_eq!(call["tool"], "get_location");

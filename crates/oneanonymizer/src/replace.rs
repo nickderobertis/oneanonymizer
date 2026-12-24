@@ -1,11 +1,12 @@
 //! Replace what a workflow finds by its rules, then scan the rewritten text with it again.
 use crate::{
     DiffBase, Finding, Input, InputOptions, ReplacementMap, Settings, Source,
-    forms::{self, Form, Identity, Kind, REMOVED},
+    forms::{self, DateStyle, Form, Identity, Kind, REMOVED, Timestamp},
     generate::Rng,
     matching::normalized,
     spoken::{self, Said},
     structured::{self, Format},
+    words,
     workflow::{self, Detected, Extent, KnownValue, Mode, Origin, Rule, ValidatedWorkflow},
 };
 use anyhow::{Context, Result, ensure};
@@ -520,7 +521,8 @@ impl Book {
         self.record(word, fake.clone());
         Some(fake)
     }
-    fn fake_name(&mut self, value: &str) -> Result<String, Reason> {
+    /// A fake for `value`, a lone word of it drawn from `lone`'s list.
+    fn fake_name(&mut self, value: &str, lone: NamePart) -> Result<String, Reason> {
         // A word spelled out gets a fake word, written: each occurrence spells it again.
         if let forms::Kind::Spelled(letters) = forms::analyze(value).0 {
             let mut word = letters.as_str().chars();
@@ -536,9 +538,15 @@ impl Book {
         }
         let (name, form) = forms::parse_name(value).ok_or(Reason::NotAName)?;
         let words = name.words();
-        let mut fake = Vec::new();
-        for (index, word) in words.iter().enumerate() {
-            let part = if words.len() > 1 && index == words.len() - 1 {
+        let titles = words.iter().take_while(|w| words::is_title(w)).count();
+        if titles == words.len() {
+            return Err(Reason::NotAName);
+        }
+        let mut fake = words[..titles].to_vec();
+        for (index, word) in words.iter().enumerate().skip(titles) {
+            let part = if words.len() == 1 {
+                lone
+            } else if index == words.len() - 1 {
                 NamePart::Family
             } else {
                 NamePart::Given
@@ -556,14 +564,24 @@ impl Book {
         forms::render(&fake, form, value).ok_or(Reason::NotWritableAsName)
     }
     fn fake_date(&mut self, value: &str) -> Result<String, Reason> {
-        let (date, style) = forms::parse_date(value).ok_or(Reason::NotADate)?;
+        let timestamp = Timestamp::parse(value);
+        let (date, style) = match &timestamp {
+            Some(timestamp) => (timestamp.date(), DateStyle::Iso),
+            None => forms::parse_date(value).ok_or(Reason::NotADate)?,
+        };
         for _ in 0..256 {
             let days = 30 + self.rng.below(1471) as i64;
             let days = if self.rng.below(2) == 0 { days } else { -days };
             let Ok(candidate) = date.checked_add(jiff::Span::new().days(days)) else {
                 continue;
             };
-            let Some(fake) = forms::render(&candidate.to_string(), Form::Date(style), value) else {
+            let fake = match &timestamp {
+                Some(timestamp) => {
+                    timestamp.redrawn(candidate, |limit| self.rng.below(limit.into()) as u8)
+                }
+                None => forms::render(&candidate.to_string(), Form::Date(style), value),
+            };
+            let Some(fake) = fake else {
                 continue;
             };
             if self.free(&fake) && self.free(&candidate.to_string()) {
@@ -659,13 +677,14 @@ impl Book {
     /// A stand-in for a fake no longer usable, drawn by the kind of value it replaced.
     fn refresh(&mut self, real: &str) -> String {
         let attempt = match forms::analyze(real).0 {
-            Kind::Name(_) => self.fake_name(real).ok(),
-            Kind::Date(_) => self.fake_date(real).ok(),
+            Kind::Name(_) | Kind::Spelled(_) => self.fake_name(real, NamePart::Given).ok(),
+            Kind::Date(_) | Kind::Timestamp(_) => self.fake_date(real).ok(),
             Kind::Phone(_) => self.fake_phone(real).ok(),
             Kind::Digits(_) => self.fake_digits(real).ok(),
             Kind::Email(_) => self.fake_email(real).ok(),
-            Kind::Spelled(_) => self.fake_name(real).ok(),
-            Kind::Text if forms::parse_name(real).is_some() => self.fake_name(real).ok(),
+            Kind::Text if forms::parse_name(real).is_some() => {
+                self.fake_name(real, NamePart::Given).ok()
+            }
             Kind::Text => None,
         };
         if let Some(fake) = attempt {
@@ -810,54 +829,53 @@ fn says_real(fake: &str, aloud: &[Aloud], reals: &[forms::Matcher]) -> Result<bo
     Ok(false)
 }
 
-/// Each char range of `text` some fake from `fakes` occupies, in any form.
-fn fake_ranges(text: &str, fakes: &[forms::Matcher]) -> Result<Vec<Range<usize>>> {
-    let folded = forms::fold(text);
-    let mut ranges = Vec::new();
-    for matcher in fakes {
-        for hit in matcher.hits(text, &folded)? {
-            ranges.push(text[..hit.start].chars().count()..text[..hit.end].chars().count());
-        }
-    }
-    Ok(ranges)
+/// The fakes replacement maps hold, which are no finding wherever they are written.
+pub(crate) struct Fakes {
+    /// Normalized: a fake is one wherever a step finds exactly it, even inside a word.
+    whole: BTreeSet<String>,
+    matchers: Vec<forms::Matcher>,
 }
-
-/// What a scan finds that a replacement must answer: no fake from the map, nothing made
-/// only of fakes, and nothing a `keep` rule leaves alone, each with its value read from the
-/// unmasked text.
-fn answerable(
-    workflow: &ValidatedWorkflow,
-    book: &Book,
-    inputs: &[Input],
-    detected: Vec<Detected>,
-) -> Result<Vec<Detected>> {
-    let fake_texts: BTreeSet<&String> = book
-        .entries
-        .values()
-        .filter(|fake| fake.as_str() != REMOVED)
-        .collect();
-    // A fake is one wherever a step finds exactly it, even inside a word.
-    let whole_fakes: BTreeSet<String> = fake_texts.iter().map(|f| normalized(f)).collect();
-    let fakes = fake_texts
-        .into_iter()
-        .map(|fake| forms::Matcher::new(fake, None))
-        .collect::<Result<Vec<_>>>()?;
-    let mut covered: BTreeMap<String, Vec<Range<usize>>> = BTreeMap::new();
-    let mut texts: BTreeMap<String, Vec<char>> = BTreeMap::new();
-    for input in inputs {
-        let source = input.source.as_str().into_owned();
-        covered.insert(source.clone(), fake_ranges(&input.text, &fakes)?);
-        texts.insert(source, input.text.chars().collect());
+/// One input's characters, and each range of them a fake occupies, in any form.
+struct FakeText {
+    chars: Vec<char>,
+    covered: Vec<Range<usize>>,
+}
+impl Fakes {
+    pub(crate) fn new<'a>(fakes: impl Iterator<Item = &'a String>) -> Result<Self> {
+        let texts: BTreeSet<&String> = fakes.filter(|fake| fake.as_str() != REMOVED).collect();
+        Ok(Self {
+            whole: texts.iter().map(|fake| normalized(fake)).collect(),
+            matchers: texts
+                .into_iter()
+                .map(|fake| forms::Matcher::new(fake, None))
+                .collect::<Result<_>>()?,
+        })
     }
-    let mut result = Vec::new();
-    for mut d in detected {
-        let source = &d.finding.source;
-        if let Some(text) = texts.get(source) {
-            d.finding.value = text[d.finding.start..d.finding.end].iter().collect();
+    fn read(&self, text: &str) -> Result<FakeText> {
+        let folded = forms::fold(text);
+        let mut covered = Vec::new();
+        for matcher in &self.matchers {
+            for hit in matcher.hits(text, &folded)? {
+                covered.push(text[..hit.start].chars().count()..text[..hit.end].chars().count());
+            }
         }
+        Ok(FakeText {
+            chars: text.chars().collect(),
+            covered,
+        })
+    }
+    /// `d` with its value read from the unmasked `text` and narrowed to its rule's `match`
+    /// group, or nothing when it is a fake or made only of fakes. A real value is neither.
+    fn answerable(
+        &self,
+        workflow: &ValidatedWorkflow,
+        text: &FakeText,
+        mut d: Detected,
+    ) -> Option<Detected> {
+        d.finding.value = text.chars[d.finding.start..d.finding.end].iter().collect();
         // Judged as its step found it: a `match` group that is a fake beside real text
         // left as written still exposes that text.
-        let whole_fake = whole_fakes.contains(&normalized(&d.finding.value));
+        let whole_fake = self.whole.contains(&normalized(&d.finding.value));
         if let Some(Rule::Pattern {
             matches: Some(regex),
             ..
@@ -873,19 +891,65 @@ fn answerable(
             d.finding.value = group.as_str().to_owned();
             d.extent = Extent::Narrowed;
         }
-        let ranges = &covered[source];
         let only_fakes = d.finding.value.chars().any(char::is_alphanumeric)
             && (whole_fake
                 || (d.finding.start..d.finding.end).all(|i| {
-                    !texts[source][i].is_alphanumeric() || ranges.iter().any(|r| r.contains(&i))
+                    !text.chars[i].is_alphanumeric() || text.covered.iter().any(|r| r.contains(&i))
                 }));
-        if d.finding.value.trim().is_empty()
-            || (only_fakes && d.origin != Origin::Declared && d.finding.plugin != "known-values")
-        {
-            continue;
-        }
-        result.push(d);
+        let real = d.origin == Origin::Declared || d.finding.plugin == "known-values";
+        (real || !only_fakes).then_some(d)
     }
+    /// The findings of a scan of `inputs` that these fakes do not account for, as found.
+    pub(crate) fn unaccepted(
+        &self,
+        workflow: &ValidatedWorkflow,
+        inputs: &[Input],
+        detected: Vec<Detected>,
+    ) -> Result<Vec<Detected>> {
+        if self.whole.is_empty() {
+            return Ok(detected);
+        }
+        let mut texts: BTreeMap<(String, Option<usize>), FakeText> = BTreeMap::new();
+        let found: BTreeSet<_> = detected
+            .iter()
+            .map(|d| (d.finding.source.as_str(), d.finding.line))
+            .collect();
+        for input in inputs {
+            let source = input.source.as_str();
+            if found.contains(&(source.as_ref(), input.line)) {
+                texts.insert((source.into_owned(), input.line), self.read(&input.text)?);
+            }
+        }
+        Ok(detected
+            .into_iter()
+            .filter(|d| {
+                texts
+                    .get(&(d.finding.source.clone(), d.finding.line))
+                    .is_none_or(|text| self.answerable(workflow, text, d.clone()).is_some())
+            })
+            .collect())
+    }
+}
+
+/// What a scan finds that a replacement must answer: no fake from the map, nothing made
+/// only of fakes, and nothing a `keep` rule leaves alone, each with its value read from the
+/// unmasked text.
+fn answerable(
+    workflow: &ValidatedWorkflow,
+    book: &Book,
+    inputs: &[Input],
+    detected: Vec<Detected>,
+) -> Result<Vec<Detected>> {
+    let fakes = Fakes::new(book.entries.values())?;
+    let texts = inputs
+        .iter()
+        .map(|input| Ok((input.source.as_str().into_owned(), fakes.read(&input.text)?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let result = detected
+        .into_iter()
+        .filter_map(|d| fakes.answerable(workflow, &texts[&d.finding.source], d))
+        .filter(|d| !d.finding.value.trim().is_empty())
+        .collect();
     Ok(workflow::without_kept(
         workflow,
         result,
@@ -941,7 +1005,17 @@ fn decide(
         .find_map(|d| workflow.rules.get(d.finding.label.as_str()))
     {
         match rule {
-            Rule::Name => book.fake_name(value),
+            Rule::Name => {
+                let titled = group.iter().any(|d| d.extent == Extent::AfterTitle);
+                book.fake_name(
+                    value,
+                    if titled {
+                        NamePart::Family
+                    } else {
+                        NamePart::Given
+                    },
+                )
+            }
             Rule::Date => book.fake_date(value),
             Rule::Phone => book.fake_phone(value),
             Rule::Digits => book.fake_digits(value),
@@ -1015,7 +1089,8 @@ fn rewrite(
             Some(Rule::Name)
         ) && let Some((name, _)) = forms::parse_name(value)
         {
-            new_reals.extend(name.words().iter().map(|w| Identity::text(w)));
+            let words = name.words().iter().filter(|w| !words::is_title(w));
+            new_reals.extend(words.map(|w| Identity::text(w)));
         }
     }
     let mut stale: Vec<String> = book

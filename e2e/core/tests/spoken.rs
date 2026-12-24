@@ -1222,3 +1222,51 @@ fn known_values_are_found_in_written_runs_and_spellings_and_left_when_their_fake
     assert_eq!(unsayable.read("call.txt"), call);
 }
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
+
+#[test]
+fn a_run_of_single_digits_longer_than_a_date_is_one_identifier() {
+    let repo = Repo::new();
+    repo.write("workflow.yaml", &spoken_workflow().to_string());
+    let runs = [
+        "two two one, nine zero four, seven one six",
+        // Fewer digits than an identifier has alone, and more.
+        "three five zero eight, two",
+        "oh three oh five one nine eight oh, four one five, two two one, nine zero four, six",
+    ];
+    let born = "oh four one two nineteen eighty-one";
+    for run in runs {
+        let call = format!(
+            "- caller: It's X Q T, {run}.\n- agent: And the birth date?\n- caller: {born}.\n"
+        );
+        repo.write("call.txt", &call);
+        let _ = std::fs::remove_file(repo.root().join("map.json"));
+        let args = ["--workflow", "workflow.yaml", "call.txt"];
+        let expected = [
+            ("SPELLED_OUT", "X Q T"),
+            ("SPOKEN_IDENTIFIER", run),
+            ("SPOKEN_DATE", born),
+        ]
+        .map(|(label, value)| (label.to_owned(), value.to_owned()));
+        assert_eq!(repo.scan(&args), expected);
+
+        repo.replace(&args);
+        let rewritten = repo.read("call.txt");
+        let lines: Vec<&str> = rewritten.lines().collect();
+        let fake = lines[0].split_once(", ").unwrap().1.trim_end_matches('.');
+        assert_eq!(said_digits(fake), said_digits(&repo.map()[run]));
+        assert_eq!(said_digits(fake).len(), said_digits(run).len());
+        assert_ne!(said_digits(fake), said_digits(run));
+        assert_eq!(lines[1], "- agent: And the birth date?");
+        assert_eq!(lines[2], format!("- caller: {}.", repo.map()[born]));
+    }
+
+    // A birth date said before a phone number, together too long for an identifier, stays one.
+    let date = "oh three oh five one nine eight oh";
+    let phone = "four one five, five five five, oh one two three";
+    repo.write("call.txt", &format!("{date}, {phone}\n"));
+    assert_eq!(
+        repo.scan(&["--workflow", "workflow.yaml", "call.txt"]),
+        [("SPOKEN_DATE", date), ("SPOKEN_PHONE", phone)]
+            .map(|(label, value)| (label.to_owned(), value.to_owned()))
+    );
+}

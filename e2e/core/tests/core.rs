@@ -2669,7 +2669,7 @@ fn ignore_schema_and_deserializer_agree_on_shared_fixtures() {
 }
 
 #[test]
-fn ignored_dependency_findings_remain_visible_and_default_workflow_checks_known_values() {
+fn ignored_dependency_findings_are_masked_and_default_workflow_checks_known_values() {
     let h = Harness::new();
     for (source, flag) in [
         ("known.txt", "--known-values"),
@@ -2725,24 +2725,16 @@ fn ignored_dependency_findings_remain_visible_and_default_workflow_checks_known_
         }));
         if interface == "sdk" {
             let result = h.sdk("CANARY").unwrap();
-            assert_eq!(result.exit_code(), 1);
-            assert_eq!(result.findings.len(), 1);
-            assert_eq!(result.findings[0].label, "MARKER");
+            assert_eq!(result.exit_code(), 0, "{:?}", result.findings);
         } else {
             let out = h.cli(
                 &["scan", "--workflow", "workflow.yaml", "--format", "json"],
                 "CANARY",
             );
-            assert_exit(&out, 1);
-            let rows: Vec<Value> = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect();
-            assert_eq!(rows.len(), 2);
-            assert_eq!(rows[0]["label"], "MARKER");
+            assert_exit(&out, 0);
         }
         let recorded: Value = serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
-        assert_eq!(recorded["text"], "CANARY");
+        assert_eq!(recorded["text"], "******");
     }
 }
 

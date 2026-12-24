@@ -1,13 +1,13 @@
 //! Validate the complete graph before opening subprocesses, then execute ready steps.
 use crate::{
-    Finding, Ignore, IgnoreFile, IgnoreMatcher, Input, ReplaceRule, ReplacementMap, Settings,
-    Source, Step, Workflow,
+    Finding, Ignore, IgnoreFile, IgnoreMatcher, Input, LabelSpan, ReplaceRule, ReplacementMap,
+    Settings, Source, Step, Workflow,
     domain::{DetectorReference, Label, RequestId, StepId},
     forms::{self, Identity},
     generate::Generator,
     matching::{NormalizedText, Patterns, ValueMatcher, normalized},
     plugins::{self, Session},
-    spoken,
+    replace, spoken,
     structured::{self, FieldPath},
     words,
 };
@@ -44,6 +44,8 @@ pub(crate) struct Detected {
     pub(crate) replacement: Option<Replacement>,
     pub(crate) origin: Origin,
     pub(crate) extent: Extent,
+    /// What its plugin's manifest declares its label's findings cover, if anything.
+    pub(crate) span: Option<LabelSpan>,
 }
 impl From<Finding> for Detected {
     fn from(finding: Finding) -> Self {
@@ -52,6 +54,7 @@ impl From<Finding> for Detected {
             replacement: None,
             origin: Origin::Detected,
             extent: Extent::AsFound,
+            span: None,
         }
     }
 }
@@ -69,6 +72,8 @@ pub(crate) enum Extent {
     AsFound,
     /// Narrowed to the `value` group of its rule's `match`.
     Narrowed,
+    /// A name without the title its step found before it.
+    AfterTitle,
 }
 
 /// A real value a scan is given, named or from a replacement map, found in every form a
@@ -550,6 +555,56 @@ fn ignored(f: &Finding, ignores: &IgnoreFile) -> Result<bool> {
     Ok(false)
 }
 
+/// What one step found, by whether the ignore file accepts it. Steps that need it read both
+/// masked.
+#[derive(Default)]
+struct StepFindings {
+    reported: Vec<Detected>,
+    accepted: Vec<Finding>,
+}
+impl StepFindings {
+    /// `detected` judged by `ignores` as found, and a name also without its title, which is no
+    /// part of it.
+    fn sort(
+        detected: Vec<Detected>,
+        ignores: &IgnoreFile,
+        rules: &BTreeMap<Label, Rule>,
+    ) -> Result<Self> {
+        let mut sorted = Self::default();
+        for mut d in detected {
+            let mut accepted = ignored(&d.finding, ignores)?;
+            let name = d.span == Some(LabelSpan::Name)
+                || matches!(rules.get(d.finding.label.as_str()), Some(Rule::Name));
+            if !accepted && name {
+                d = words::without_title(d);
+                accepted = ignored(&d.finding, ignores)?;
+            }
+            if accepted {
+                sorted.accepted.push(d.finding);
+            } else {
+                sorted.reported.push(d);
+            }
+        }
+        Ok(sorted)
+    }
+}
+/// Whether `d` holds only text an earlier step's `accepted` findings masked from its step.
+fn inside_accepted(d: &Detected, accepted: &[&Finding]) -> bool {
+    let f = &d.finding;
+    if f.plugin == "known-values" {
+        return false;
+    }
+    let covered = |index: usize| {
+        accepted
+            .iter()
+            .any(|a| a.source == f.source && a.line == f.line && (a.start..a.end).contains(&index))
+    };
+    (f.start..f.end).any(covered)
+        && (f.start..)
+            .zip(f.value.chars())
+            .all(|(index, c)| covered(index) || !(c.is_alphanumeric() || c == '*'))
+}
+
 pub fn ignores_sync(root: &Path, settings: &Settings, maps: &[PathBuf]) -> Result<IgnoreFile> {
     let mut fakes = BTreeSet::new();
     let mut reals = BTreeSet::new();
@@ -697,10 +752,8 @@ fn run_step(
             for input in inputs {
                 for (finding, origin) in patterns.detect(input)? {
                     findings.push(Detected {
-                        finding,
-                        replacement: None,
                         origin,
-                        extent: Extent::AsFound,
+                        ..finding.into()
                     });
                 }
             }
@@ -785,10 +838,8 @@ fn run_step(
                     session.detect(input, &RequestId::for_input(index), with, &labels)?
                 {
                     findings.push(Detected {
-                        finding,
                         replacement,
-                        origin: Origin::Detected,
-                        extent: Extent::AsFound,
+                        ..finding.into()
                     });
                 }
             }
@@ -810,10 +861,8 @@ fn run_step(
                     )?
                     .into_iter()
                     .map(|(finding, replacement)| Detected {
-                        finding,
                         replacement,
-                        origin: Origin::Detected,
-                        extent: Extent::AsFound,
+                        ..finding.into()
                     })
                     .collect();
                 // Before joining, so a finding the policy drops lends no word its label.
@@ -837,7 +886,7 @@ pub(crate) fn execute(
     known: &[KnownValue],
     mode: Mode,
 ) -> Result<Vec<Detected>> {
-    let mut completed: BTreeMap<StepId, Vec<Detected>> = BTreeMap::new();
+    let mut completed: BTreeMap<StepId, StepFindings> = BTreeMap::new();
     let mut ancestors: BTreeMap<StepId, BTreeSet<StepId>> = BTreeMap::new();
     for layer in layers(workflow)? {
         for id in layer {
@@ -872,8 +921,8 @@ pub(crate) fn execute(
                         let mut chars: Vec<_> = input.text.chars().collect();
                         if !matches!(step.detector, Detector::KnownValues { .. }) {
                             for dep in &ancestors[&id] {
-                                for detected in &completed[dep] {
-                                    let finding = &detected.finding;
+                                let StepFindings { reported, accepted } = &completed[dep];
+                                for finding in reported.iter().map(|d| &d.finding).chain(accepted) {
                                     if finding.source == input.source && finding.line == input.line
                                     {
                                         for c in
@@ -893,16 +942,8 @@ pub(crate) fn execute(
                     .collect();
                 let sender = sender.clone();
                 scope.spawn(move || {
-                    let result = (|| -> Result<Vec<Detected>> {
-                        run_step(root, settings, step, &masked, known, mode)?
-                            .into_iter()
-                            .filter_map(|d| match ignored(&d.finding, ignores) {
-                                Ok(true) => None,
-                                Ok(false) => Some(Ok(d)),
-                                Err(error) => Some(Err(error)),
-                            })
-                            .collect()
-                    })();
+                    let result = run_step(root, settings, step, &masked, known, mode)
+                        .and_then(|found| StepFindings::sort(found, ignores, &workflow.rules));
                     let _ = sender.send((id, result));
                 });
             }
@@ -911,7 +952,20 @@ pub(crate) fn execute(
         }
         Ok(())
     })?;
-    let mut detected: Vec<_> = completed.into_values().flatten().collect();
+    let mut detected = Vec::new();
+    for (id, found) in &completed {
+        let accepted: Vec<&Finding> = ancestors[id]
+            .iter()
+            .flat_map(|dep| &completed[dep].accepted)
+            .collect();
+        detected.extend(
+            found
+                .reported
+                .iter()
+                .filter(|d| !inside_accepted(d, &accepted))
+                .cloned(),
+        );
+    }
     detected.extend(
         known_hits(
             inputs,
@@ -981,9 +1035,12 @@ pub fn scan(
                 .filter_map(|real| KnownValue::new(real.to_owned())),
         );
     }
-    for map in read_maps(root, &options.replacement_maps)? {
-        known.extend(map.into_keys().filter_map(KnownValue::new));
-    }
+    let maps = read_maps(root, &options.replacement_maps)?;
+    known.extend(
+        maps.iter()
+            .flat_map(|map| map.keys().cloned())
+            .filter_map(KnownValue::new),
+    );
     let detected = execute(
         root,
         settings,
@@ -997,8 +1054,11 @@ pub fn scan(
         .iter()
         .map(|k| forms::primary_identity(k.real()))
         .collect();
+    let detected = without_kept(&workflow, detected, &identities);
+    let fakes = replace::Fakes::new(maps.iter().flat_map(|map| map.values()))?;
     Ok(ScanResult {
-        findings: without_kept(&workflow, detected, &identities)
+        findings: fakes
+            .unaccepted(&workflow, inputs, detected)?
             .into_iter()
             .map(|d| d.finding)
             .collect(),

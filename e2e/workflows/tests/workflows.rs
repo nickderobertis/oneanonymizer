@@ -431,7 +431,7 @@ fn clinical_workflow_combines_both_plugins_known_values_and_reviewed_ignores() {
         &ignores,
     )
     .unwrap();
-    let reviewed_only = scan_fixtures();
+    let reviewed_only = cli.scan(&files, &[".", "--workflow", workflow]);
     assert_eq!(
         reviewed_only.code,
         Some(1),

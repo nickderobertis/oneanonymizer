@@ -342,6 +342,8 @@ impl PersonName {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Kind {
     Date(Date),
+    /// An ISO 8601 date and time.
+    Timestamp(Timestamp),
     Phone(PhoneNumber),
     /// Two or more words.
     Name(PersonName),
@@ -351,6 +353,70 @@ pub(crate) enum Kind {
     /// Letters said one by one.
     Spelled(Letters),
     Text,
+}
+/// An ISO 8601 calendar date and time of day, kept as written around its date.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Timestamp {
+    date: Date,
+    /// Whether the date is written `2026-07-14` or `20260714`.
+    dashes: Dashes,
+    /// From the `T` to before the zone designator: `T15:00:00.123`.
+    time: String,
+    /// `Z`, an offset, or nothing.
+    zone: String,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dashes {
+    Written,
+    Omitted,
+}
+impl Timestamp {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        let c = TIMESTAMP.captures(value.trim())?;
+        let compact = c[1].replace('-', "");
+        let date = Date::new(
+            compact[..4].parse().ok()?,
+            compact[4..6].parse().ok()?,
+            compact[6..].parse().ok()?,
+        )
+        .ok()?;
+        Some(Self {
+            date,
+            dashes: if c[1].contains('-') {
+                Dashes::Written
+            } else {
+                Dashes::Omitted
+            },
+            time: c[2].into(),
+            zone: c[3].into(),
+        })
+    }
+    pub(crate) fn date(&self) -> Date {
+        self.date
+    }
+    /// Another timestamp of the same format on `date`, its time drawn by `below`, which gives
+    /// a number under its argument, and its zone designator the same.
+    pub(crate) fn redrawn(&self, date: Date, mut below: impl FnMut(u8) -> u8) -> Option<String> {
+        let mut fake = render_date(date, DateStyle::Iso)?;
+        if self.dashes == Dashes::Omitted {
+            fake = fake.replace('-', "");
+        }
+        let mut limits = [24, 60, 60].into_iter();
+        let mut fraction = false;
+        let mut chars = self.time.chars();
+        while let Some(c) = chars.next() {
+            fraction |= matches!(c, '.' | ',');
+            if !c.is_ascii_digit() {
+                fake.push(c);
+            } else if fraction {
+                fake.push_str(&below(10).to_string());
+            } else {
+                chars.next();
+                fake.push_str(&format!("{:02}", below(limits.next()?)));
+            }
+        }
+        Some(fake + &self.zone)
+    }
 }
 /// An email address, lowercase.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -673,6 +739,26 @@ fn spoken_digit_date(words: &[String]) -> Option<(Date, DateStyle)> {
     None
 }
 
+/// An ISO 8601 calendar date, with or without a time and zone designator. What stands on
+/// either side is the reader's to check.
+pub(crate) static ISO_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?x)
+        \d{4}-\d{2}-\d{2} (?: [Tt]\d{2} (?: :\d{2} (?: :\d{2} )? )? (?: [.,]\d+ )?
+            (?: [Zz] | [+-]\d{2} (?: :?\d{2} )? )? )?
+        | \d{8} [Tt]\d{2} (?: \d{2} (?: \d{2} )? )? (?: [.,]\d+ )?
+            (?: [Zz] | [+-]\d{2} (?: :?\d{2} )? )?",
+    )
+    .unwrap()
+});
+static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?x)^ (\d{4}-\d{2}-\d{2} | \d{8})
+        ([Tt]\d{2} (?: :\d{2} (?: :\d{2} )? | \d{2} (?: \d{2} )? )? (?: [.,]\d+ )?)
+        ([Zz] | [+-]\d{2} (?: :?\d{2} )? | ) $",
+    )
+    .unwrap()
+});
 static ISO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4})-(\d{2})-(\d{2})$").unwrap());
 static NUMERIC: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d{1,2})([/-])(\d{1,2})[/-](\d{4})$").unwrap());
@@ -813,6 +899,9 @@ pub(crate) fn analyze(value: &str) -> (Kind, Form) {
     if let Some(address) = spoken::said_email(value) {
         return (Kind::Email(address), Form::EmailSpoken);
     }
+    if let Some(timestamp) = Timestamp::parse(value) {
+        return (Kind::Timestamp(timestamp), Form::Exact);
+    }
     if let Some((date, style)) = parse_date(value) {
         return (Kind::Date(date), Form::Date(style));
     }
@@ -858,6 +947,8 @@ pub(crate) fn identities(value: &str) -> Vec<Identity> {
     let mut keys = vec![Identity::text(value)];
     match analyze(value).0 {
         Kind::Date(date) => keys.push(Identity::Date(date)),
+        // The date alone is found inside the timestamp too.
+        Kind::Timestamp(timestamp) => keys.push(Identity::Date(timestamp.date())),
         Kind::Phone(number) => keys.push(Identity::Phone(number)),
         Kind::Email(address) => keys.push(Identity::Email(address)),
         Kind::Digits(digits) => keys.push(Identity::Digits(digits)),
@@ -880,7 +971,7 @@ pub(crate) fn primary_identity(value: &str) -> Identity {
         // A word spelled out is the word itself.
         Kind::Spelled(letters) => Identity::text(letters.as_str()),
         Kind::Name(name) => Identity::Name(normalized(&name.words().join(" "))),
-        Kind::Text => Identity::text(value),
+        Kind::Timestamp(_) | Kind::Text => Identity::text(value),
     }
 }
 
@@ -1297,6 +1388,7 @@ impl Matcher {
                     ));
                 }
             }
+            Kind::Timestamp(_) => {}
             Kind::Text => {
                 if let Some(letters) = letters_in(real).filter(|l| l.chars().count() >= 3) {
                     patterns.push((spelled_pattern(&letters, Form::Spelled), Vec::new()));
