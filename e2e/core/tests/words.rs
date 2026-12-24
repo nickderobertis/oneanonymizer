@@ -573,6 +573,7 @@ fn a_date_that_cuts_an_iso_8601_token_covers_and_replaces_all_of_it() {
             piece("DATE", "(?P<piece>2029-10)-11"),
             piece("DATE", "(?P<piece>20300405)T06"),
             piece("DATE", "2032-(?P<piece>12)-01"),
+            piece("DATE", "2033-05-06T24|2016-12-31T23"),
             // Inside a longer word it is no token, so only the word is made whole.
             piece("DATE", "v(?P<piece>20)33-01-02"),
         ]),
@@ -580,7 +581,8 @@ fn a_date_that_cuts_an_iso_8601_token_covers_and_replaces_all_of_it() {
     );
     let note = "time: '2026-07-14T15:00:00Z'\nend 2031-02-03T04:05.\n\
                 at 2027-08-15T16:17:18.123456+05:30, on 2028-09-10 and 2029-10-11;\n\
-                compact 20300405T060708,5-0700, short 2032-12-01t07z done\n";
+                compact 20300405T060708,5-0700, short 2032-12-01t07z done\n\
+                a day's end 2033-05-06T24:00:00.0Z and a leap second 2016-12-31T23:59:60Z\n";
     let tokens = [
         "2026-07-14T15:00:00Z",
         "2031-02-03T04:05",
@@ -589,6 +591,8 @@ fn a_date_that_cuts_an_iso_8601_token_covers_and_replaces_all_of_it() {
         "2029-10-11",
         "20300405T060708,5-0700",
         "2032-12-01t07z",
+        "2033-05-06T24:00:00.0Z",
+        "2016-12-31T23:59:60Z",
     ];
     repo.write("note.txt", note);
     let expected: Vec<_> = tokens.iter().map(|token| ("DATE", *token)).collect();
@@ -652,6 +656,8 @@ fn a_timestamp_of_no_real_moment_is_left_and_reported_whole() {
     let unreal = [
         "2026-13-40T15:00:00Z",
         "2026-07-14T25:00Z",
+        "2026-07-14T24:30Z",
+        "2026-07-14T24:00:00.5Z",
         "2026-07-14T15:60",
         "2026-07-14T15:00:61Z",
         "2026-07-14T15:00+24:00",

@@ -451,13 +451,18 @@ impl Timestamp {
             4 => Precision::Minute,
             _ => Precision::Second,
         };
-        // ISO 8601 writes the end of a day as hour 24, and a leap second as second 60.
+        // A leap second is second 60.
         for (at, last) in [(0, 24), (2, 59), (4, 60)] {
             if let Some(unit) = time.get(at..at + 2)
                 && unit.parse::<u8>().ok()? > last
             {
                 return None;
             }
+        }
+        // Hour 24 is only the end of a day, with nothing after it.
+        let after_hour = [&time[2..], part("fraction").unwrap_or_default()].concat();
+        if time.starts_with("24") && after_hour.contains(|c| matches!(c, '1'..='9')) {
+            return None;
         }
         let fraction = match part("fraction") {
             None => None,
