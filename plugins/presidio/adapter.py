@@ -50,13 +50,14 @@ EMAIL_ALLOW = re.compile(
 
 # Words that stand before a person's title or a saint's name and end no street's name.
 BEFORE_TITLE = (r"(?:with|for|and|or|by|to|at|from|see|sees|seeing|saw|is|are|was|as|on|in|of|the|your|our|my|his|her|their"
-                r"|if|when|while|until|after|before|than|but|then|ask|call|tell|meet|today|tomorrow|ago|doctor|patients?)")
-# Presidio compiles patterns case-insensitively, so lowercase addresses match; `(?-i:` marks
-# where case counts. A `Dr` is Drive unless one of the words above, or any lowercase word
-# before a capitalized `Dr. Name`, makes it a title: `12 Fernhollow Dr. Springfield` stays an address.
+                r"|if|when|while|until|after|before|than|but|then|ask|tell|meet|today|tomorrow|ago|doctor|patients?"
+                r"|openings?|appointments?|slots?|visits?|calls?|minutes?|hours?|days?|weeks?|months?|years?)")
+# Presidio compiles patterns case-insensitively, so lowercase addresses match. A `Dr` is
+# Drive unless one of the words above makes it a title: case cannot tell, since
+# `12 fernhollow Dr. Springfield` is an address and `3 openings Dr. Ito` is none.
 STREET_ADDRESS = (
     r"\b\d{1,5}(?!\s+[ap]\.?m\b)\s+"
-    rf"(?:(?!{BEFORE_TITLE}\s+(?:Dr|St)\b|(?-i:[a-z]+\s+Dr\b\.?\s+[A-Z][a-z]))[A-Z][a-z]+\s+){{1,3}}"
+    rf"(?:(?!{BEFORE_TITLE}\s+(?:Dr|St)\b)[A-Z][a-z]+\s+){{1,3}}"
     r"(?:Rd|Road|St|Street|Ave|Avenue|Blvd|Boulevard|Lane|Ln|Drive|Dr|Court|Ct|Way|Pl|Place|Terrace|Pkwy)\b\.?"
 )
 

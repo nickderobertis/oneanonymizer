@@ -341,6 +341,8 @@ fn appointments_are_no_address_and_streets_are(cli: &Cli, directory: &Path, work
         "you are number 12 with Dr Lane",
         "there are 3 openings before Dr. Ito",
         "we have 3 openings Dr. Ito",
+        "we have 3 openings dr. okafor",
+        "you have 2 appointments Dr. Ito",
         "be on floor 4 at St. Brannoc's",
     ];
     let streets = [
@@ -350,6 +352,8 @@ fn appointments_are_no_address_and_streets_are(cli: &Cli, directory: &Path, work
         ("i live at 12 fernhollow dr", "12 fernhollow dr"),
         ("i live at 12 fernhollow dr. thanks", "12 fernhollow dr."),
         ("12 Fernhollow Dr. Springfield", "12 Fernhollow Dr."),
+        ("12 fernhollow Dr. Springfield", "12 fernhollow Dr."),
+        ("12 fernhollow dr. springfield", "12 fernhollow dr."),
         ("5 Amber Court", "5 Amber Court"),
         ("7 Dr Brannoc St", "7 Dr Brannoc St"),
         (
