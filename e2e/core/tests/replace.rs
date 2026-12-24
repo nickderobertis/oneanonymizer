@@ -123,6 +123,18 @@ impl Repo {
         std::io::Write::write_all(&mut child.stdin.take().unwrap(), text.as_bytes()).unwrap();
         child.wait_with_output().unwrap()
     }
+    fn git(&self, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(self.root())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
     fn settings(&self) -> sdk::Settings {
         std::fs::create_dir_all(self.root().join(".plugins")).unwrap();
         let flags = BTreeMap::from([
@@ -1186,18 +1198,7 @@ fn fakes_in_the_map_are_no_finding_and_real_values_win_over_them() {
 #[test]
 fn a_git_diff_replaces_only_added_lines_and_untracked_files_when_asked() {
     let repo = Repo::new();
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(repo.root())
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
+    let git = |args: &[&str]| repo.git(args);
     git(&["init", "--quiet"]);
     git(&["config", "user.name", "Fixture"]);
     git(&["config", "user.email", "fixture@example.invalid"]);
@@ -2542,6 +2543,142 @@ fn replacing_through_a_link_rewrites_its_target_and_keeps_the_link() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(left, ["real.md"]);
+}
+
+/// A Git working tree whose workflow gives each nine-digit member number `[id]`, holding a
+/// committed `records/real.md` with two of them.
+#[cfg(unix)]
+fn member_tree() -> Repo {
+    let repo = Repo::new();
+    repo.git(&["init", "--quiet"]);
+    repo.git(&["config", "user.name", "Fixture"]);
+    repo.git(&["config", "user.email", "fixture@example.invalid"]);
+    repo.write(
+        ".gitignore",
+        ".data/\n.plugins/\n.fallback/\n.config/\nmap.json\n",
+    );
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"ids": {"uses": "patterns", "with": {"regexes": [{"regex": r"member\s+(?<value>\d{9})", "label": "MEMBER_ID"}]}}},
+            "replace": {"MEMBER_ID": {"with": "token", "token": "[id]"}}
+        }),
+    );
+    repo.write("records/real.md", "member 804512337\nmember 557201946\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "--quiet", "-m", "base"]);
+    repo
+}
+
+#[cfg(unix)]
+fn replace_since_head(repo: &Repo, flags: &[&str]) -> Output {
+    let mut args = vec![
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "--git-diff",
+        "HEAD",
+    ];
+    args.extend(flags);
+    repo.cli(&args)
+}
+
+#[cfg(unix)]
+#[test]
+fn an_untracked_link_to_a_directory_is_not_read_through() {
+    let repo = member_tree();
+    let outside = tempfile::tempdir().unwrap();
+    let behind = outside.path().join("behind.txt");
+    std::fs::write(&behind, "member 310774829\n").unwrap();
+    let link = repo.root().join("linked");
+    std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+    repo.write("new.txt", "member 662910458\n");
+    let out = replace_since_head(&repo, &["--include-untracked"]);
+    assert_exit(&out, 0);
+    assert_eq!(repo.read("new.txt"), "member [id]\n");
+    assert_eq!(
+        std::fs::read_to_string(&behind).unwrap(),
+        "member 310774829\n"
+    );
+    assert_eq!(std::fs::read_link(&link).unwrap(), outside.path());
+    // One replacement, in one source: the file behind the link was never an input.
+    assert_eq!(
+        stdout(&out),
+        "1 replacement(s) in 1 file(s); 0 finding(s) left in 1 source(s)\n"
+    );
+}
+
+/// The link's target is a committed file, which only the link brings into the run, or an
+/// untracked one, which the run covers itself and must not get back through the link.
+#[cfg(unix)]
+#[test]
+fn an_untracked_link_to_a_file_is_handled_as_a_tracked_one_and_a_broken_one_is_skipped() {
+    for (target, expected) in [
+        ("records/real.md", "member [id]\nmember 557201946\n"),
+        ("new.md", "member [id]\nmember [id]\n"),
+    ] {
+        let [tracked, untracked] = [true, false].map(|tracked| {
+            let repo = member_tree();
+            repo.write(target, "member 804512337\nmember 557201946\n");
+            for (link, to) in [("z-link.md", target), ("z-broken.md", "missing.md")] {
+                std::os::unix::fs::symlink(to, repo.root().join(link)).unwrap();
+                if tracked {
+                    repo.git(&["add", link]);
+                }
+            }
+            let out = replace_since_head(&repo, &["--include-untracked"]);
+            assert_exit(&out, 0);
+            for (link, to) in [("z-link.md", target), ("z-broken.md", "missing.md")] {
+                assert_eq!(
+                    std::fs::read_link(repo.root().join(link)).unwrap(),
+                    Path::new(to)
+                );
+            }
+            assert!(!repo.root().join("missing.md").exists());
+            (stdout(&out), repo.read(target))
+        });
+        assert_eq!(untracked, tracked, "{target}");
+        assert_eq!(untracked.1, expected, "{target}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn untracked_links_and_files_are_left_alone_unless_asked_for() {
+    let repo = member_tree();
+    let outside = tempfile::tempdir().unwrap();
+    let behind = outside.path().join("behind.txt");
+    std::fs::write(&behind, "member 310774829\n").unwrap();
+    repo.write("target.md", "member 662910458\n");
+    for (link, to) in [
+        ("linked", outside.path()),
+        ("link.md", Path::new("target.md")),
+        ("broken.md", Path::new("missing.md")),
+    ] {
+        std::os::unix::fs::symlink(to, repo.root().join(link)).unwrap();
+    }
+    repo.write(
+        "records/real.md",
+        "member 804512337\nmember 557201946\nmember 918273645\n",
+    );
+    let out = replace_since_head(&repo, &[]);
+    assert_exit(&out, 0);
+    assert_eq!(
+        repo.read("records/real.md"),
+        "member 804512337\nmember 557201946\nmember [id]\n"
+    );
+    assert_eq!(repo.read("target.md"), "member 662910458\n");
+    assert_eq!(
+        std::fs::read_to_string(&behind).unwrap(),
+        "member 310774829\n"
+    );
+    assert_eq!(
+        stdout(&out),
+        "1 replacement(s) in 1 file(s); 0 finding(s) left in 1 source(s)\n"
+    );
 }
 
 /// How a run comes to know that a value is real.

@@ -158,8 +158,10 @@ finding still there after that, one elsewhere, and one at a fake the map already
 workflow or step named are reported.
 
 `--git-diff BASE` rewrites only lines added since `BASE`, and untracked files only with
-`--include-untracked`. A value outside those lines stays unchanged. `--json FILE` rewrites
-one JSON document. JSON and YAML stay valid: escapes and quotes are kept, and an unquoted
+`--include-untracked`. A value outside those lines stays unchanged. A symbolic link is handled
+alike tracked or untracked: one to a directory or to nothing is skipped, and one to a file
+changes that file only in the lines Git counts as added for the link, normally the first,
+unless the run covers the file itself. `--json FILE` rewrites one JSON document. JSON and YAML stay valid: escapes and quotes are kept, and an unquoted
 YAML scalar that cannot hold its replacement is quoted.
 
 Each finding left is reported with its reason:
