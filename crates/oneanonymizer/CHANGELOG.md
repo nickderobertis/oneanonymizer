@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.3](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.2...oneanonymizer-v0.3.3) - 2026-12-24
+
+### Fixed
+
+- *(detect)* replace lowercase names, and drop file name extensions and words that name no one from name findings ([#50](https://github.com/nickderobertis/oneanonymizer/pull/50))
+
 ## [0.3.2](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.1...oneanonymizer-v0.3.2) - 2026-12-24
 
 ### Fixed
