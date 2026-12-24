@@ -429,9 +429,13 @@ impl StderrTail {
         });
         Self { bytes, ended }
     }
-    /// `failure`, followed by the last lines the plugin wrote to stderr, if any.
-    fn explain(&self, failure: String) -> anyhow::Error {
+    /// `failure` of a plugin that is ending, explained once the rest of its stderr is read.
+    fn explain_end(&self, failure: String) -> anyhow::Error {
         let _ = self.ended.recv_timeout(Self::DRAIN);
+        self.explain(failure)
+    }
+    /// `failure`, followed by the last lines the plugin has written to stderr, if any.
+    fn explain(&self, failure: String) -> anyhow::Error {
         let bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
         let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<_> = text.trim_end().lines().collect();
@@ -576,14 +580,18 @@ impl Session {
     }
     fn crashed(&self) -> anyhow::Error {
         self.stderr
-            .explain(format!("plugin {} crashed or closed stdout", self.name))
+            .explain_end(format!("plugin {} crashed or closed stdout", self.name))
     }
     fn receive(&self) -> Result<Value> {
         match self.lines.recv_timeout(self.timeout) {
             Ok(line) => {
                 Ok(crate::strict_json::parse(&line?).context("malformed JSON plugin response")?)
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => bail!("plugin {} timed out", self.name),
+            // On Windows a plugin that closes its stdout ends here: another handle on the pipe
+            // outlives the closed one, so the pipe never reports its end.
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(self
+                .stderr
+                .explain(format!("plugin {} timed out", self.name))),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(self.crashed()),
         }
     }
@@ -637,7 +645,7 @@ impl Session {
                 }
                 return Err(self
                     .stderr
-                    .explain(format!("plugin {} crashed on shutdown", self.name)));
+                    .explain_end(format!("plugin {} crashed on shutdown", self.name)));
             }
             ensure!(
                 started.elapsed() < self.timeout,
