@@ -309,6 +309,14 @@ fn added_ranges(text: &str, diff: &str) -> Result<Vec<Range<usize>>> {
     Ok(ranges)
 }
 
+/// The ranges of `text`, read through the untracked `link`, that Git's diff would report
+/// added were the link tracked: Git holds a link as the path it names, usually one line.
+fn link_ranges(link: &Path, text: &str) -> Result<Vec<Range<usize>>> {
+    let target = std::fs::read_link(link)?;
+    let lines = target.to_string_lossy().lines().count();
+    added_ranges(text, &format!("@@ -0,0 +1,{lines} @@"))
+}
+
 fn read_documents(root: &Path, options: &ReplaceOptions) -> Result<Vec<Document>> {
     let mut documents = Vec::new();
     if let ReplaceInput::Json(path) = &options.input {
@@ -369,16 +377,32 @@ fn read_documents(root: &Path, options: &ReplaceOptions) -> Result<Vec<Document>
             let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
             for path in untracked.split('\0').filter(|p| !p.is_empty()) {
                 let file = root.join(path);
+                let link = file.is_symlink();
+                if link && !file.is_file() {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&file)
+                    .with_context(|| format!("reading {}", file.display()))?;
                 documents.push(Document {
-                    text: std::fs::read_to_string(&file)
-                        .with_context(|| format!("reading {}", file.display()))?,
+                    editable: link.then(|| link_ranges(&file, &text)).transpose()?,
                     source: Source::Path(path.into()),
                     format: Format::of(Path::new(path)),
+                    text,
                     file,
-                    editable: None,
                 });
             }
         }
+        // A link writes to its target, so beside the target itself, whose changeable lines
+        // differ, it would put back what the target's own replacement took out.
+        let targets: BTreeSet<PathBuf> = documents
+            .iter()
+            .filter(|d| !d.file.is_symlink())
+            .filter_map(|d| std::fs::canonicalize(&d.file).ok())
+            .collect();
+        documents.retain(|d| {
+            !d.file.is_symlink()
+                || std::fs::canonicalize(&d.file).map_or(true, |target| !targets.contains(&target))
+        });
     }
     if let ReplaceInput::Paths(paths) = &options.input {
         ensure!(!paths.is_empty(), "replace needs at least one path");
