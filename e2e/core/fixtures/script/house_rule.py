@@ -15,6 +15,15 @@ import time
 
 HELLO = sys.argv[1] if len(sys.argv) > 1 else None
 
+
+def text_setting(settings, key):
+    """`key`'s text, or an exit naming it when it holds none."""
+    value = settings.get(key)
+    if not isinstance(value, str) or not value:
+        sys.exit(f"house_rule: {key} must be text")
+    return value
+
+
 for line in sys.stdin:
     request = json.loads(line)
     if request["op"] == "hello":
@@ -34,12 +43,18 @@ for line in sys.stdin:
         if mode == "timeout":
             time.sleep(30)
         if "log" in settings:
-            with open(settings["log"], "a", encoding="utf-8") as log:
+            with open(text_setting(settings, "log"), "a", encoding="utf-8") as log:
                 print(json.dumps(request["text"]), file=log)
         markers = list(settings.get("markers", []))
         if "grudge" in settings:
-            held = pathlib.Path(settings["grudge"]["file"])
-            match = re.search(settings["grudge"]["regex"], request["text"])
+            grudge = settings["grudge"]
+            if not isinstance(grudge, dict):
+                sys.exit("house_rule: grudge must name a regex and a file")
+            held = pathlib.Path(text_setting(grudge, "file"))
+            try:
+                match = re.search(text_setting(grudge, "regex"), request["text"])
+            except re.error as error:
+                sys.exit(f"house_rule: grudge regex: {error}")
             if match and not held.exists():
                 held.write_text(match.group(), encoding="utf-8")
             if held.exists():
