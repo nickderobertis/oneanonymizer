@@ -1221,7 +1221,6 @@ fn known_values_are_found_in_written_runs_and_spellings_and_left_when_their_fake
     );
     assert_eq!(unsayable.read("call.txt"), call);
 }
-// llmlint: ignore-end[binary_e2e_is_its_own_crate]
 
 #[test]
 fn a_run_of_single_digits_longer_than_a_date_is_one_identifier() {
@@ -1363,3 +1362,4 @@ fn a_spelled_run_is_one_value_and_a_lone_letter_elsewhere_stays() {
         assert_eq!(repo.read("call.txt"), rewritten);
     }
 }
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]

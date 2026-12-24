@@ -572,6 +572,7 @@ fn a_date_that_cuts_an_iso_8601_token_covers_and_replaces_all_of_it() {
             piece("DATE", "2028-(?P<piece>09)"),
             piece("DATE", "(?P<piece>2029-10)-11"),
             piece("DATE", "(?P<piece>20300405)T06"),
+            piece("DATE", "2032-(?P<piece>12)-01"),
             // Inside a longer word it is no token, so only the word is made whole.
             piece("DATE", "v(?P<piece>20)33-01-02"),
         ]),
@@ -579,7 +580,7 @@ fn a_date_that_cuts_an_iso_8601_token_covers_and_replaces_all_of_it() {
     );
     let note = "time: '2026-07-14T15:00:00Z'\nend 2031-02-03T04:05.\n\
                 at 2027-08-15T16:17:18.123456+05:30, on 2028-09-10 and 2029-10-11;\n\
-                compact 20300405T060708,5-0700 done\n";
+                compact 20300405T060708,5-0700, short 2032-12-01t07z done\n";
     let tokens = [
         "2026-07-14T15:00:00Z",
         "2031-02-03T04:05",
@@ -587,6 +588,7 @@ fn a_date_that_cuts_an_iso_8601_token_covers_and_replaces_all_of_it() {
         "2028-09-10",
         "2029-10-11",
         "20300405T060708,5-0700",
+        "2032-12-01t07z",
     ];
     repo.write("note.txt", note);
     let expected: Vec<_> = tokens.iter().map(|token| ("DATE", *token)).collect();
@@ -635,24 +637,36 @@ fn assert_iso_like(real: &str, fake: &str) {
     let field = |at: std::ops::Range<usize>| digits(fake)[at].parse::<u32>().unwrap();
     assert!((1..=12).contains(&field(4..6)) && (1..=31).contains(&field(6..8)));
     assert_ne!(digits(fake)[..8], digits(real)[..8], "the date changes");
-    if let Some((_, time)) = real.split_once('T') {
-        assert!(field(8..10) < 24 && field(10..12) < 60, "{fake}");
-        let zone = time.find(['Z', '+', '-']).map_or("", |at| &time[at..]);
+    if let Some((_, time)) = real.split_once(['T', 't']) {
+        assert!(field(8..10) < 24, "{fake}");
+        assert!(digits(fake).len() < 12 || field(10..12) < 60, "{fake}");
+        let zone = time.find(['Z', 'z', '+', '-']).map_or("", |at| &time[at..]);
         assert!(fake.ends_with(zone), "{fake} keeps {zone}");
     }
 }
 
 #[test]
-fn a_timestamp_with_no_real_date_is_left_and_reported() {
+fn a_timestamp_of_no_real_moment_is_left_and_reported_whole() {
     let repo = Repo::new();
-    repo.workflow(&json!([piece("DATE", "2026-13-40T15")]), json!({}));
-    let note = "time: 2026-13-40T15:00:00Z\n";
-    repo.write("note.txt", note);
+    repo.workflow(&json!([piece("DATE", r"2026-\d\d-\d\dT\d\d")]), json!({}));
+    let unreal = [
+        "2026-13-40T15:00:00Z",
+        "2026-07-14T25:00Z",
+        "2026-07-14T15:60",
+        "2026-07-14T15:00:61Z",
+        "2026-07-14T15:00+24:00",
+        "2026-07-14T15:00-05:60",
+    ];
+    let note: String = unreal.iter().map(|value| format!("at {value}\n")).collect();
+    repo.write("note.txt", &note);
     let out = repo.replace(&["note.txt"]);
     assert_exit(&out, 1);
-    let left = rows(&out);
-    assert_eq!(left[0]["value"], "2026-13-40T15:00:00Z");
-    assert_eq!(left[0]["reason"], "under date, but no date");
+    let left: Vec<(String, String)> = rows(&out)
+        .iter()
+        .map(|row| (text(&row["reason"]), text(&row["value"])))
+        .collect();
+    let expected = unreal.map(|value| ("under date, but no date", value));
+    assert_eq!(left, pairs(&expected));
     assert_eq!(repo.read("note.txt"), note);
 }
 

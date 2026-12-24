@@ -354,41 +354,137 @@ pub(crate) enum Kind {
     Spelled(Letters),
     Text,
 }
-/// An ISO 8601 calendar date and time of day, kept as written around its date.
+/// An ISO 8601 calendar date and time of day: its date, and the format to write another in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Timestamp {
     date: Date,
-    /// Whether the date is written `2026-07-14` or `20260714`.
-    dashes: Dashes,
-    /// From the `T` to before the zone designator: `T15:00:00.123`.
-    time: String,
-    /// `Z`, an offset, or nothing.
-    zone: String,
+    marks: Marks,
+    /// The `T` before the time.
+    designator: LetterCase,
+    precision: Precision,
+    fraction: Option<Fraction>,
+    zone: Zone,
 }
+/// Whether a timestamp writes `2026-07-14T15:00` or `20260714T1500`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Dashes {
+enum Marks {
     Written,
     Omitted,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LetterCase {
+    Upper,
+    Lower,
+}
+impl LetterCase {
+    fn of(text: &str) -> Self {
+        if text.starts_with(char::is_lowercase) {
+            Self::Lower
+        } else {
+            Self::Upper
+        }
+    }
+    fn write(self, upper: char) -> char {
+        match self {
+            Self::Upper => upper,
+            Self::Lower => upper.to_ascii_lowercase(),
+        }
+    }
+}
+/// The smallest whole unit a time of day writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Precision {
+    Hour,
+    Minute,
+    Second,
+}
+/// A decimal fraction of the smallest unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Fraction {
+    mark: DecimalMark,
+    digits: std::num::NonZeroUsize,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecimalMark {
+    Point,
+    Comma,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Zone {
+    Unstated,
+    Utc(LetterCase),
+    Offset(Offset),
+}
+/// A UTC offset as written, `+05:30`, under a day and its minutes under an hour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Offset(String);
+impl Offset {
+    fn new(text: &str) -> Option<Self> {
+        let digits = text.strip_prefix(['+', '-'])?.replace(':', "");
+        let below = |at: std::ops::Range<usize>, limit: u8| {
+            digits
+                .get(at)
+                .is_none_or(|n| n.parse::<u8>().is_ok_and(|n| n < limit))
+        };
+        (matches!(digits.len(), 2 | 4) && below(0..2, 24) && below(2..4, 60))
+            .then(|| Self(text.into()))
+    }
 }
 impl Timestamp {
     pub(crate) fn parse(value: &str) -> Option<Self> {
         let c = TIMESTAMP.captures(value.trim())?;
-        let compact = c[1].replace('-', "");
+        let part = |name: &str| {
+            c.name(name)
+                .or_else(|| c.name(&format!("compact_{name}")))
+                .map(|m| m.as_str())
+        };
+        let compact = part("date")?.replace('-', "");
         let date = Date::new(
             compact[..4].parse().ok()?,
             compact[4..6].parse().ok()?,
             compact[6..].parse().ok()?,
         )
         .ok()?;
+        let time = part("time")?.replace(':', "");
+        let precision = match time.len() {
+            2 => Precision::Hour,
+            4 => Precision::Minute,
+            _ => Precision::Second,
+        };
+        // ISO 8601 writes the end of a day as hour 24, and a leap second as second 60.
+        for (at, last) in [(0, 24), (2, 59), (4, 60)] {
+            if let Some(unit) = time.get(at..at + 2)
+                && unit.parse::<u8>().ok()? > last
+            {
+                return None;
+            }
+        }
+        let fraction = match part("fraction") {
+            None => None,
+            Some(text) => Some(Fraction {
+                mark: if text.starts_with(',') {
+                    DecimalMark::Comma
+                } else {
+                    DecimalMark::Point
+                },
+                digits: std::num::NonZeroUsize::new(text.len() - 1)?,
+            }),
+        };
         Some(Self {
             date,
-            dashes: if c[1].contains('-') {
-                Dashes::Written
+            marks: if part("date")?.contains('-') {
+                Marks::Written
             } else {
-                Dashes::Omitted
+                Marks::Omitted
             },
-            time: c[2].into(),
-            zone: c[3].into(),
+            designator: LetterCase::of(part("designator")?),
+            precision,
+            fraction,
+            zone: match part("zone") {
+                None => Zone::Unstated,
+                Some(zone @ ("Z" | "z")) => Zone::Utc(LetterCase::of(zone)),
+                Some(offset) => Zone::Offset(Offset::new(offset)?),
+            },
         })
     }
     pub(crate) fn date(&self) -> Date {
@@ -398,24 +494,33 @@ impl Timestamp {
     /// a number under its argument, and its zone designator the same.
     pub(crate) fn redrawn(&self, date: Date, mut below: impl FnMut(u8) -> u8) -> Option<String> {
         let mut fake = render_date(date, DateStyle::Iso)?;
-        if self.dashes == Dashes::Omitted {
+        if self.marks == Marks::Omitted {
             fake = fake.replace('-', "");
         }
-        let mut limits = [24, 60, 60].into_iter();
-        let mut fraction = false;
-        let mut chars = self.time.chars();
-        while let Some(c) = chars.next() {
-            fraction |= matches!(c, '.' | ',');
-            if !c.is_ascii_digit() {
-                fake.push(c);
-            } else if fraction {
-                fake.push_str(&below(10).to_string());
-            } else {
-                chars.next();
-                fake.push_str(&format!("{:02}", below(limits.next()?)));
-            }
+        fake.push(self.designator.write('T'));
+        let limits: &[u8] = match self.precision {
+            Precision::Hour => &[24],
+            Precision::Minute => &[24, 60],
+            Precision::Second => &[24, 60, 60],
+        };
+        let units: Vec<String> = limits.iter().map(|n| format!("{:02}", below(*n))).collect();
+        fake.push_str(&units.join(match self.marks {
+            Marks::Written => ":",
+            Marks::Omitted => "",
+        }));
+        if let Some(fraction) = self.fraction {
+            fake.push(match fraction.mark {
+                DecimalMark::Point => '.',
+                DecimalMark::Comma => ',',
+            });
+            fake.extend((0..fraction.digits.get()).map(|_| char::from(b'0' + below(10))));
         }
-        Some(fake + &self.zone)
+        match &self.zone {
+            Zone::Unstated => {}
+            Zone::Utc(case) => fake.push(case.write('Z')),
+            Zone::Offset(offset) => fake.push_str(&offset.0),
+        }
+        Some(fake)
     }
 }
 /// An email address, lowercase.
@@ -753,9 +858,11 @@ pub(crate) static ISO_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
 });
 static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?x)^ (\d{4}-\d{2}-\d{2} | \d{8})
-        ([Tt]\d{2} (?: :\d{2} (?: :\d{2} )? | \d{2} (?: \d{2} )? )? (?: [.,]\d+ )?)
-        ([Zz] | [+-]\d{2} (?: :?\d{2} )? | ) $",
+        r"(?x)^ (?: (?<date>\d{4}-\d{2}-\d{2}) (?<designator>[Tt])
+                (?<time>\d{2} (?: :\d{2} (?: :\d{2} )? )? )
+            | (?<compact_date>\d{8}) (?<compact_designator>[Tt])
+                (?<compact_time>\d{2} (?: \d{2} (?: \d{2} )? )? ) )
+        (?<fraction>[.,]\d+)? (?<zone>[Zz] | [+-]\d{2} (?: :?\d{2} )? )? $",
     )
     .unwrap()
 });
