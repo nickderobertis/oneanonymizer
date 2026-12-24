@@ -107,6 +107,7 @@ impl Repo {
                 key.replace('.', "_").to_uppercase()
             ));
         }
+        // llmlint: ignore[tests_mirror_real_usage] Fakes are drawn at random and no public setting may steer them, so only this debug-build hook makes a collision certain rather than likely; the command under test is otherwise the real one.
         if let Some(name) = self.draw.get() {
             command.env("ONEANONYMIZER_TEST_DRAW", name);
         }
@@ -2542,7 +2543,6 @@ fn replacing_through_a_link_rewrites_its_target_and_keeps_the_link() {
         .collect();
     assert_eq!(left, ["real.md"]);
 }
-// llmlint: ignore-end[binary_e2e_is_its_own_crate]
 
 /// How a run comes to know that a value is real.
 #[derive(Debug, Clone, Copy)]
@@ -2750,31 +2750,36 @@ fn a_fake_email_drawn_before_its_name_was_found_real_is_drawn_again() {
 }
 
 #[test]
-fn an_email_with_every_pool_name_real_is_reported_and_left() {
-    let repo = Repo::new();
-    repo.workflow("workflow.yaml", email_workflow(&[]));
+fn an_email_whose_every_fake_holds_a_real_value_is_reported_and_left() {
     let families = "Ashdown Birchall Calloway Dunmore Ellery Fairbank Glenholm Hartwell Ingram \
         Jessop Kestrel Larkspur Merriweather Northcott Oakhurst Pemberton Quarrie Redfern \
         Stanmore Thistlewood Upton Vantreight Westbrook Yardley Zephyrine Ambridge Bellamy \
         Cresswell Delacourt Everleigh Fenwick Gallant Holloway Ivesdale Juniper Kingsley \
         Lockridge Marlowe Netherby Ormsby";
-    repo.write("known.txt", &families.replace(' ', "\n"));
-    repo.write(
-        "note.md",
-        "Write to r dot smithers at mailbox dot net or r.smithers@post.net\n",
-    );
-    let out = replace_note_in_json(&repo);
-    assert_exit(&out, 1);
-    let rows = remaining(&out);
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0]["label"], "SPOKEN_EMAIL");
-    assert_eq!(rows[0]["reason"], "no unused fake address was found");
-    // A written fake draws from given names, which are all still free.
-    assert_eq!(
-        repo.read("note.md"),
-        format!(
-            "Write to r dot smithers at mailbox dot net or {}\n",
-            repo.map()["r.smithers@post.net"]
-        )
-    );
+    let initials: Vec<String> = ('a'..='z').map(String::from).collect();
+    let suffixes: Vec<String> = (0..1000).map(|n| n.to_string()).collect();
+    let spoken = "rowan dot smithers at mailbox dot net";
+    let written = "r.smithers@post.net";
+    // Each part only one kind of fake has, so the other email is still replaced.
+    for (reals, label, left, replaced) in [
+        (families.replace(' ', "\n"), "SPOKEN_EMAIL", spoken, written),
+        (initials.join("\n"), "SPOKEN_EMAIL", spoken, written),
+        (suffixes.join("\n"), "EMAIL", written, spoken),
+    ] {
+        let repo = Repo::new();
+        repo.workflow("workflow.yaml", email_workflow(&[]));
+        repo.write("known.txt", &reals);
+        repo.write("note.md", &format!("Write to {left} or {replaced}\n"));
+        let out = replace_note_in_json(&repo);
+        assert_exit(&out, 1);
+        let rows = remaining(&out);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["label"], label);
+        assert_eq!(rows[0]["reason"], "no unused fake address was found");
+        assert_eq!(
+            repo.read("note.md"),
+            format!("Write to {left} or {}\n", repo.map()[replaced])
+        );
+    }
 }
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]
