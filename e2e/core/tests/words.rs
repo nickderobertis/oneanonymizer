@@ -1214,4 +1214,143 @@ fn a_name_on_one_line_is_found_whole_beside_a_line_break() {
     assert_exit(&repo.replace(&["note.txt"]), 0);
     assert_eq!(repo.read("note.txt"), with_fakes(text, &repo.map(), &names));
 }
+
+/// The map a call was replaced with before, and the fakes it gives.
+const CALL_MAP: &str = r#"{"Odalys": "Elian", "Marisol": "Zane"}"#;
+
+/// Known names found first, then the plugin standing in for the model, which reports each of
+/// `spans` under `label`, a name by its manifest for `HCW` and by its rule alone for `EXACT`.
+fn known_names_then_model(repo: &Repo, label: &str, spans: &[&str]) {
+    let markers: Vec<Value> = spans
+        .iter()
+        .map(|span| piece(label, &span.replace('.', r"\.")))
+        .collect();
+    repo.write(
+        "workflow.yaml",
+        &json!({
+            "schema_version": 1,
+            "steps": {
+                "known": {"uses": "patterns", "with": {"regexes": [
+                    {"regex": r"\b(?:Odalys|Marisol)\b", "label": "PERSON"}
+                ]}},
+                "model": {"uses": "pieces", "needs": ["known"], "with": {"markers": markers}}
+            },
+            "replace": {
+                "PERSON": {"with": "name"},
+                "HCW": {"with": "name"},
+                "EXACT": {"with": "name"}
+            }
+        })
+        .to_string(),
+    );
+    repo.write("map.json", CALL_MAP);
+}
+fn scan_with_map(repo: &Repo, path: &str) -> Output {
+    repo.cli(&[
+        "scan",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "--format",
+        "json",
+        path,
+    ])
+}
+
+#[test]
+fn a_name_made_only_of_fakes_titles_and_listed_words_is_accepted() {
+    let repo = Repo::new();
+    let call = "events:\n\
+                - kind: agent\n  content: Sure, Odalys. What's your date of birth?\n\
+                - kind: patient\n  content: Hi, this is Odalys.\n\
+                - kind: agent\n  content: Thanks, Odalys. Hi, Odalys. Thank you Odalys.\n\
+                - kind: agent\n  content: Odalys, okay. Dr. Odalys called. Odalys, guys.\n\
+                - kind: agent\n  content: Odalys and Marisol left. Sure, Dr. Marisol, okay.\n\
+                - kind: agent\n  content: Yes, sir. Alright, Odalys.\n";
+    let spans = [
+        "Sure, Elian",
+        "Thanks, Elian",
+        "Hi, Elian",
+        "Thank you Elian",
+        "Elian, okay",
+        "Dr. Elian",
+        "Elian, guys",
+        "Elian and Zane",
+        "Sure, Dr. Zane, okay",
+        // The period after `sir` ends a sentence, so `Alright` is no surname.
+        "Alright, Elian",
+    ];
+    for label in ["HCW", "EXACT"] {
+        known_names_then_model(&repo, label, &spans);
+        repo.write("call.yaml", call);
+        let out = repo.replace(&["call.yaml"]);
+        assert_exit(&out, 0);
+        assert_eq!(rows(&out), Vec::<Value>::new(), "{label}");
+        let replaced = call.replace("Odalys", "Elian").replace("Marisol", "Zane");
+        assert_eq!(repo.read("call.yaml"), replaced);
+
+        let out = scan_with_map(&repo, "call.yaml");
+        assert_exit(&out, 0);
+        assert_eq!(rows(&out), Vec::<Value>::new(), "{label}");
+        // Without the map, the same step does report them: each whole where the label's
+        // manifest trims no words, but for the title a name rule leaves out.
+        let found = repo.scan("call.yaml");
+        assert!(found.len() >= spans.len(), "{found:?}");
+        if label == "EXACT" {
+            for span in spans {
+                let value = span.strip_prefix("Dr. ").unwrap_or(span);
+                assert!(found.contains(&(label.into(), value.into())), "{span}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_holding_any_word_but_fakes_titles_and_listed_words_is_reported() {
+    let repo = Repo::new();
+    // A name the map holds as real is reported by a scan, and replaced.
+    known_names_then_model(&repo, "HCW", &["Sure, Elian"]);
+    let original = "content: Sure, Odalys. What's your date of birth?\n";
+    repo.write("call.yaml", original);
+    let out = scan_with_map(&repo, "call.yaml");
+    assert_exit(&out, 1);
+    assert!(rows(&out).iter().any(|row| row["value"] == "Odalys"));
+    assert_exit(&repo.replace(&["call.yaml"]), 0);
+    assert_eq!(repo.read("call.yaml"), original.replace("Odalys", "Elian"));
+
+    for (original, reported) in [
+        ("Sure, Odalys Castellan", "Sure, Elian Castellan"),
+        ("Odalys marisela", "Elian marisela"),
+        // A name beside a fake, joined to it or not.
+        ("Odalys and Castellan", "Elian and Castellan"),
+        // A listed word right after a title is a surname.
+        ("Dr. Oh, Odalys", "Oh, Elian"),
+    ] {
+        // The model reports the span once the fake is written, with its title left out.
+        let span = original.replace("Odalys", "Elian");
+        known_names_then_model(&repo, "EXACT", &[&span]);
+        repo.write("note.txt", &format!("{original}\n"));
+        let out = repo.replace(&["note.txt"]);
+        assert_exit(&out, 1);
+        let left = rows(&out);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0]["value"], reported);
+        assert_eq!(left[0]["reason"], "found after replacing");
+        assert_eq!(repo.read("note.txt"), format!("{span}\n"));
+
+        let out = scan_with_map(&repo, "note.txt");
+        assert_exit(&out, 1);
+        let found = rows(&out);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["value"], reported);
+    }
+
+    // A listed word alone, with no fake beside it, is not excused by the map.
+    known_names_then_model(&repo, "EXACT", &["Sure"]);
+    repo.write("note.txt", "Sure thing\n");
+    let out = scan_with_map(&repo, "note.txt");
+    assert_exit(&out, 1);
+    assert_eq!(rows(&out)[0]["value"], "Sure");
+}
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
