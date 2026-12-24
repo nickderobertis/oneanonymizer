@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.8](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.7...oneanonymizer-v0.3.8) - 2026-12-24
+
+### Fixed
+
+- *(files)* never read an untracked symbolic link to a directory as a file ([#60](https://github.com/nickderobertis/oneanonymizer/pull/60))
+
 ## [0.3.7](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.6...oneanonymizer-v0.3.7) - 2026-12-24
 
 ### Fixed
