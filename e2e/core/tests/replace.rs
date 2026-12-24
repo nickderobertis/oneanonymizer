@@ -2611,18 +2611,42 @@ fn an_untracked_link_to_a_directory_is_not_read_through() {
     );
 }
 
-/// The link's target is a committed file, which only the link brings into the run, or an
-/// untracked one, which the run covers itself and must not get back through the link.
+/// A link alone changes its target in as many lines as the path it names has; a target the
+/// run covers itself, changed or untracked, is changed by its own lines and not the link's.
 #[cfg(unix)]
 #[test]
 fn an_untracked_link_to_a_file_is_handled_as_a_tracked_one_and_a_broken_one_is_skipped() {
-    for (target, expected) in [
-        ("records/real.md", "member [id]\nmember 557201946\n"),
-        ("new.md", "member [id]\nmember [id]\n"),
+    let two = "member 804512337\nmember 557201946\n";
+    let three = "member 804512337\nmember 557201946\nmember 662910458\n";
+    for (target, committed, text, expected) in [
+        (
+            "records/real.md",
+            Some(two),
+            two,
+            "member [id]\nmember 557201946\n",
+        ),
+        (
+            "two\nlines.md",
+            Some(three),
+            three,
+            "member [id]\nmember [id]\nmember 662910458\n",
+        ),
+        (
+            "changed.md",
+            Some(two),
+            three,
+            "member 804512337\nmember 557201946\nmember [id]\n",
+        ),
+        ("new.md", None, two, "member [id]\nmember [id]\n"),
     ] {
         let [tracked, untracked] = [true, false].map(|tracked| {
             let repo = member_tree();
-            repo.write(target, "member 804512337\nmember 557201946\n");
+            if let Some(committed) = committed {
+                repo.write(target, committed);
+                repo.git(&["add", target]);
+                repo.git(&["commit", "--quiet", "--allow-empty", "-m", "target"]);
+            }
+            repo.write(target, text);
             for (link, to) in [("z-link.md", target), ("z-broken.md", "missing.md")] {
                 std::os::unix::fs::symlink(to, repo.root().join(link)).unwrap();
                 if tracked {
