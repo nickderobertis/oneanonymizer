@@ -1271,6 +1271,25 @@ fn a_run_of_single_digits_longer_than_a_date_is_one_identifier() {
 }
 
 #[test]
+fn a_year_and_a_month_parted_by_a_comma_are_never_one_number() {
+    let repo = Repo::new();
+    repo.write("workflow.yaml", &spoken_workflow().to_string());
+    // Read as `seventy-seven`, the line would hold the eleven digits of a phone number.
+    repo.write(
+        "call.txt",
+        "Caller: born one oh oh eight nineteen seventy, seven five seventy-one I mean.\n",
+    );
+    let date = |said: &str| ("SPOKEN_DATE".to_owned(), said.to_owned());
+    assert_eq!(
+        repo.scan(&["--workflow", "workflow.yaml", "call.txt"]),
+        [
+            date("one oh oh eight nineteen seventy"),
+            date("seven five seventy-one"),
+        ]
+    );
+}
+
+#[test]
 fn spoken_values_on_adjacent_lines_are_found_and_replaced_each_on_its_own() {
     let repo = Repo::new();
     repo.write("workflow.yaml", &spoken_workflow().to_string());

@@ -732,13 +732,20 @@ fn find_in_line(text: &str) -> Vec<(usize, usize, Said)> {
     // between the commas that part a run of number words, longest first; a run as long as
     // a phone number is one, though its first groups might say a date.
     for stretch in stretches(text, &words, |i| !taken[i] && numeric(&words[i].lower)) {
-        let whole = read(&words[stretch.clone()]).map(|groups| digits_of(&groups));
-        let split = whole
-            .as_deref()
-            .is_none_or(|digits| digits_said(digits) != Some(Said::Phone));
-        let parted = |i: usize| {
-            i == stretch.end || (split && text[words[i - 1].end..words[i].start].contains(','))
+        let comma = |i: usize| text[words[i - 1].end..words[i].start].contains(',');
+        // `seventy, seven` ends one date and starts another as often as it says 77, so a
+        // phone number is as long as one read either way.
+        let phone = |pieces: &[std::ops::Range<usize>]| {
+            let groups: Option<Vec<_>> = pieces.iter().map(|p| read(&words[p.clone()])).collect();
+            groups.is_some_and(|g| digits_said(&digits_of(&g.concat())) == Some(Said::Phone))
         };
+        let cuts: Vec<usize> = std::iter::once(stretch.start)
+            .chain((stretch.start + 1..stretch.end).filter(|i| comma(*i)))
+            .chain([stretch.end])
+            .collect();
+        let pieces: Vec<_> = cuts.windows(2).map(|cut| cut[0]..cut[1]).collect();
+        let split = !(phone(std::slice::from_ref(&stretch)) && phone(&pieces));
+        let parted = |i: usize| i == stretch.end || (split && comma(i));
         let mut dates = Vec::new();
         let mut first = stretch.start;
         while first < stretch.end {
