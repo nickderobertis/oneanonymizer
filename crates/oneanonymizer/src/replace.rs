@@ -228,6 +228,8 @@ const LAST_NAMES: [&str; 40] = [
     "Netherby",
     "Ormsby",
 ];
+/// Reserved, so no fake address reaches anyone.
+const FAKE_EMAIL_DOMAIN: &str = "example.com";
 /// Area codes in service, so a fake reads as a real number while its `555-01xx` line is
 /// one the North American Numbering Plan reserves for fiction and never connects.
 const AREA_CODES: [&str; 12] = [
@@ -640,32 +642,67 @@ impl Book {
         // llmlint: ignore[changed_behavior_has_e2e] Six digits alone allow a million fakes, so exhausting them takes a map too large for a test; its reporting is shared with the name and number pools driven end to end.
         Err(Reason::NoFreeFake(RuleKind::Digits))
     }
+    /// Whether `text` alone is a real value, or a word of a real name.
+    fn is_real(&self, text: &str) -> bool {
+        self.reals.contains(&Identity::text(text))
+    }
+    /// Whether the name before the `@` of `fake`, an address at [`FAKE_EMAIL_DOMAIN`] written
+    /// or said aloud, is or holds a real value. The domain is no draw's to change.
+    fn email_holds_real(&self, fake: &str) -> bool {
+        let (Kind::Email(address), form) = forms::analyze(fake) else {
+            return false;
+        };
+        let Some((local, FAKE_EMAIL_DOMAIN)) = address.as_str().split_once('@') else {
+            return false;
+        };
+        let mut parts = vec![local];
+        for run in local.split(|c: char| !c.is_alphanumeric()) {
+            let letters = run.trim_end_matches(|c: char| c.is_ascii_digit());
+            parts.extend([letters, &run[letters.len()..]]);
+        }
+        // `d fenwick` and `d f e n w i c k` both read as the address `dfenwick`.
+        if form == Form::EmailSpoken
+            && let Some(initial) = local.chars().next()
+        {
+            parts.extend([&local[..initial.len_utf8()], &local[initial.len_utf8()..]]);
+        }
+        parts
+            .iter()
+            .any(|part| !part.is_empty() && self.is_real(part))
+    }
     fn fake_email(&mut self, value: &str) -> Result<String, Reason> {
         let (kind, form) = forms::analyze(value);
         let dotted = matches!(&kind, Kind::Email(address)
             if address.as_str().split('@').next().is_some_and(|local| local.contains('.')));
+        // Real names leave the pools first, so however many are real a draw finds the rest.
+        let unreal = |pool: &[&'static str]| -> Vec<&'static str> {
+            pool.iter().copied().filter(|n| !self.is_real(n)).collect()
+        };
+        let given = unreal(&FIRST_NAMES);
+        let family = unreal(&LAST_NAMES);
         for _ in 0..256 {
-            let name = self.rng.pick(&FIRST_NAMES).copied().unwrap_or("user");
             // Said aloud, an address reads as an initial and a family name, which say well
             // whether spelled out or said as words.
-            let candidate = if form == Form::EmailSpoken {
-                let family = self.rng.pick(&LAST_NAMES).copied().unwrap_or("user");
-                let initial = name.chars().next().unwrap_or('a');
+            let local = if form == Form::EmailSpoken {
+                let initial = self.rng.pick(&FIRST_NAMES).and_then(|n| n.chars().next());
                 let dot = if dotted { "." } else { "" };
-                format!("{initial}{dot}{family}@example.com").to_lowercase()
+                self.rng
+                    .pick_name(&family)
+                    .map(|family| format!("{}{dot}{family}", initial.unwrap_or('a')))
             } else {
-                format!(
-                    "{}{}@example.com",
-                    name.to_lowercase(),
-                    self.rng.below(1000)
-                )
+                self.rng
+                    .pick_name(&given)
+                    .map(|name| format!("{name}{}", self.rng.below(1000)))
             };
+            let Some(local) = local else {
+                break;
+            };
+            let candidate = format!("{}@{FAKE_EMAIL_DOMAIN}", local.to_lowercase());
             let fake = forms::render(&candidate, form, value).unwrap_or(candidate);
-            if self.free(&fake) {
+            if self.free(&fake) && !self.email_holds_real(&fake) {
                 return Ok(fake);
             }
         }
-        // llmlint: ignore[changed_behavior_has_e2e] Exhausting addresses takes 40,000 map entries, too costly for a test; its reporting is shared with the name and number pools driven end to end.
         Err(Reason::NoFreeFake(RuleKind::Email))
     }
     /// A text `generate` matches for `value`, already narrowed to its `match` group.
@@ -1086,6 +1123,8 @@ fn rewrite(
         .collect();
     // A value this run replaces is real, so a fake from an earlier run that is also this
     // value, in any form, is a fake no longer; a name rule makes each word of its name real.
+    // Nor is an address holding a real value, whether an earlier run drew it or this one did
+    // for a known value before its steps found the rest.
     let unknown: Vec<&&Detected> = subjects
         .iter()
         .filter(|d| book.lookup(&d.finding.value).is_none())
@@ -1115,6 +1154,7 @@ fn rewrite(
             forms::identities(fake)
                 .iter()
                 .any(|identity| new_reals.contains(identity))
+                || book.email_holds_real(fake)
         })
         .map(|(real, fake)| (real.clone(), fake.clone()))
         .collect();
