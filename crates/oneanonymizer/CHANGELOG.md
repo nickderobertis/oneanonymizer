@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.6](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.5...oneanonymizer-v0.3.6) - 2026-12-24
+
+### Fixed
+
+- *(replace)* never give a fake email a family name that is a real value of the run ([#56](https://github.com/nickderobertis/oneanonymizer/pull/56))
+
 ## [0.3.5](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.4...oneanonymizer-v0.3.5) - 2026-12-24
 
 ### Fixed
