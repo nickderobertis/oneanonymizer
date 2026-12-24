@@ -42,8 +42,9 @@ aligned:
   `Fairbank` are the names in `first: Elian` above `last: Fairbank`;
 - a `name` leaves out ordinary lowercase words, such as `its for` before `joe`, and is dropped
   when it holds no other word;
-- a `name` that is only the extension of a file name, the `yaml` of `refill-notes.yaml`, is
-  dropped;
+- a `name` that is only the extension of a file name, whatever the extension, is dropped: the
+  `yaml` of `refill-notes.yaml`. A word after `Dr.`, an initial or a pronoun, as in
+  `call me.joe`, or a capitalized one after a plain word, as in `left.Elian`, is none;
 - a `name` leaves out the title it opens with, such as `Dr.`, `Mr.`, `Mrs.`, `Ms.`, `Mx.` or
   `Prof.`, and one made only of titles, greetings, filler words and words that address
   people in general, such as `Hi`, `Uh`, `guys` or `everyone`, is dropped. A capitalized filler

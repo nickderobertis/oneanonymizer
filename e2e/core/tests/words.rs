@@ -1051,6 +1051,70 @@ fn a_file_name_extension_is_no_name() {
 }
 
 #[test]
+fn an_extension_no_list_would_hold_is_no_name_beside_a_real_one() {
+    let repo = Repo::new();
+    repo.workflow(
+        &json!([
+            piece("HCW", "qzvault|KWX|Rmdx|wendell"),
+            piece("PATIENT", "Elian Fairbank"),
+        ]),
+        json!({}),
+    );
+    let text = "files:\n- file: blood-pressure-pills.qzvault\n  turns:\n  \
+                - caller: Hi, this is Elian Fairbank. I need a refill.\n\
+                - file: notes.qzvault\n- file: calls/INTAKE.KWX\n- file: visit_2.Rmdx\n\
+                - file: patient.wendell\n";
+    repo.write("files.yaml", text);
+    assert_eq!(
+        repo.scan("files.yaml"),
+        pairs(&[("PATIENT", "Elian Fairbank")])
+    );
+    assert_exit(&repo.replace(&["files.yaml"]), 0);
+    assert_eq!(
+        repo.read("files.yaml"),
+        with_fakes(text, &repo.map(), &["Elian Fairbank"])
+    );
+}
+
+#[test]
+fn a_name_typed_right_after_a_period_or_in_an_address_is_no_extension() {
+    let repo = Repo::new();
+    repo.workflow(
+        &json!([piece(
+            "HCW",
+            "Okafor|Castellan|Orson|marisela|tolliver|brandt"
+        )]),
+        json!({}),
+    );
+    let text = "Dr.Okafor and J.Castellan left.Orson stayed, call me.marisela\n\
+                ines.tolliver@example.com or desk@clinic.brandt\n";
+    repo.write("note.txt", text);
+    let names = [
+        "Okafor",
+        "Castellan",
+        "Orson",
+        "marisela",
+        "tolliver",
+        "brandt",
+    ];
+    assert_eq!(
+        repo.scan("note.txt"),
+        pairs(&names.map(|name| ("HCW", name)))
+    );
+    assert_exit(&repo.replace(&["note.txt"]), 0);
+    let map = repo.map();
+    let expected = names.iter().fold(text.to_owned(), |text, name| {
+        let fake = if name.starts_with(char::is_lowercase) {
+            map[*name].to_lowercase()
+        } else {
+            map[*name].clone()
+        };
+        text.replace(name, &fake)
+    });
+    assert_eq!(repo.read("note.txt"), expected);
+}
+
+#[test]
 fn a_name_in_a_file_name_or_after_another_dot_is_still_found() {
     let repo = Repo::new();
     repo.workflow(

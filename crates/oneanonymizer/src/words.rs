@@ -285,15 +285,9 @@ const ORDINARY: [&str; 175] = [
     "tomorrow",
     "yesterday",
 ];
-/// Extensions of file names, lowercase, without those that are also given names.
-const EXTENSIONS: [&str; 75] = [
-    "yaml", "yml", "json", "jsonl", "toml", "xml", "html", "htm", "css", "csv", "tsv", "txt", "md",
-    "rst", "log", "ini", "cfg", "conf", "lock", "sql", "db", "pdf", "doc", "docx", "xls", "xlsx",
-    "ppt", "pptx", "rtf", "odt", "png", "jpg", "jpeg", "gif", "svg", "bmp", "tiff", "webp", "ico",
-    "mp3", "mp4", "wav", "ogg", "m4a", "mov", "avi", "zip", "gz", "tar", "tgz", "bz2", "xz", "zst",
-    "py", "js", "ts", "jsx", "tsx", "mjs", "rs", "go", "java", "rb", "php", "sh", "bat", "ps1",
-    "cpp", "hpp", "hl7", "dcm", "eml", "ics", "bak", "tmp",
-];
+/// Words a sentence ends in, so that a name typed right after its period is no file extension:
+/// `call me.joe`.
+const PRONOUNS: [&str; 7] = ["me", "you", "him", "her", "it", "us", "them"];
 const WEEKDAYS: [&str; 7] = [
     "monday",
     "tuesday",
@@ -509,21 +503,37 @@ impl Text {
         index > end && is_title(&self.0[end - length..end].iter().collect::<String>())
     }
 
-    /// Whether `word` is the extension of a file name, the `yaml` of `refill-notes.yaml`.
+    /// Whether `word` is the extension of a file name, the `yaml` of `refill-notes.yaml`,
+    /// judged by how the file name is written, since any word can be an extension.
     fn is_extension(&self, word: &Range<usize>) -> bool {
-        let stem = |c: char| is_word(c) || is_connector(c);
-        let goes_on = self.at(word.end).is_some_and(stem)
+        let in_stem = |c: char| is_word(c) || is_connector(c);
+        let goes_on = self
+            .at(word.end)
+            .is_some_and(|c| in_stem(c) || matches!(c, '@' | '/'))
             || (self.at(word.end) == Some('.') && self.word_at(word.end + 1));
-        self.before(word.start) == Some('.')
-            && self.before(word.start - 1).is_some_and(stem)
-            && !goes_on
-            && EXTENSIONS.contains(
-                &self.0[word.clone()]
-                    .iter()
-                    .collect::<String>()
-                    .to_lowercase()
-                    .as_str(),
-            )
+        if word.is_empty() || goes_on || self.before(word.start) != Some('.') {
+            return false;
+        }
+        let dot = word.start - 1;
+        let mut start = dot;
+        while self.before(start).is_some_and(|c| in_stem(c) || c == '.')
+            && !self.escape_letter(start - 1)
+        {
+            start -= 1;
+        }
+        let stem = &self.0[start..dot];
+        if !stem.last().is_some_and(|c| in_stem(*c)) || self.before(start) == Some('@') {
+            return false;
+        }
+        // `left.Elian` opens a sentence, but no sentence ends in the stem of `visit_2.Rmd`.
+        let extension = &self.0[word.clone()];
+        let sentence_case =
+            extension[0].is_uppercase() && extension.iter().any(|c| c.is_lowercase());
+        let plain = stem.iter().all(|c| c.is_alphabetic());
+        let before_name = matches!(stem, [initial] if initial.is_uppercase())
+            || only_titles(stem)
+            || PRONOUNS.contains(&stem.iter().collect::<String>().to_lowercase().as_str());
+        !(plain && (sentence_case || before_name))
     }
 
     /// Whether a line ends at `index`, by a line break or the letter of an escaped one.
