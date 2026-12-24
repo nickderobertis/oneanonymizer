@@ -21,7 +21,10 @@ Plugins use `oneanonymizer-plugin.toml`, with one uv environment per name and
 version under `<data dir>/plugins/<name>/<version>/`. They are discovered under
 `plugins.paths`, then under `share/oneanonymizer/plugins` of the installed prefix,
 where a configured plugin of the same name replaces a shipped one. Each workflow step starts
-one process, handshakes protocol 1, sends detect requests, then shuts down.
+one process, handshakes protocol 1, sends detect requests, then shuts down. When a plugin
+crashes or closes stdout, the error ends with the last lines it wrote to stderr, at most 20
+lines and 4096 bytes. A scan writes nothing in the shipped `presidio` plugin's environment,
+which may be read-only.
 Proxy variables point at a closed port during scans, proven on Linux, macOS and
 Windows. The subprocess boundary is not an operating system network sandbox. The
 manifest, workflow and protocol are

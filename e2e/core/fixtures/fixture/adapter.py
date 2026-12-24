@@ -43,6 +43,8 @@ for line in sys.stdin:
             print(json.dumps(hello)[:-1] + ", \"protocol\": 1}", flush=True)
         else:
             print(json.dumps(hello), flush=True)
+        if handshake_mode == "exit":
+            sys.exit("fixture: gave up after its handshake")
     elif request["op"] == "shutdown":
         if mode == "shutdown-crash":
             sys.exit(3)
@@ -52,8 +54,14 @@ for line in sys.stdin:
     else:
         settings = request["settings"]
         mode = settings.get("mode")
+        if "stderr" in settings:
+            sys.stderr.write(settings["stderr"])
+            sys.stderr.flush()
         if mode == "crash":
             sys.exit(3)
+        if mode == "close-stdout":
+            os.close(1)
+            time.sleep(30)
         if mode == "malformed":
             print("not JSON", flush=True)
             continue

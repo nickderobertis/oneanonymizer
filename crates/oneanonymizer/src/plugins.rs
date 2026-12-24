@@ -9,10 +9,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc, Mutex, PoisonError,
+        mpsc::{self, Receiver},
+    },
     time::Duration,
 };
 
@@ -393,10 +396,58 @@ pub(crate) fn check_range(plugin: &DiscoveredPlugin, range: Option<&VersionRange
     Ok(())
 }
 
+/// The end of a plugin's stderr, drained as it is written so the plugin never blocks on it.
+struct StderrTail {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    ended: Receiver<()>,
+}
+impl StderrTail {
+    const MAX_BYTES: usize = 4096;
+    const MAX_LINES: usize = 20;
+    /// A child of the plugin's, or a plugin that closed only stdout, can hold stderr open.
+    const DRAIN: Duration = Duration::from_secs(1);
+
+    fn read(mut stderr: impl Read + Send + 'static) -> Self {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let (open, ended) = mpsc::channel();
+        let kept = Arc::clone(&bytes);
+        std::thread::spawn(move || {
+            let _open: mpsc::Sender<()> = open;
+            let mut chunk = [0; Self::MAX_BYTES];
+            loop {
+                let read = match stderr.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => read,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+                kept.extend_from_slice(&chunk[..read]);
+                let excess = kept.len().saturating_sub(Self::MAX_BYTES);
+                kept.drain(..excess);
+            }
+        });
+        Self { bytes, ended }
+    }
+    /// `failure`, followed by the last lines the plugin wrote to stderr, if any.
+    fn explain(&self, failure: String) -> anyhow::Error {
+        let _ = self.ended.recv_timeout(Self::DRAIN);
+        let bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        let text = String::from_utf8_lossy(&bytes);
+        let lines: Vec<_> = text.trim_end().lines().collect();
+        if lines.is_empty() {
+            return anyhow::anyhow!(failure);
+        }
+        let last = lines[lines.len().saturating_sub(Self::MAX_LINES)..].join("\n  ");
+        anyhow::anyhow!("{failure}; its last stderr lines:\n  {last}")
+    }
+}
+
 pub(crate) struct Session {
     child: Child,
     stdin: ChildStdin,
     lines: Receiver<std::io::Result<String>>,
+    stderr: StderrTail,
     timeout: Duration,
     name: crate::PluginName,
 }
@@ -488,10 +539,11 @@ impl Session {
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
         let stdin = child.stdin.take().context("plugin stdin missing")?;
         let stdout = child.stdout.take().context("plugin stdout missing")?;
+        let stderr = StderrTail::read(child.stderr.take().context("plugin stderr missing")?);
         let (tx, lines) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
@@ -504,6 +556,7 @@ impl Session {
             child,
             stdin,
             lines,
+            stderr,
             timeout: Duration::from_secs(settings.timeout()),
             name,
         })
@@ -513,10 +566,17 @@ impl Session {
         self.receive()
     }
     fn send(&mut self, request: &PluginRequest) -> Result<()> {
-        serde_json::to_writer(&mut self.stdin, request)?;
-        self.stdin.write_all(b"\n")?;
-        self.stdin.flush()?;
-        Ok(())
+        let mut line = serde_json::to_vec(request)?;
+        line.push(b'\n');
+        match self.stdin.write_all(&line) {
+            // The plugin exited without reading the request.
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Err(self.crashed()),
+            written => Ok(written?),
+        }
+    }
+    fn crashed(&self) -> anyhow::Error {
+        self.stderr
+            .explain(format!("plugin {} crashed or closed stdout", self.name))
     }
     fn receive(&self) -> Result<Value> {
         match self.lines.recv_timeout(self.timeout) {
@@ -524,7 +584,7 @@ impl Session {
                 Ok(crate::strict_json::parse(&line?).context("malformed JSON plugin response")?)
             }
             Err(mpsc::RecvTimeoutError::Timeout) => bail!("plugin {} timed out", self.name),
-            Err(_) => bail!("plugin {} crashed or closed stdout", self.name),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(self.crashed()),
         }
     }
     pub(crate) fn detect(
@@ -572,8 +632,12 @@ impl Session {
         let started = std::time::Instant::now();
         loop {
             if let Some(status) = self.child.try_wait()? {
-                ensure!(status.success(), "plugin {} crashed on shutdown", self.name);
-                return Ok(());
+                if status.success() {
+                    return Ok(());
+                }
+                return Err(self
+                    .stderr
+                    .explain(format!("plugin {} crashed on shutdown", self.name)));
             }
             ensure!(
                 started.elapsed() < self.timeout,
