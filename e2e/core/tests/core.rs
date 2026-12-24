@@ -2073,6 +2073,65 @@ fn plugin_protocol_rejects_bad_identity_responses_and_shutdowns() {
     );
 }
 
+#[test]
+fn a_plugin_that_stops_answering_is_reported_with_its_last_stderr_lines() {
+    let mut h = Harness::new();
+    let environment = h.root().join("data/plugins/fixture/1.0.0/adapter");
+    let mut scan = |step: Value, text: &str| {
+        let hangs = step["with"]["mode"] == "timeout";
+        let wait = if hangs {
+            HUNG_PLUGIN_WAIT_SECS
+        } else {
+            PLUGIN_WAIT_SECS
+        };
+        h.flags.insert("plugins.timeout_secs".into(), json!(wait));
+        h.workflow(json!({"a": step}));
+        let output = h.cli(&["scan", "--workflow", "workflow.yaml"], text);
+        assert_exit(&output, 2);
+        String::from_utf8(output.stderr).unwrap().replace('\r', "")
+    };
+    let written: String = (1..=30).map(|n| format!("diagnostic {n}\n")).collect();
+    let last: String = (11..=30).map(|n| format!("\n  diagnostic {n}")).collect();
+    for (mode, failure) in [
+        ("crash", "crashed or closed stdout"),
+        // On Windows another handle holds the pipe open, so there this is the hang below.
+        #[cfg(unix)]
+        ("close-stdout", "crashed or closed stdout"),
+        ("timeout", "timed out"),
+        ("shutdown-crash", "crashed on shutdown"),
+    ] {
+        let error = scan(
+            json!({"uses":"fixture","with":{"mode":mode,"stderr":written}}),
+            "CANARY",
+        );
+        assert_eq!(
+            error,
+            format!("plugin fixture {failure}; its last stderr lines:{last}\n"),
+            "{mode}"
+        );
+    }
+
+    // Far more than a pipe holds neither blocks the plugin nor floods the error.
+    let flood = format!("{}\nthe cause\n", "x".repeat(1_000_000));
+    let error = scan(
+        json!({"uses":"fixture","with":{"mode":"crash","stderr":flood}}),
+        "CANARY",
+    );
+    assert!(error.ends_with("x\n  the cause\n"), "{error}");
+    assert!(error.len() < 5_000, "{}", error.len());
+
+    let silent = scan(json!({"uses":"fixture","with":{"mode":"crash"}}), "CANARY");
+    assert_eq!(silent, "plugin fixture crashed or closed stdout\n");
+
+    // A request larger than a pipe holds fails as it is written to a plugin already gone.
+    std::fs::write(environment.join("handshake-mode"), "exit").unwrap();
+    let error = scan(json!({"uses":"fixture"}), &"CANARY ".repeat(100_000));
+    assert_eq!(
+        error,
+        "plugin fixture crashed or closed stdout; its last stderr lines:\n  fixture: gave up after its handshake\n"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn plugin_install_rejects_bundle_symlinks_and_recovers() {

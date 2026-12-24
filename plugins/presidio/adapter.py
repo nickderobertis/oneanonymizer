@@ -10,9 +10,9 @@ import re
 import sys
 from pathlib import Path
 
-os.environ["TLDEXTRACT_CACHE"] = str(Path(sys.prefix) / "tldextract")
-
-NAME, VERSION = "presidio", "1.0.2"
+NAME, VERSION = "presidio", "1.0.3"
+# The public suffix list, one suffix a line, which `seed_tld.py` stores at install.
+SUFFIX_LIST = Path(sys.prefix) / "public_suffix_list.txt"
 # Presidio entity -> the label this plugin reports it under.
 LABELS = {
     "EMAIL_ADDRESS": "EMAIL",
@@ -93,7 +93,20 @@ def customize(registry):
         patterns=[Pattern("x12-per-te", r"(?<=\*TE\*)[2-9]\d{2}[2-9]\d{6}(?!\d)", 0.7)]))
 
 
+def use_stored_suffix_list():
+    """Have tldextract, once imported, read the stored list and nothing else.
+
+    Its disk cache takes a lock file on every lookup, which a read-only install refuses, so
+    the cache is off. Without the list tldextract would quietly use an older bundled one.
+    """
+    if not SUFFIX_LIST.is_file():
+        raise ValueError(f"the public suffix list {SUFFIX_LIST} is missing; reinstall the plugin")
+    os.environ["TLDEXTRACT_CACHE"] = ""
+    os.environ["TLDEXTRACT_PUBLIC_SUFFIX_LIST_URLS"] = str(SUFFIX_LIST)
+
+
 def build_engine():
+    use_stored_suffix_list()
     import spacy
     from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
     from presidio_analyzer.nlp_engine import NlpArtifacts, NlpEngine

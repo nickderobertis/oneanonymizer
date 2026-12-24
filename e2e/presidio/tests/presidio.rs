@@ -57,10 +57,10 @@ fn presidio_flags_seeded_identifiers_in_every_format_offline_and_nothing_in_clea
     let adapter = plugins.join("presidio/adapter.py");
     let fixed_manifest = std::fs::read_to_string(&manifest).unwrap();
     let fixed_adapter = std::fs::read_to_string(&adapter).unwrap();
-    std::fs::write(&manifest, fixed_manifest.replace("1.0.2", "1.0.0")).unwrap();
+    std::fs::write(&manifest, fixed_manifest.replace("1.0.3", "1.0.0")).unwrap();
     std::fs::write(
         &adapter,
-        fixed_adapter.replace("1.0.2", "1.0.0").replace(
+        fixed_adapter.replace("1.0.3", "1.0.0").replace(
             "\"findings\": detect(engine,",
             "\"findings\": detect_piece(engine,",
         ),
@@ -79,7 +79,7 @@ fn presidio_flags_seeded_identifiers_in_every_format_offline_and_nothing_in_clea
     let listed = cli.run(&exports, &["plugins", "list"]);
     assert_success(&listed);
     let status: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
-    assert_eq!(status["version"], "1.0.2");
+    assert_eq!(status["version"], "1.0.3");
     assert_eq!(status["installed"], false);
     assert_success(&cli.run(&exports, &["plugins", "install", "presidio"]));
     assert_success(&cli.run(&exports, &["plugins", "check"]));
@@ -90,13 +90,21 @@ fn presidio_flags_seeded_identifiers_in_every_format_offline_and_nothing_in_clea
     );
     assert!(
         support::environment(&data, "presidio")
-            .join("tldextract")
-            .is_dir(),
+            .join("public_suffix_list.txt")
+            .is_file(),
         "the public suffix list is seeded into the environment at install"
     );
     let connections = support::record_connections(&data, "presidio", &mut cli);
 
     appointments_are_no_address_and_streets_are(&cli, &exports, workflow);
+    #[cfg(unix)]
+    a_read_only_install_scans_emails_and_urls_offline(
+        &cli,
+        temp.path(),
+        &support::environment(&data, "presidio"),
+        &connections,
+        workflow,
+    );
 
     // Short input retains the established labels, offsets and exit semantics.
     let short = "Call (202) 555-0142.\n";
@@ -382,4 +390,134 @@ fn appointments_are_no_address_and_streets_are(cli: &Cli, directory: &Path, work
         .collect();
     let expected = streets.map(|(_, address)| ("streets.txt", address));
     assert_eq!(found, expected);
+}
+
+/// Every path under a directory, with what shows a change to it.
+#[cfg(unix)]
+type Tree = std::collections::BTreeMap<std::path::PathBuf, (u32, u64, std::time::SystemTime)>;
+
+#[cfg(unix)]
+fn tree(directory: &Path) -> Tree {
+    use std::os::unix::fs::PermissionsExt;
+    let mut entries = Tree::new();
+    let mut pending = vec![directory.to_owned()];
+    while let Some(path) = pending.pop() {
+        let metadata = path.symlink_metadata().unwrap();
+        if metadata.is_dir() {
+            pending.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        }
+        let state = (
+            metadata.permissions().mode(),
+            metadata.len(),
+            metadata.modified().unwrap(),
+        );
+        entries.insert(path, state);
+    }
+    entries
+}
+
+/// Directories that refuse new, renamed and deleted entries until dropped, so a failed
+/// assertion leaves nothing the temporary directory cannot delete. Files keep their modes:
+/// uv may hard-link them to its shared cache, whose modes would change too.
+#[cfg(unix)]
+struct ReadOnlyDirectories(Vec<(std::path::PathBuf, u32)>);
+#[cfg(unix)]
+impl ReadOnlyDirectories {
+    fn new(directory: &Path) -> Self {
+        let directories = tree(directory)
+            .into_iter()
+            .filter(|(path, _)| path.symlink_metadata().unwrap().is_dir())
+            .map(|(path, (mode, ..))| (path, mode))
+            .collect();
+        let read_only = Self(directories);
+        read_only.set(|mode| mode & !0o222);
+        assert!(
+            std::fs::write(directory.join("probe"), "").is_err(),
+            "the install directory refuses writes; run the suite as an ordinary user"
+        );
+        read_only
+    }
+    fn set(&self, mode: impl Fn(u32) -> u32) {
+        use std::os::unix::fs::PermissionsExt;
+        for (path, original) in &self.0 {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode(*original)))
+                .unwrap();
+        }
+    }
+}
+#[cfg(unix)]
+impl Drop for ReadOnlyDirectories {
+    fn drop(&mut self) {
+        self.set(|mode| mode);
+    }
+}
+
+/// An install directory nobody can write, as in a sandbox, changes no result, is left as it
+/// was, and has the plugin ask the network for nothing.
+#[cfg(unix)]
+fn a_read_only_install_scans_emails_and_urls_offline(
+    cli: &Cli,
+    parent: &Path,
+    environment: &Path,
+    connections: &Path,
+    workflow: &str,
+) {
+    let files = parent.join("read-only");
+    std::fs::create_dir(&files).unwrap();
+    // The first file's address is allow-listed once its domain is validated, so the scan is clean.
+    std::fs::write(
+        files.join("reserved.txt"),
+        "write to patient@example.com or see https://www.example.com/visits\n",
+    )
+    .unwrap();
+    std::fs::write(
+        files.join("person.txt"),
+        "write to ava.fakename@gmail.com or see https://www.clinic.co.uk/visits\n",
+    )
+    .unwrap();
+    let scan = |file: &str| {
+        let scan = cli.scan(&files, &[file, "--workflow", workflow]);
+        let found: Vec<_> = scan
+            .findings
+            .into_iter()
+            .map(|f| (f.start, f.end, f.label, f.value))
+            .collect();
+        (scan.code, found, scan.stderr)
+    };
+    let writable = [scan("reserved.txt"), scan("person.txt")];
+
+    let logged = std::fs::read_to_string(connections).unwrap().len();
+    let read_only = ReadOnlyDirectories::new(environment);
+    let before = tree(environment);
+    let reserved = scan("reserved.txt");
+    let person = scan("person.txt");
+    let after = tree(environment);
+    drop(read_only);
+
+    assert_eq!(reserved.0, Some(0), "{}", reserved.2);
+    assert!(reserved.1.is_empty(), "{:?}", reserved.1);
+    assert_eq!(person.0, Some(1), "{}", person.2);
+    let email = "ava.fakename@gmail.com".to_owned();
+    assert_eq!(person.1, [(9, 31, "EMAIL".to_owned(), email)]);
+    assert_eq!([reserved, person], writable);
+    assert_eq!(after, before);
+
+    let log = std::fs::read_to_string(connections).unwrap();
+    assert_eq!(
+        log[logged..].lines().collect::<Vec<_>>(),
+        ["started with HTTPS_PROXY=http://127.0.0.1:9"; 2],
+        "each scan started the plugin, which opened no socket and looked up no name"
+    );
+
+    // Without its list the plugin stops and says so, never falling back to another list.
+    let list = environment.join("public_suffix_list.txt");
+    let aside = parent.join("public_suffix_list.txt");
+    std::fs::rename(&list, &aside).unwrap();
+    let (code, _, error) = scan("person.txt");
+    std::fs::rename(&aside, &list).unwrap();
+    assert_eq!(code, Some(2), "{error}");
+    assert!(
+        error.contains("is missing; reinstall the plugin"),
+        "{error}"
+    );
 }

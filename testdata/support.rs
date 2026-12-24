@@ -266,7 +266,7 @@ pub fn plugin_directory(parent: &Path, names: &[&str]) -> PathBuf {
 
 pub fn plugin_version(plugin: &str) -> &'static str {
     match plugin {
-        "presidio" => "1.0.2",
+        "presidio" => "1.0.3",
         _ => "1.0.0",
     }
 }
