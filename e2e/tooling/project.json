@@ -17,6 +17,8 @@
         "{workspaceRoot}/Cargo.toml",
         "{workspaceRoot}/Cargo.lock",
         "{workspaceRoot}/.github/ci-tool-versions",
+        "{workspaceRoot}/.github/workflows/ci.yml",
+        "{workspaceRoot}/.github/workflows/rust-cache-warm.yml",
         "{workspaceRoot}/rust-toolchain.toml",
         "{workspaceRoot}/release-plz.toml",
         "{workspaceRoot}/release-targets.toml",
