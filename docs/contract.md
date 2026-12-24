@@ -52,6 +52,16 @@ aligned:
 - a `date` that starts or ends inside an ISO 8601 calendar date or timestamp covers the whole
   of it, and one made only of weekday names, such as `Tuesdays`, is dropped.
 
+In a whole `.json`, `.yaml` or `.yml` file that parses, a finding under one of those labels
+that covers exactly a mapping key is dropped when the key starts with a lowercase ASCII
+letter and holds only those, digits and underscores, such as `vars`: it is the document's
+structure. The same text as a value is still reported, and so is a key that is a known
+value, one a `patterns` step matches, or one written any other way, such as `Odalys:` or the
+record number `48213377:`. `--json` leaves, standard input and `--git-diff` lines of a scan
+hold no whole document, so nothing is dropped there. When `replace` finds the same text as a
+value too, that text becomes a known value, and it is rewritten everywhere, the key
+included.
+
 Every other finding keeps its exact span: a `patterns` regex's `value` group, a label
 without a declared span, and a finding carrying its own `replacement`. Only the title is left
 out of any finding whose label has a `name` rule.

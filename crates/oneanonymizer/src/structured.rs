@@ -1,7 +1,7 @@
 //! Where each scalar of a JSON or YAML document sits, so values are found by path and
 //! rewritten without touching a byte around them.
 use anyhow::{Context, Result, bail};
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Format {
@@ -65,6 +65,22 @@ pub(crate) fn scalars(format: Format, text: &str) -> Result<Vec<Scalar>> {
         }
         Format::Yaml => yaml(text),
     }
+}
+
+/// Where `text` writes each mapping key that is a lowercase identifier, such as `vars`: a
+/// lowercase ASCII letter, then only those, digits and underscores.
+pub(crate) fn identifier_keys(format: Format, text: &str) -> Result<HashSet<Range<usize>>> {
+    let chars: Vec<char> = text.chars().collect();
+    let identifier = |span: &Range<usize>| {
+        let key = &chars[span.clone()];
+        key.first().is_some_and(char::is_ascii_lowercase)
+            && key.iter().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_'))
+    };
+    Ok(scalars(format, text)?
+        .into_iter()
+        .filter(|s| s.role == Role::Key && identifier(&s.content))
+        .map(|s| s.content)
+        .collect())
 }
 
 /// The document still parses: a rewrite that broke it is an error, never a written file.
