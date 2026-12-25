@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.9](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.8...oneanonymizer-v0.3.9) - 2026-12-25
+
+### Fixed
+
+- *(presidio)* work from a read-only install and report a crashed plugin's stderr ([#62](https://github.com/nickderobertis/oneanonymizer/pull/62))
+
 ## [0.3.8](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.7...oneanonymizer-v0.3.8) - 2026-12-24
 
 ### Fixed

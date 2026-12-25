@@ -3,7 +3,7 @@ members = ["crates/oneanonymizer", "e2e/core", "e2e/packaging", "e2e/presidio", 
 resolver = "2"
 
 [workspace.package]
-version = "0.3.8"
+version = "0.3.9"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -21,7 +21,7 @@ toml = "1"
 [package]
 name = "oneanonymizer-cli"
 # Detector-only releases must not advance the SDK's inherited workspace version.
-version = "0.3.8"
+version = "0.3.9"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -39,7 +39,7 @@ name = "oneanonymizer"
 path = "crates/oneanonymizer-cli/src/main.rs"
 
 [dependencies]
-oneanonymizer = { path = "crates/oneanonymizer", version = "0.3.8" }
+oneanonymizer = { path = "crates/oneanonymizer", version = "0.3.9" }
 anyhow.workspace = true
 serde_json.workspace = true
 clap = { version = "4", features = ["derive"] }
