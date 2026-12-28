@@ -3704,4 +3704,42 @@ fn a_fake_no_nearby_draw_can_free_of_a_real_value_is_drawn_wider_or_kept_and_hel
         .filter(|row| row["source"].as_str().unwrap().ends_with("note.md"));
     assert_eq!(held.count(), 10);
 }
+
+#[test]
+fn a_fake_holds_a_value_in_any_form_either_is_written_in_but_no_word_only_spells_one() {
+    // The value that joins, the mapped fake, and whether the fake holds it.
+    for (joins, real, fake, held) in [
+        // Only where a country code is written: `+12135550116`.
+        ("121", "(415) 732-9981", "(213) 555-0116", true),
+        ("(602) 733-4710", "ZT-1", "KD-6027334710", true),
+        ("1979-07-04", "ZT-1", "KD-19790704", true),
+        (
+            "12 Elm Court, Northfold",
+            "9 Oak Road",
+            "12 Elm Court",
+            true,
+        ),
+        ("26", "k.moss@mailbox.net", "kira@ward26.test", true),
+        ("May", "1984-03-09", "1981-05-12", true),
+        // `seven` said aloud, an initial, and the domain every fake address has.
+        ("Eve", "(415) 732-9981", "(307) 555-0117", false),
+        ("J", "Tamar", "Jory", false),
+        ("Ample", "k.moss@mailbox.net", "kira9@example.com", false),
+    ] {
+        let repo = Repo::new();
+        repo.workflow("workflow.yaml", map_only());
+        repo.write("map.json", &json!({real: fake}).to_string());
+        repo.write("known.txt", joins);
+        repo.write("note.md", &format!("{joins}\n"));
+        replace_note(&repo);
+        let map = repo.map();
+        assert!(map.contains_key(joins), "{joins}: {map:?}");
+        assert_eq!(map[real] != fake, held, "{joins} in {fake}: {map:?}");
+        assert_eq!(
+            map.get(fake),
+            held.then_some(&map[real]),
+            "{joins}: {map:?}"
+        );
+    }
+}
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
