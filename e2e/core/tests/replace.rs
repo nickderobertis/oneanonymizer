@@ -3326,4 +3326,382 @@ fn fakes_that_scan_clean_are_drawn_and_scanned_once() {
     assert_eq!(scans.len(), 2, "{scans:?}");
     assert_eq!(scans[1], replaced);
 }
+
+/// Every text a fake is written as, by the real value it stood for before `47` was known.
+const WRITTEN_WITH_47: [(&str, &[&str]); 4] = [
+    (
+        "(415) 732-9981",
+        &[
+            "(213) 555-0147",
+            "213-555-0147",
+            "213.555.0147",
+            "213 555 0147",
+            "2135550147",
+            "+1 (213) 555-0147",
+            "two one three, five five five, zero one four seven",
+            "two one three, five fifty-five, zero one forty-seven",
+        ],
+    ),
+    (
+        "88316602",
+        &[
+            "20479135",
+            "2047-9135",
+            "2047 9135",
+            "two zero four seven, nine one three five",
+        ],
+    ),
+    ("ZT-3108", &["KD-4768", "kd-4768"]),
+    (
+        "rowan@mailbox.test",
+        &[
+            "kira147@example.com",
+            "k i r a one four seven at example dot com",
+        ],
+    ),
+];
+/// Fakes that hold no `47`, however they are written.
+const WITHOUT_47: [(&str, &str); 5] = [
+    ("(415) 732-6650", "(305) 555-0116"),
+    ("1984-03-09", "1981-06-12"),
+    ("Wilder Ashgrove", "Faye Cresswell"),
+    ("Wilder", "Faye"),
+    ("Ashgrove", "Cresswell"),
+];
+/// A repository whose map holds [`WRITTEN_WITH_47`] and [`WITHOUT_47`], and the workflows of
+/// the final check: every known value as written, and in every form.
+fn repo_before_47() -> Repo {
+    let repo = Repo::new();
+    let mut map = map_of(&WITHOUT_47);
+    for (real, written) in WRITTEN_WITH_47 {
+        map.insert(real.into(), written[0].into());
+    }
+    repo.write("map.json", &json!(map).to_string());
+    for (path, with) in [
+        ("plain.yaml", json!({})),
+        ("forms.yaml", json!({"forms": true})),
+    ] {
+        repo.workflow(
+            path,
+            json!({"schema_version": 1, "steps": {"known": {"uses": "known-values", "with": with}}}),
+        );
+    }
+    repo.workflow("workflow.yaml", map_only());
+    repo
+}
+/// The final check of `path` and of the fakes accepted in it, against the map.
+fn final_check(repo: &Repo, workflow: &str, path: &str) -> Output {
+    let fakes = repo.cli(&["fakes", "--replacement-map", "map.json"]);
+    assert_exit(&fakes, 0);
+    repo.write("accepted.txt", &stdout(&fakes));
+    repo.cli(&[
+        "scan",
+        "--workflow",
+        workflow,
+        "--replacement-map",
+        "map.json",
+        "--format",
+        "json",
+        path,
+        "accepted.txt",
+    ])
+}
+/// The digits `text` writes or says, and its letters when it does neither.
+fn normal(text: &str) -> String {
+    let written = digits_of(text);
+    if written.is_empty() {
+        letters_of(text)
+    } else {
+        written
+    }
+}
+
+#[test]
+fn a_value_that_joins_the_map_has_every_fake_holding_it_drawn_again() {
+    let repo = repo_before_47();
+    let before = repo.map();
+    repo.write("known.txt", "47\n");
+    repo.write("joins.md", "She is 47 today.\n");
+    let join = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "--known-values",
+        "known.txt",
+        "joins.md",
+    ]);
+    assert_exit(&join, 0);
+
+    let map = repo.map();
+    assert_eq!(
+        repo.read("joins.md"),
+        format!("She is {} today.\n", map["47"])
+    );
+    assert!(before.keys().all(|real| map.contains_key(real)), "{map:?}");
+    for (real, written) in WRITTEN_WITH_47 {
+        let old = written[0];
+        assert_ne!(map[real], old);
+        // The earlier fake is a value to replace, by the fake its own value has now.
+        assert_eq!(map[old], map[real], "{old}");
+    }
+    for (real, fake) in WITHOUT_47 {
+        assert_eq!(map[real], fake);
+    }
+    assert_eq!(
+        map.len(),
+        before.len() + WRITTEN_WITH_47.len() + 1,
+        "{map:?}"
+    );
+    for fake in map.values() {
+        for real in map.keys() {
+            assert!(
+                !fake.to_lowercase().contains(&real.to_lowercase()),
+                "{fake} holds {real}"
+            );
+        }
+        assert!(!digits_of(fake).contains("47"), "{fake}");
+    }
+    let phone = regex::Regex::new(r"^\(\d{3}\) 555-01\d{2}$").unwrap();
+    assert!(phone.is_match(&map["(415) 732-9981"]), "{map:?}");
+
+    // Text an earlier run wrote with the old fakes, in each form.
+    let lines: Vec<(&str, &str)> = WRITTEN_WITH_47
+        .iter()
+        .flat_map(|(real, written)| written.iter().map(move |text| (*real, *text)))
+        .collect();
+    let text: String = lines
+        .iter()
+        .map(|(_, text)| format!("Got: {text}.\n"))
+        .collect();
+    repo.write("earlier.md", &text);
+    for run in 0..2 {
+        let out = replace_files(&repo, &["earlier.md"]);
+        assert_exit(&out, 0);
+        assert!(remaining(&out).is_empty(), "run {run}: {}", stdout(&out));
+        assert_eq!(repo.map(), map, "run {run}");
+    }
+    let rewritten = repo.read("earlier.md");
+    let flat = rewritten.to_lowercase();
+    for (_, old) in &lines {
+        assert!(
+            !flat.contains(&old.to_lowercase()),
+            "{old} left in {rewritten}"
+        );
+    }
+    assert_eq!(rewritten.lines().count(), lines.len());
+    for ((real, old), line) in lines.iter().zip(rewritten.lines()) {
+        let new = line
+            .strip_prefix("Got: ")
+            .unwrap()
+            .strip_suffix('.')
+            .unwrap();
+        assert_ne!(normal(new), normal(old), "{line}");
+        if new.contains(|c: char| c.is_ascii_digit()) {
+            let expected = digits_of(&map[*real]);
+            assert!(digits_of(new).ends_with(&expected), "{old} became {new}");
+        }
+    }
+    for workflow in ["plain.yaml", "forms.yaml"] {
+        assert_exit(&final_check(&repo, workflow, "earlier.md"), 0);
+    }
+}
+
+#[test]
+fn a_real_short_number_is_still_held_wherever_it_stands() {
+    let repo = repo_before_47();
+    repo.write("known.txt", "47\n");
+    repo.write("joins.md", "47\n");
+    assert_exit(
+        &repo.cli(&[
+            "replace",
+            "--workflow",
+            "workflow.yaml",
+            "--replacement-map",
+            "map.json",
+            "--known-values",
+            "known.txt",
+            "joins.md",
+        ]),
+        0,
+    );
+    // Alone, inside a phone number that is no fake, and inside an id.
+    repo.write(
+        "held.md",
+        "She is 47 today, on (602) 733-4710, chart Q14790.\n",
+    );
+    for workflow in ["plain.yaml", "forms.yaml"] {
+        let out = repo.cli(&[
+            "scan",
+            "--workflow",
+            workflow,
+            "--replacement-map",
+            "map.json",
+            "--format",
+            "json",
+            "held.md",
+        ]);
+        assert_exit(&out, 1);
+        let rows = remaining(&out);
+        assert_eq!(rows.len(), 3, "{workflow}: {rows:?}");
+        for row in &rows {
+            assert_eq!(row["label"], "KNOWN_VALUE");
+            assert_eq!(row["value"], "47");
+        }
+    }
+}
+
+#[test]
+fn a_value_a_step_finds_supersedes_fakes_in_the_same_run_and_again_in_a_later_one() {
+    let repo = Repo::new();
+    let workflow = |unit: &str| {
+        json!({
+            "schema_version": 1,
+            "steps": {"found": {"uses": "patterns", "with": {"regexes": [
+                {"regex": r"QX\d{6}", "label": "CHART"},
+                {"regex": format!("unit (?P<value>{unit})"), "label": "UNIT"},
+                {"regex": "ward [a-z]+", "label": "WARD"}
+            ]}}},
+            "replace": {
+                "CHART": {"with": "pattern", "match": r"QX(?P<value>\d{6})", "generate": r"\d{6}"},
+                "UNIT": {"with": "pattern", "generate": "[A-F]{8}"},
+                "WARD": {"with": "token", "token": "[site 47]"}
+            }
+        })
+    };
+    repo.write("map.json", &json!({"118833": "204791"}).to_string());
+    repo.workflow("workflow.yaml", workflow("47"));
+    repo.write("note.md", "QX204791 and QX118833 in unit 47, ward birch.\n");
+    let out = replace_files(&repo, &["note.md"]);
+    let first = repo.map();
+    let chart = &first["118833"];
+    assert!(!chart.contains("47"), "{chart}");
+    assert_eq!(first["204791"], *chart);
+    // A token is the workflow's to choose, so it stays and its number is reported.
+    assert_eq!(first["ward birch"], "[site 47]");
+    assert_exit(&out, 1);
+    let rows = remaining(&out);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["value"], "[replaced]");
+    assert_eq!(
+        repo.read("note.md"),
+        format!(
+            "QX{chart} and QX{chart} in unit {}, [site 47].\n",
+            first["47"]
+        )
+    );
+
+    let part = &chart[2..4];
+    repo.workflow("workflow.yaml", workflow(part));
+    repo.write(
+        "later.md",
+        &format!("QX{chart} QX204791 QX118833 unit {part}\n"),
+    );
+    assert_exit(&replace_files(&repo, &["later.md"]), 0);
+    let map = repo.map();
+    let second = &map["118833"];
+    assert!(!second.contains("47") && !second.contains(part), "{second}");
+    assert_eq!((&map["204791"], &map[chart]), (second, second));
+    assert_eq!(
+        repo.read("later.md"),
+        format!("QX{second} QX{second} QX{second} unit {}\n", map[part])
+    );
+}
+
+#[test]
+fn a_superseded_name_keeps_its_other_word_and_follows_a_redrawn_fake() {
+    // The first name drawn for the family is the one the house rule labels.
+    let repo = labelling_repo("Fenwick,Gallant", "Fenwick left");
+    repo.write(
+        "map.json",
+        &json!({"Tamar Smithers": "Kai Everleigh", "Tamar": "Kai", "Smithers": "Everleigh"})
+            .to_string(),
+    );
+    repo.write("known.txt", "Eve\n");
+    repo.write(
+        "note.md",
+        "Eve met Kai Everleigh. Everleigh, Kai spells it k a i. Smithers left.\n",
+    );
+    let out = repo.cli(&[
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--replacement-map",
+        "map.json",
+        "--known-values",
+        "known.txt",
+        "note.md",
+    ]);
+    assert_exit(&out, 0);
+    let map = repo.map();
+    assert_eq!(
+        map,
+        map_of(&[
+            ("Eve", &map["Eve"]),
+            ("Tamar", "Kai"),
+            ("Smithers", "Gallant"),
+            ("Everleigh", "Gallant"),
+            ("Tamar Smithers", "Kai Gallant"),
+        ])
+    );
+    assert_eq!(
+        repo.read("note.md"),
+        format!(
+            "{} met Kai Gallant. Gallant, Kai spells it k a i. Gallant left.\n",
+            map["Eve"]
+        )
+    );
+}
+
+#[test]
+fn a_fake_no_nearby_draw_can_free_of_a_real_value_is_drawn_wider_or_kept_and_held() {
+    let run = |reals: &str, fakes: Value| {
+        let repo = repo_before_47();
+        repo.write("map.json", &fakes.to_string());
+        repo.write("known.txt", &reals.replace(' ', "\n"));
+        repo.write("note.md", &format!("Known: {reals}.\n"));
+        let out = repo.cli(&[
+            "replace",
+            "--workflow",
+            "workflow.yaml",
+            "--replacement-map",
+            "map.json",
+            "--known-values",
+            "known.txt",
+            "note.md",
+        ]);
+        (repo, out)
+    };
+
+    // Every year near the date begins with one of these, and every fictional number holds 555.
+    let (repo, out) = run(
+        "19 20 555",
+        json!({"1984-03-09": "1981-06-12", "(415) 732-9981": "(213) 555-0147"}),
+    );
+    assert_exit(&out, 0);
+    let map = repo.map();
+    let (date, phone) = (&map["1984-03-09"], &map["(415) 732-9981"]);
+    let shape = |shape: &str, text: &str| regex::Regex::new(shape).unwrap().is_match(text);
+    assert!(shape(r"^\d{4}-\d{2}-\d{2}$", date), "{date}");
+    assert!(shape(r"^\(\d{3}\) \d{3}-\d{4}$", phone), "{phone}");
+    repo.write("note.md", "Born June 12, 1981, call 213.555.0147.\n");
+    assert_exit(&replace_files(&repo, &["note.md"]), 0);
+    assert_exit(&final_check(&repo, "plain.yaml", "note.md"), 0);
+
+    // With every digit real, no number is free of one: the fake stays, and is held as before.
+    let fake = "(213) 555-0147";
+    let (repo, _) = run("0 1 2 3 4 5 6 7 8 9", json!({"(415) 732-9981": fake}));
+    let map = repo.map();
+    assert_eq!(map["(415) 732-9981"], fake);
+    assert!(!map.contains_key(fake), "{map:?}");
+    repo.write("note.md", &format!("Call {fake}.\n"));
+    let out = final_check(&repo, "plain.yaml", "note.md");
+    assert_exit(&out, 1);
+    let held = remaining(&out);
+    let held = held
+        .iter()
+        .filter(|row| row["source"].as_str().unwrap().ends_with("note.md"));
+    assert_eq!(held.count(), 10);
+}
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]

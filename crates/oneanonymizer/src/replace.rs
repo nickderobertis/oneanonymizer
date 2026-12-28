@@ -4,6 +4,7 @@ use crate::{
     forms::{self, DateStyle, Form, Identity, Kind, REMOVED, Timestamp},
     generate::{Generator, Rng},
     matching::normalized,
+    real_texts::{FAKE_EMAIL_DOMAIN, RealTexts},
     spoken::{self, Said},
     structured::{self, Format},
     words,
@@ -228,8 +229,6 @@ const LAST_NAMES: [&str; 40] = [
     "Netherby",
     "Ormsby",
 ];
-/// Reserved, so no fake address reaches anyone.
-const FAKE_EMAIL_DOMAIN: &str = "example.com";
 /// Area codes in service, so a fake reads as a real number while its `555-01xx` line is
 /// one the North American Numbering Plan reserves for fiction and never connects.
 const AREA_CODES: [&str; 12] = [
@@ -451,6 +450,8 @@ enum FakeKind<'a> {
     /// A name, a lone word of it drawn from this part's list.
     Name(NamePart),
     Date,
+    /// Any date at all, when none near the real one is free of every real value.
+    DistantDate,
     Phone,
     Digits,
     Email,
@@ -463,6 +464,22 @@ enum FakeKind<'a> {
 struct Drawn<'a> {
     kind: FakeKind<'a>,
     aloud: Vec<Aloud<'a>>,
+}
+
+/// How far from the real date a fake one may be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Near,
+    Any,
+}
+
+/// Which real values a fake being drawn must avoid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Avoid {
+    /// Every one, anywhere in the fake in any form.
+    Held,
+    /// Only one the fake equals: for a value whose every fake holds a real one.
+    Equal,
 }
 
 /// The replacement map as this run grows it, and what it knows about real and fake values.
@@ -478,11 +495,33 @@ struct Book<'a> {
     drawn: BTreeMap<String, Drawn<'a>>,
     /// Fakes, normalized, that the scan after replacing labelled: never drawn again.
     rejected: BTreeSet<String>,
+    /// The map's real values as written, to find inside its fakes.
+    real_texts: RealTexts,
+    /// How many `real_texts` the fakes were last searched for.
+    settled: usize,
+    avoid: Avoid,
+    /// The fakes the map held when read, normalized: earlier texts may be written with them.
+    loaded: BTreeSet<String>,
+    /// The workflow's tokens and what this run's steps gave, written as given and never drawn.
+    given: BTreeSet<String>,
+    /// Each key that shares its fake with a real value this run drew one for, mostly that
+    /// value's earlier fake, and that value.
+    sharing: BTreeMap<String, String>,
     rng: Rng,
 }
 impl<'a> Book<'a> {
-    fn new(entries: ReplacementMap) -> Self {
+    fn new(entries: ReplacementMap, workflow: &ValidatedWorkflow) -> Self {
+        let tokens = workflow.rules.values().filter_map(|rule| match rule {
+            Rule::Token(token) => Some(token.as_str().to_owned()),
+            _ => None,
+        });
         let mut book = Self {
+            real_texts: RealTexts::default(),
+            settled: 0,
+            avoid: Avoid::Equal,
+            loaded: entries.values().map(|fake| normalized(fake)).collect(),
+            given: tokens.collect(),
+            sharing: BTreeMap::new(),
             reals: BTreeSet::new(),
             by_identity: BTreeMap::new(),
             fakes: BTreeMap::new(),
@@ -516,7 +555,8 @@ impl<'a> Book<'a> {
             .first()?;
         self.entries.get_key_value(real)
     }
-    /// Whether `candidate` is no real value in any form and no fake another value holds.
+    /// Whether `candidate` is no real value in any form, holds none a draw must avoid, and is
+    /// no fake another value holds.
     fn free(&self, candidate: &str) -> bool {
         let key = normalized(candidate);
         !key.is_empty()
@@ -525,6 +565,10 @@ impl<'a> Book<'a> {
                 .all(|identity| !self.reals.contains(identity))
             && !self.fakes.contains_key(&key)
             && !self.rejected.contains(&key)
+            && !self.holds_avoided(candidate)
+    }
+    fn holds_avoided(&self, candidate: &str) -> bool {
+        self.avoid == Avoid::Held && self.real_texts.holds(candidate)
     }
     fn record_drawn(&mut self, real: &str, fake: String, drawn: Drawn<'a>) {
         self.record(real, fake);
@@ -536,6 +580,7 @@ impl<'a> Book<'a> {
     fn insert(&mut self, real: String, fake: String) {
         self.forget(&real);
         self.reals.extend(forms::identities(&real));
+        self.real_texts.insert(&real);
         self.by_identity
             .entry(forms::primary_identity(&real))
             .or_default()
@@ -549,6 +594,7 @@ impl<'a> Book<'a> {
             return;
         };
         self.drawn.remove(real);
+        self.sharing.remove(real);
         let identity = forms::primary_identity(real);
         if let Some(reals) = self.by_identity.get_mut(&identity) {
             reals.remove(real);
@@ -623,18 +669,31 @@ impl<'a> Book<'a> {
         };
         forms::render(&fake, form, value).ok_or(Reason::NotWritableAsName)
     }
-    fn fake_date(&mut self, value: &str) -> Result<String, Reason> {
+    /// Another date written as `value` is, up to four years from it, or with `Reach::Any` of
+    /// any year, the two centuries around the present tried first.
+    fn fake_date(&mut self, value: &str, reach: Reach) -> Result<String, Reason> {
         let timestamp = Timestamp::parse(value);
         let (date, style) = match &timestamp {
             Some(timestamp) => (timestamp.date(), DateStyle::Iso),
             None => forms::parse_date(value).ok_or(Reason::NotADate)?,
         };
-        for _ in 0..256 {
+        for attempt in 0..256 {
             let days = 30 + self.rng.below(1471) as i64;
             let days = if self.rng.below(2) == 0 { days } else { -days };
-            let Ok(candidate) = date.checked_add(jiff::Span::new().days(days)) else {
+            let Ok(mut candidate) = date.checked_add(jiff::Span::new().days(days)) else {
                 continue;
             };
+            if reach == Reach::Any {
+                let year = if attempt < 128 {
+                    1900 + self.rng.below(200)
+                } else {
+                    1000 + self.rng.below(9000)
+                };
+                let Ok(distant) = candidate.with().year(year as i16).build() else {
+                    continue;
+                };
+                candidate = distant;
+            }
             let fake = match &timestamp {
                 Some(timestamp) => {
                     timestamp.redrawn(candidate, |limit| self.rng.below(limit.into()) as u8)
@@ -677,9 +736,9 @@ impl<'a> Book<'a> {
         };
         let digits = digits.as_str();
         for _ in 0..256 {
-            let candidate: String = (0..digits.len())
-                .map(|_| char::from(b'0' + self.rng.below(10) as u8))
-                .collect();
+            let Some(candidate) = self.redrawn_characters(digits) else {
+                continue;
+            };
             let Some(fake) = forms::render(&candidate, form, value) else {
                 continue;
             };
@@ -729,7 +788,10 @@ impl<'a> Book<'a> {
             if address.as_str().split('@').next().is_some_and(|local| local.contains('.')));
         // Real names leave the pools first, so however many are real a draw finds the rest.
         let unreal = |pool: &[&'static str]| -> Vec<&'static str> {
-            pool.iter().copied().filter(|n| !self.is_real(n)).collect()
+            pool.iter()
+                .copied()
+                .filter(|n| !self.is_real(n) && !self.holds_avoided(n))
+                .collect()
         };
         let given = unreal(&FIRST_NAMES);
         let family = unreal(&LAST_NAMES);
@@ -769,62 +831,229 @@ impl<'a> Book<'a> {
             .fresh(&mut rng, |text| text == value || !self.free(text))
             .ok_or(Reason::NoFreeFake(RuleKind::Pattern))
     }
-    /// A fake of `kind` for `value`.
+    /// A fake of `kind` for `value`, holding no real value the map knows where one can be drawn.
     fn fake(&mut self, value: &str, kind: FakeKind<'a>) -> Result<String, Reason> {
-        match kind {
+        match self.draw(value, kind, Avoid::Held) {
+            Err(Reason::NoFreeFake(_)) => self.draw(value, kind, Avoid::Equal),
+            drawn => drawn,
+        }
+    }
+    fn draw(&mut self, value: &str, kind: FakeKind<'a>, avoid: Avoid) -> Result<String, Reason> {
+        let before = std::mem::replace(&mut self.avoid, avoid);
+        let drawn = match kind {
             FakeKind::Name(lone) => self.fake_name(value, lone),
-            FakeKind::Date => self.fake_date(value),
+            FakeKind::Date => self.fake_date(value, Reach::Near),
+            FakeKind::DistantDate => self.fake_date(value, Reach::Any),
             FakeKind::Phone => self.fake_phone(value),
             FakeKind::Digits => self.fake_digits(value),
             FakeKind::Email => self.fake_email(value),
             FakeKind::Pattern(generate) => self.fake_pattern(value, generate),
             FakeKind::Characters => self.fake_characters(value),
-        }
+        };
+        self.avoid = before;
+        drawn
     }
-    /// A stand-in for a fake no longer usable, drawn by the kind of value it replaced, and that
-    /// kind; the removal marker, which has none, when nothing can be drawn.
-    fn refresh(&mut self, real: &str) -> (String, Option<FakeKind<'a>>) {
-        let kind = match forms::analyze(real).0 {
+    /// What kind of fake `real` gets by how it is written, `old` being the fake it had: only
+    /// that tells that a value written in lowercase is a name.
+    fn kind_of(real: &str, old: Option<&str>) -> FakeKind<'a> {
+        match forms::analyze(real).0 {
             Kind::Name(_) | Kind::Spelled(_) => FakeKind::Name(NamePart::Given),
             Kind::Date(_) | Kind::Timestamp(_) => FakeKind::Date,
             Kind::Phone(_) => FakeKind::Phone,
             Kind::Digits(_) => FakeKind::Digits,
             Kind::Email(_) => FakeKind::Email,
-            Kind::Text if forms::parse_name(real).is_some() => FakeKind::Name(NamePart::Given),
+            Kind::Text
+                if forms::parse_name(real).is_some()
+                    || old.is_some_and(|old| forms::parse_name(old).is_some()) =>
+            {
+                let family = old.is_some_and(|old| LAST_NAMES.contains(&old));
+                FakeKind::Name(if family {
+                    NamePart::Family
+                } else {
+                    NamePart::Given
+                })
+            }
             Kind::Text => FakeKind::Characters,
-        };
-        for kind in [kind, FakeKind::Characters] {
+        }
+    }
+    /// A stand-in for `old`, a fake no longer usable, or a first fake, drawn by the kind of
+    /// value it replaces, and that kind; the removal marker, which has none, when nothing can
+    /// be drawn.
+    fn refresh(&mut self, real: &str, old: Option<&str>) -> (String, Option<FakeKind<'a>>) {
+        for kind in [Self::kind_of(real, old), FakeKind::Characters] {
             if let Ok(fake) = self.fake(real, kind) {
                 return (fake, Some(kind));
             }
         }
         (REMOVED.into(), None)
     }
+    /// `text` with each ASCII letter and digit drawn anew, one at a time, so that it holds no
+    /// value to avoid; `None` when a draw leaves no character to go on with.
+    fn redrawn_characters(&mut self, text: &str) -> Option<String> {
+        let mut fake = String::new();
+        for c in text.chars() {
+            let pool = match c {
+                'a'..='z' => 'a'..='z',
+                'A'..='Z' => 'A'..='Z',
+                '0'..='9' => '0'..='9',
+                c => c..=c,
+            };
+            let mut usable: Vec<char> = pool.collect();
+            if self.avoid == Avoid::Held && usable.len() > 1 {
+                usable.retain(|next| !self.real_texts.end(&format!("{fake}{next}")));
+            }
+            fake.push(*self.rng.pick(&usable)?);
+        }
+        Some(fake)
+    }
     fn fake_characters(&mut self, real: &str) -> Result<String, Reason> {
         for _ in 0..256 {
-            let fake: String = real
-                .chars()
-                .map(|c| {
-                    let mut pick =
-                        |from: u8, count: u128| char::from(from + self.rng.below(count) as u8);
-                    match c {
-                        'a'..='z' => pick(b'a', 26),
-                        'A'..='Z' => pick(b'A', 26),
-                        '0'..='9' => pick(b'0', 10),
-                        c => c,
-                    }
-                })
-                .collect();
-            if fake != real && self.free(&fake) {
+            if let Some(fake) = self.redrawn_characters(real)
+                && fake != real
+                && self.free(&fake)
+            {
                 return Ok(fake);
             }
         }
         Err(Reason::NoFreeFake(RuleKind::Pattern))
     }
+    /// `stale` pairs by the fake they share, one word before several: a full name is written
+    /// from its words' fakes, so those are drawn first.
+    fn by_fake(stale: Vec<(String, String)>) -> Vec<(String, Vec<String>)> {
+        let mut groups: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+        for (real, fake) in stale {
+            let group = groups.entry(normalized(&fake));
+            group.or_insert((fake, Vec::new())).1.push(real);
+        }
+        let mut groups: Vec<_> = groups.into_values().collect();
+        groups.sort_by_key(|(fake, _)| fake.split_whitespace().count());
+        groups
+    }
+    /// Which of the values sharing a fake to draw another for: not one that is itself an
+    /// earlier fake, whose words the map may hold as fakes still in use.
+    fn original<'b>(&self, reals: &'b [String]) -> Option<&'b String> {
+        reals.iter().min_by_key(|real| {
+            let unknown = name_words(real)
+                .iter()
+                .filter(|word| self.lookup(word).is_none())
+                .count();
+            (self.sharing.contains_key(*real), unknown)
+        })
+    }
+    /// Give the values that shared `old` the fake `original` now has, and `old` itself, when
+    /// earlier texts may be written with it, unless it is one of `reals`. A name that shares
+    /// a word with a fake still in use is replaced by its other words' own pairs: recorded
+    /// whole, it would make that word, spelled out, a real value.
+    fn supersede(
+        &mut self,
+        old: &str,
+        sharing: &[String],
+        original: &str,
+        reals: &BTreeSet<Identity>,
+    ) {
+        let Some(fake) = self.entries.get(original).cloned() else {
+            return;
+        };
+        let words = name_words(old);
+        let shares_word = words.iter().any(|w| self.lookup(w).is_some())
+            && words
+                .iter()
+                .any(|w| self.fakes.contains_key(&normalized(w)));
+        let recorded = !shares_word
+            && old != forms::REMOVED
+            && self.loaded.contains(&normalized(old))
+            && normalized(old) != normalized(&fake)
+            && self.lookup(old).is_none()
+            && !reals.contains(&forms::primary_identity(old));
+        let old = recorded.then(|| old.trim().to_owned());
+        for key in sharing.iter().filter(|key| *key != original).chain(&old) {
+            self.insert(key.clone(), fake.clone());
+            self.sharing.insert(key.clone(), original.to_owned());
+        }
+    }
+    /// Draw again each fake that holds a real value the map knows, in any form, and record
+    /// each one earlier texts may be written with as a value to replace. Those are real values
+    /// too, so this repeats until no fake holds one. A fake stays as it was when every other
+    /// drawn for its value holds a real one, for a scan to report.
+    fn settle(&mut self) -> Result<()> {
+        let mut unavoidable: BTreeSet<String> = BTreeSet::new();
+        while self.settled != self.real_texts.len() {
+            self.settled = self.real_texts.len();
+            let stale = self
+                .entries
+                .iter()
+                .filter(|(_, fake)| {
+                    !self.given.contains(*fake)
+                        && !unavoidable.contains(&normalized(fake))
+                        && self.real_texts.holds(fake)
+                })
+                .map(|(real, fake)| (real.clone(), fake.clone()))
+                .collect();
+            for (old, reals) in Self::by_fake(stale) {
+                if !self.redraw_clean(&old, &reals)? {
+                    unavoidable.insert(normalized(&old));
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Draw `reals`, which share the fake `old`, another that holds no real value, the map
+    /// staying as it was when none can be drawn. Gives whether one was.
+    fn redraw_clean(&mut self, old: &str, reals: &[String]) -> Result<bool> {
+        let Some(original) = self.original(reals).cloned() else {
+            return Ok(false);
+        };
+        let mut before = Vec::new();
+        for real in reals {
+            before.push((real, self.drawn.remove(real), self.sharing.remove(real)));
+            self.forget(real);
+        }
+        let drawn = before
+            .iter()
+            .find(|(real, ..)| **real == original)
+            .and_then(|(_, drawn, _)| drawn.as_ref());
+        let first = drawn.map_or_else(|| Self::kind_of(&original, Some(old)), |d| d.kind);
+        let aloud = drawn.map_or_else(Vec::new, |d| d.aloud.clone());
+        let matchers = if aloud.is_empty() {
+            Vec::new()
+        } else {
+            self.real_matchers()?
+        };
+        let mut kinds = vec![first];
+        if matches!(first, FakeKind::Date) {
+            kinds.push(FakeKind::DistantDate);
+        }
+        kinds.push(FakeKind::Characters);
+        for kind in kinds {
+            if let Ok(fake) = draw_fake(&aloud, &matchers, || {
+                self.draw(&original, kind, Avoid::Held)
+            })? && !self.real_texts.holds(&fake)
+            {
+                self.record_drawn(&original, fake, Drawn { kind, aloud });
+                self.supersede(old, reals, &original, &BTreeSet::new());
+                return Ok(true);
+            }
+        }
+        for (real, drawn, sharing) in before {
+            self.insert(real.clone(), old.to_owned());
+            self.drawn.extend(drawn.map(|drawn| (real.clone(), drawn)));
+            self.sharing
+                .extend(sharing.map(|other| (real.clone(), other)));
+        }
+        Ok(false)
+    }
+    fn real_matchers(&self) -> Result<Vec<forms::Matcher>> {
+        self.entries
+            .keys()
+            .map(|real| forms::Matcher::new(real, None))
+            .collect()
+    }
     /// Draw `real` another fake, never one rejected before, with every fake that shares a drawn
     /// word with it. Gives the real values redrawn: none when this run did not draw the fake or
     /// no other can be drawn, the map then staying as it was.
     fn redraw(&mut self, real: &str) -> Result<BTreeSet<String>> {
+        let original = self.sharing.get(real).cloned();
+        let real = original.as_deref().unwrap_or(real);
         let Some(flagged) = self.drawn.get(real) else {
             return Ok(BTreeSet::new());
         };
@@ -855,10 +1084,7 @@ impl<'a> Book<'a> {
         // A full name is written from its words' fakes, so those are drawn first.
         affected.sort_by_key(|held| held.split_whitespace().count());
         let reals = if affected.iter().any(|k| !self.drawn[k].aloud.is_empty()) {
-            self.entries
-                .keys()
-                .map(|real| forms::Matcher::new(real, None))
-                .collect::<Result<Vec<_>>>()?
+            self.real_matchers()?
         } else {
             Vec::new()
         };
@@ -894,11 +1120,23 @@ impl<'a> Book<'a> {
                 self.record_drawn(held, fake, drawn);
             }
         }
-        Ok(if redrawn {
-            affected.into_iter().collect()
-        } else {
-            BTreeSet::new()
-        })
+        if !redrawn {
+            return Ok(BTreeSet::new());
+        }
+        let sharing: Vec<(String, String)> = self
+            .sharing
+            .iter()
+            .filter(|(_, original)| affected.contains(original))
+            .map(|(key, original)| (key.clone(), original.clone()))
+            .collect();
+        for (key, original) in sharing {
+            if let Some(fake) = self.entries.get(&original).cloned() {
+                self.insert(key.clone(), fake);
+                self.sharing.insert(key.clone(), original);
+                affected.push(key);
+            }
+        }
+        Ok(affected.into_iter().collect())
     }
 }
 
@@ -995,7 +1233,7 @@ fn record_known<'a>(
         }
         let mut drawn = None;
         let Ok(fake) = draw_fake::<Infallible>(&aloud, &reals, || {
-            let (fake, kind) = book.refresh(real);
+            let (fake, kind) = book.refresh(real, None);
             drawn = kind;
             Ok(fake)
         })?;
@@ -1016,6 +1254,7 @@ const REDRAWS: usize = 64;
 const RESCANS: usize = 8;
 
 /// One place a value is said aloud, whose grouping its fake is said in.
+#[derive(Clone, Copy)]
 struct Aloud<'a> {
     original: &'a str,
     form: Form,
@@ -1302,7 +1541,7 @@ struct Rewrite {
 }
 
 /// Decide how `workflow` answers each of `detected`, recording each value's fake in `book`.
-fn plan<'a>(
+fn decide<'a>(
     workflow: &'a ValidatedWorkflow,
     book: &mut Book<'a>,
     documents: &[Document],
@@ -1347,7 +1586,7 @@ fn plan<'a>(
             new_reals.extend(words);
         }
     }
-    let mut stale: Vec<(String, String)> = book
+    let stale: Vec<(String, String)> = book
         .entries
         .iter()
         .filter(|(_, fake)| {
@@ -1358,7 +1597,6 @@ fn plan<'a>(
         })
         .map(|(real, fake)| (real.clone(), fake.clone()))
         .collect();
-    stale.sort_by_key(|(real, _)| real.split_whitespace().count());
     for (real, _) in &stale {
         book.forget(real);
     }
@@ -1405,6 +1643,7 @@ fn plan<'a>(
         let aloud: Vec<Aloud> = group.iter().filter_map(|d| said_aloud(d)).collect();
         let answered = match answer(workflow, book, d, group) {
             Ok(Answer::Given(text)) => {
+                book.given.insert(text.clone());
                 book.record(value, text);
                 Ok(())
             }
@@ -1421,23 +1660,28 @@ fn plan<'a>(
             }
         }
     }
-    for (real, stale) in stale {
-        if !book.entries.contains_key(&real) {
-            // Only its fake tells that a value written in lowercase is a name.
-            let named = matches!(forms::analyze(&real).0, Kind::Text)
-                && forms::parse_name(&stale).is_some();
-            let name = FakeKind::Name(NamePart::Given);
-            let name = named.then(|| Some((book.fake(&real, name).ok()?, Some(name))));
-            let (fake, kind) = name.flatten().unwrap_or_else(|| book.refresh(&real));
+    for (old, reals) in Book::by_fake(stale) {
+        let drawn = reals.iter().find(|real| book.entries.contains_key(*real));
+        let Some(original) = drawn.or_else(|| book.original(&reals)).cloned() else {
+            continue;
+        };
+        if !book.entries.contains_key(&original) {
+            let (fake, kind) = book.refresh(&original, Some(&old));
             match kind {
                 Some(kind) => {
                     let aloud = Vec::new();
-                    book.record_drawn(&real, fake, Drawn { kind, aloud });
+                    book.record_drawn(&original, fake, Drawn { kind, aloud });
                 }
-                None => book.record(&real, fake),
+                None => book.record(&original, fake),
             }
         }
+        let unanswered: Vec<String> = reals
+            .into_iter()
+            .filter(|real| !book.entries.contains_key(real))
+            .collect();
+        book.supersede(&old, &unanswered, &original, &new_reals);
     }
+    book.settle()?;
     Ok(Plan {
         subjects,
         index,
@@ -1713,9 +1957,11 @@ pub fn replace(
         _ => ReplacementMap::new(),
     };
     let before = entries.clone();
-    let mut book = Book::new(entries);
+    let (detected, again);
+    let mut book = Book::new(entries, &workflow);
     let documents = read_documents(root, options)?;
     record_known(root, &mut book, &documents, &options.known_values)?;
+    book.settle()?;
     if let Some(map) = &map_path {
         let map = std::fs::canonicalize(map).unwrap_or_else(|_| map.clone());
         ensure!(
@@ -1727,7 +1973,7 @@ pub fn replace(
         );
     }
     let inputs: Vec<Input> = documents.iter().map(|d| d.input(&d.text)).collect();
-    let detected = workflow::execute(
+    let found = workflow::execute(
         root,
         settings,
         &workflow,
@@ -1736,12 +1982,20 @@ pub fn replace(
         &book.known(),
         Mode::Replace,
     )?;
-    let detected = answerable(&workflow, &book, &inputs, detected)?;
-    let replaced_reals: BTreeSet<Identity> = detected
+    detected = answerable(&workflow, &book, &inputs, found.clone())?;
+    let keys = book.sharing.len();
+    let mut answered = &detected;
+    let mut plan = decide(&workflow, &mut book, &documents, answered)?;
+    if book.sharing.len() != keys {
+        // What a step found over an earlier fake was no finding until now.
+        again = answerable(&workflow, &book, &inputs, found)?;
+        answered = &again;
+        plan = decide(&workflow, &mut book, &documents, answered)?;
+    }
+    let replaced_reals: BTreeSet<Identity> = answered
         .iter()
         .map(|d| forms::primary_identity(&d.finding.value))
         .collect();
-    let plan = plan(&workflow, &mut book, &documents, &detected)?;
     let mut rewritten = rewrite(&plan, &book, &documents)?;
     let scan = |inputs: &[Input], known: &[KnownValue]| {
         workflow::execute(

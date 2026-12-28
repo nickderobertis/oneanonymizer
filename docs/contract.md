@@ -149,10 +149,20 @@ Fakes in the map are no finding, nor is text made only of fakes, in `replace` an
 and words addressing people in general that are never a name alone, and an `and` between two
 fakes: with the fakes `Elian` and `Zane`, `Sure, Elian`, `Elian, guys` and `Elian and Zane`
 are no finding. One that holds any other word still is. A value the map
-holds as real is still a finding wherever it appears, even in a fake. A fake that a new real
-value would make ambiguous is replaced by a fresh one. `oneanonymizer fakes
+holds as real is still a finding wherever it appears, even in a fake. `oneanonymizer fakes
 --replacement-map PATH` prints each fake once, and `scan --replacement-map` and `ignores
 sync` read the same file.
+
+No fake `replace` draws holds a real value the map knows, not even inside a number: with `47`
+real, `(213) 555-0147` is no fake, however its digits are grouped or said. A lone letter counts
+only as a word by itself, and the domain of a fake email never counts. When a value joins the
+map, in a run or between runs, the next `replace` draws each fake that holds it again and
+leaves every other fake as it was. The earlier fake then becomes a real value of the map, with
+the new fake as its own, so replacing text written with it rewrites it in every form. Of a
+name only one word of which is drawn again, that word alone is recorded. Where every fake of a
+value's kind holds a real one, its letters and digits are drawn at random in its shape, a date
+first from any year. Where those do too, the fake stays, and a scan reports the value in it. A
+workflow's token and a step's own replacement are written as given.
 
 When the scan after replacing labels text that overlaps or directly adjoins a fake this run
 drew, that fake is drawn again, every occurrence is rewritten with the new one, and the files

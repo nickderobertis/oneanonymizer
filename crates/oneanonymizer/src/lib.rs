@@ -7,6 +7,7 @@ mod generate;
 mod inputs;
 mod matching;
 mod plugins;
+mod real_texts;
 mod replace;
 mod spoken;
 mod strict_json;

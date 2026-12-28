@@ -1085,6 +1085,57 @@ pub(crate) fn identities(value: &str) -> Vec<Identity> {
     }
     keys
 }
+/// Each other text the library writes or finds `value` as, normalized: a number's digits
+/// alone, written and said, stand for every way to group them.
+pub(crate) fn writings(value: &str) -> Vec<String> {
+    let spell = |word: &str| {
+        letters_in(word)
+            .filter(|letters| letters.chars().count() >= 3)
+            .map(|letters| spelled_pattern(&letters, Form::Spelled).written)
+    };
+    let texts: Vec<String> = match analyze(value).0 {
+        Kind::Date(date) => DATE_STYLES
+            .iter()
+            .filter_map(|style| {
+                let written = render_date(date, *style)?;
+                Some(match style {
+                    // As `spoken::one_by_one` says a zero.
+                    DateStyle::Digits { .. } => written
+                        .split(' ')
+                        .map(|word| if word == "oh" { "zero" } else { word })
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    _ => written,
+                })
+            })
+            .collect(),
+        Kind::Phone(number) => vec![number.digits().into(), spoken::one_by_one(number.digits())],
+        Kind::Digits(run) => vec![run.as_str().into(), spoken::one_by_one(run.as_str())],
+        Kind::Name(name) => {
+            let words = name.words();
+            let reversed = words
+                .split_last()
+                .map(|(last, rest)| format!("{last}, {}", rest.join(" ")));
+            words
+                .iter()
+                .filter_map(|word| spell(word))
+                .chain([words.join(" ")])
+                .chain(reversed)
+                .collect()
+        }
+        Kind::Email(address) => spoken::say_email_like(value, address.as_str())
+            .into_iter()
+            .chain([address.as_str().into()])
+            .collect(),
+        Kind::Spelled(letters) => spell(letters.as_str())
+            .into_iter()
+            .chain([letters.as_str().into()])
+            .collect(),
+        Kind::Timestamp(_) => Vec::new(),
+        Kind::Text => spell(value).into_iter().collect(),
+    };
+    texts.iter().map(|text| normalized(text)).collect()
+}
 /// The one identity two writings of the same value share, whatever their forms.
 pub(crate) fn primary_identity(value: &str) -> Identity {
     match analyze(value).0 {
