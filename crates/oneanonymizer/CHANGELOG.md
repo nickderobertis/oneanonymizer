@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.10](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.9...oneanonymizer-v0.3.10) - 2026-12-28
+
+### Fixed
+
+- *(map)* redraw a fake that comes to contain a value the map learns later ([#64](https://github.com/nickderobertis/oneanonymizer/pull/64))
+
 ## [0.3.9](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.8...oneanonymizer-v0.3.9) - 2026-12-25
 
 ### Fixed
