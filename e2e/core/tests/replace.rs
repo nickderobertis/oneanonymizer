@@ -3742,4 +3742,23 @@ fn a_fake_holds_a_value_in_any_form_either_is_written_in_but_no_word_only_spells
         );
     }
 }
+
+#[test]
+fn a_value_added_to_the_map_between_runs_supersedes_a_fake_holding_its_first_line() {
+    let repo = Repo::new();
+    repo.workflow("workflow.yaml", map_only());
+    let joins = "Elm Court\nNorthfold";
+    repo.write(
+        "map.json",
+        &json!({"Oak Road": "Old Elm Court", joins: "Ash Lane\nSouthmere"}).to_string(),
+    );
+    repo.write("note.md", "Seen at Old Elm Court.\n");
+    assert_exit(&replace_files(&repo, &["note.md"]), 0);
+    let map = repo.map();
+    let fake = &map["Oak Road"];
+    assert!(!fake.contains("Elm Court"), "{fake}");
+    assert_eq!(map["Old Elm Court"], *fake);
+    assert_eq!(map[joins], "Ash Lane\nSouthmere");
+    assert_eq!(repo.read("note.md"), format!("Seen at {fake}.\n"));
+}
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
