@@ -290,6 +290,96 @@ fn pieces_of_words_are_found_and_replaced_as_whole_words() {
 }
 
 #[test]
+fn a_word_finding_is_one_finding_a_line_without_its_outer_punctuation() {
+    let repo = Repo::new();
+    let markers = json!([
+        // The finding of a list whose next line opens with a bullet.
+        piece("ID", "Kpwirbrnf Ggiq\n-"),
+        // Letters on both lines, and a mark at each outer end.
+        piece("HOSPITAL", "\\(Quillmere North,\r?\n\\* Wing 4\\)"),
+        // Nothing but marks on the line between.
+        piece("ID", "AB-12;\n--\n#CD-34"),
+        piece("ID", "\\+15550100123,"),
+        piece("ID", "\\(415\\) 555-0177 "),
+        // An identifier reported from its connector is still made whole.
+        piece("ID", "bay(?P<piece>_07\n- )"),
+    ]);
+    repo.workflow(&markers, json!({}));
+    let note = "- 6016 Kpwirbrnf Ggiq\n- Cresswell\n(Quillmere North,\r\n* Wing 4)\n\
+                AB-12;\n--\n#CD-34\nOn +15550100123, (415) 555-0177 now\nbay_07\n- end\n";
+    repo.write("note.txt", note);
+    let expected = [
+        ("ID", "Kpwirbrnf Ggiq"),
+        ("HOSPITAL", "Quillmere North"),
+        ("HOSPITAL", "Wing 4"),
+        ("ID", "AB-12"),
+        ("ID", "CD-34"),
+        ("ID", "+15550100123"),
+        ("ID", "415) 555-0177"),
+        ("ID", "bay_07"),
+    ];
+    assert_eq!(repo.scan("note.txt"), pairs(&expected));
+
+    assert_exit(&repo.replace(&["note.txt"]), 0);
+    let map = repo.map();
+    let reals = expected.map(|(_, value)| value);
+    assert_eq!(map.keys().collect::<Vec<_>>(), {
+        let mut reals = reals.to_vec();
+        reals.sort();
+        reals
+    });
+    assert_eq!(repo.read("note.txt"), with_fakes(note, &map, &reals));
+
+    // An escaped line break in a JSON string ends a line too.
+    repo.workflow(&json!([piece("ID", r"Kpwirbrnf Ggiq\\n- Ovw")]), json!({}));
+    repo.write("note.json", r#"{"note":"6016 Kpwirbrnf Ggiq\n- Ovw"}"#);
+    assert_eq!(
+        repo.scan("note.json"),
+        pairs(&[("ID", "Kpwirbrnf Ggiq"), ("ID", "Ovw")])
+    );
+}
+
+#[test]
+fn pieces_of_a_dotted_number_are_one_finding_on_all_of_it() {
+    let repo = Repo::new();
+    repo.workflow(
+        &json!([
+            piece("ID", "0(?P<piece>\\.4\\.)0"),
+            piece("ID", "0\\.4\\.(?P<piece>0)"),
+            // Under two labels, the first piece ending where the second starts.
+            piece("ID", "(?P<piece>0)\\.80\\.1"),
+            piece("HOSPITAL", "0\\.(?P<piece>80\\.1)"),
+            piece("ID", "version: 0(?P<piece>\\.)42"),
+            piece("ID", "0\\.42(?P<piece>\\.0)"),
+            // A number inside a longer word makes all of that word one value.
+            piece("ID", "v2(?P<piece>\\.7)rc1"),
+            piece("ID", "Take (?P<piece>0\\.5)"),
+            piece("ID", "Give (?P<piece>1\\.5\\. )"),
+            piece("ID", "rev (?P<piece>3)\\.\\.4"),
+        ]),
+        json!({}),
+    );
+    let note = "- oneanonymizer version: 0.4.0\n- onevcs version: 0.80.1\n\
+                - oneharness version: 0.42.0\nBuild v2.7rc1\nTake 0.5. Then rest\n\
+                Give 1.5. Then rest\nrev 3..4\n";
+    repo.write("note.txt", note);
+    let expected = [
+        ("ID", "0.4.0"),
+        ("HOSPITAL", "0.80.1"),
+        ("ID", "0.42.0"),
+        ("ID", "v2.7rc1"),
+        ("ID", "0.5"),
+        ("ID", "1.5"),
+        ("ID", "3"),
+    ];
+    assert_eq!(repo.scan("note.txt"), pairs(&expected));
+
+    // A name or a date is no such number: only a `word` label is widened to one.
+    repo.workflow(&json!([piece("DATE", "0\\.(?P<piece>80)")]), json!({}));
+    assert_eq!(repo.scan("note.txt"), pairs(&[("DATE", "80")]));
+}
+
+#[test]
 fn joined_pieces_take_the_surer_label_and_stop_at_a_line_or_another_word() {
     let repo = Repo::new();
     repo.workflow(

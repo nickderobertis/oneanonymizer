@@ -54,7 +54,8 @@ map: a fake `name`, `date`, `phone`, `digits` or `email` written in the original
 text of a bounded `pattern`, a `token`, `remove` or `keep`. It then scans the rewritten
 text, recording each real value's fake in the replacement map so the next run reuses it.
 It exits 0 when nothing is left, 1 when a finding remains, each with its reason, and 2 on
-an error, with nothing written. The SDK does the same:
+an error, with nothing written. `--format json --list-replacements` also lists each value it
+replaced, with its fake and what found it. The SDK does the same:
 
 ```rust
 use oneanonymizer::{ReplaceInput, ReplaceOptions, config_show, fakes, replace};
@@ -146,10 +147,10 @@ each one's environment with `uv` under `plugins.data_dir`, and `plugins check` s
   plugin's `adapter.py`.
 - `stanford`: the StanfordAIMI `stanford-deidentifier-base` token classifier, pinned to
   one revision, on CPU torch. It labels `PATIENT`, `HCW`, `HOSPITAL`, `VENDOR`, `DATE`,
-  `ID` and `PHONE` and takes no settings. Its findings cover whole words, and a name stops
-  at the punctuation after it. Installing fetches the weights once per machine
-  through the Hugging Face cache and places them in the environment, well over a gigabyte
-  in all; a scan loads them from there, offline.
+  `ID` and `PHONE` and takes no settings. Its findings cover whole words and
+  whole dotted numbers on one line, and a name stops at the punctuation after it. Installing
+  fetches the weights once per machine through the Hugging Face cache and places them in the
+  environment, well over a gigabyte in all; a scan loads them from there, offline.
 
 Each catches what the other misses: Presidio street addresses and phones in segment and
 tabular formats, the model names, member, subscriber and policy numbers. The wheel
@@ -165,9 +166,9 @@ The path is `<environment prefix>/share/oneanonymizer/workflows/clinical.yaml`. 
 files or a directory with it: the model reads a whole file at once, and finds less in the
 single lines `--git-diff` hands it. The model misses most names written as separate
 components (HL7, X12, C-CDA, FHIR), so give every real value a session read through
-`--known-values` or `--replacement-map`: no policy or ignore silences those. Both
-detectors flag harmless codes in healthcare data (NPIs, NDC codes, EINs, service dates);
-review those into the ignore file, and let `ignores sync` write an anonymizer's fakes.
+`--known-values` or `--replacement-map`: no policy silences those, and only an ignore entry
+that says `known: true` does, for a value that is test data. Both detectors flag harmless
+codes in healthcare data (NPIs, NDC codes, EINs, service dates); review those into the ignore file, and let `ignores sync` write an anonymizer's fakes.
 From a source build, point `plugins.paths` at this repository's `plugins/` directory.
 
 The [contract and annotated examples](docs/contract.md) describe workflow schema 1

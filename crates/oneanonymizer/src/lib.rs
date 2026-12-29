@@ -2,6 +2,7 @@
 mod config;
 mod contract;
 mod domain;
+mod exemptions;
 mod forms;
 mod generate;
 mod inputs;
@@ -51,5 +52,6 @@ pub fn schema() -> serde_json::Value {
         "plugin_manifest": schemars::schema_for!(PluginManifest),
         "plugin_protocol": schemars::schema_for!(PluginProtocol),
         "finding": schemars::schema_for!(Finding),
+        "replacement_record": schemars::schema_for!(ReplacementRecord),
     })
 }

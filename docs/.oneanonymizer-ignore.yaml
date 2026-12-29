@@ -1,4 +1,4 @@
-# .oneanonymizer-ignore.yaml: reviewed silences; never applied to a known value
+# .oneanonymizer-ignore.yaml: reviewed silences; applied to a known value only with known: true
 schema_version: 1
 ignores:
   - value: "555-0142"              # exact, after normalization
@@ -8,3 +8,7 @@ ignores:
     plugins: [stanford]            # only from these plugins
     paths: ["fixtures/**"]         # only in these paths
     reason: "drug codes are not identifiers"
+  - value: "Ava Testcase"          # exact: known: true is refused beside a pattern
+    known: true                    # also where a list or a replacement map knows it as real
+    paths: ["fixtures/**"]         # labels and plugins restrict it too
+    reason: "a name the tests invented"

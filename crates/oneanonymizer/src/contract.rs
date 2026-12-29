@@ -24,6 +24,27 @@ pub struct Finding {
     pub line: Option<usize>,
 }
 
+/// One place `replace` rewrote, which holds the real value it replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplacementRecord {
+    // llmlint: ignore[invalid_states_unrepresentable] The source, label and plugin are the same wire strings Finding holds, copied from validated findings.
+    pub source: String,
+    /// The line it starts on before the run, from 1.
+    pub line: usize,
+    /// The text that was replaced, as it was written there.
+    pub original: String,
+    /// The text written in its place; empty when the value was deleted.
+    pub fake: String,
+    /// The label a step found the value under, for a word of a name the name's; `KNOWN_VALUE`
+    /// where only a list or the replacement map knows it.
+    // llmlint: ignore[invalid_states_unrepresentable] The source, label and plugin are the same wire strings Finding holds, copied from validated findings.
+    pub label: String,
+    /// The plugin or built-in step that found it.
+    // llmlint: ignore[invalid_states_unrepresentable] The source, label and plugin are the same wire strings Finding holds, copied from validated findings.
+    pub plugin: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Workflow {
@@ -141,9 +162,17 @@ pub struct IgnoreFile {
 #[serde(untagged)]
 pub enum IgnoreMatcher {
     // llmlint: ignore[invalid_states_unrepresentable] IgnoreMatcher.value and pattern are schema-1 wire alternatives; read_ignores validates their normalized literals and regexes before application. (a109/a110)
-    Value { value: String },
+    Value {
+        value: String,
+        /// Also silence the value where it is a known real one, and leave it as written.
+        // llmlint: ignore[invalid_states_unrepresentable] An optional schema-1 wire switch, absent meaning off; it lives in this variant so that no pattern can carry it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        known: bool,
+    },
     // llmlint: ignore[invalid_states_unrepresentable] IgnoreMatcher.value and pattern are schema-1 wire alternatives; read_ignores validates their normalized literals and regexes before application. (a109/a110)
-    Pattern { pattern: String },
+    Pattern {
+        pattern: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -181,6 +210,14 @@ fn exclusive_ignore_schema(schema: &mut schemars::Schema) {
             .expect("Ignore has properties")
             .extend(properties.clone());
     }
+    let mut variants = variants;
+    for variant in variants.as_array_mut().into_iter().flatten() {
+        if let Some(properties) = variant["properties"].as_object_mut()
+            && properties.contains_key("pattern")
+        {
+            properties.insert("known".into(), serde_json::json!({"const": false}));
+        }
+    }
     object.insert("oneOf".into(), variants);
     object.insert("additionalProperties".into(), Value::Bool(false));
 }
@@ -191,10 +228,22 @@ impl<'de> Deserialize<'de> for Ignore {
         let mut fields = crate::strict_json::unique_object::<D, Value>(deserializer)?;
         let value = fields.remove("value");
         let pattern = fields.remove("pattern");
+        let known: bool = fields
+            .remove("known")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(D::Error::custom)?
+            .unwrap_or_default();
         let matcher = match (value, pattern) {
             (Some(value), None) => IgnoreMatcher::Value {
                 value: serde_json::from_value(value).map_err(D::Error::custom)?,
+                known,
             },
+            (None, Some(pattern)) if known => {
+                return Err(D::Error::custom(format!(
+                    "ignore entry with pattern {pattern}: known: true needs an exact value, not a pattern"
+                )));
+            }
             (None, Some(pattern)) => IgnoreMatcher::Pattern {
                 pattern: serde_json::from_value(pattern).map_err(D::Error::custom)?,
             },
@@ -262,7 +311,8 @@ pub struct PluginManifest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum LabelSpan {
-    /// Whole words.
+    /// Whole words and whole dotted numbers such as `0.4.0`, on one line, without the
+    /// punctuation and spaces around them.
     Word,
     /// A person's name on one line: whole words, without a title or ordinary words beside it
     /// or what follows it across punctuation, and never a file extension or titles, greetings

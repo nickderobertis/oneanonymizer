@@ -4,6 +4,7 @@ use crate::{
     Settings, Source, Step, Workflow,
     contract::KnownValuesSettings,
     domain::{DetectorReference, Label, RequestId, StepId},
+    exemptions::Exemptions,
     forms::{self, Identity},
     generate::Generator,
     matching::{NormalizedText, Patterns, ValueMatcher, normalized},
@@ -48,6 +49,8 @@ pub(crate) struct Detected {
     pub(crate) extent: Extent,
     /// What its plugin's manifest declares its label's findings cover, if anything.
     pub(crate) span: Option<LabelSpan>,
+    /// The known value it was found as, whole, in another form or in part.
+    pub(crate) known: Option<String>,
 }
 impl From<Finding> for Detected {
     fn from(finding: Finding) -> Self {
@@ -57,6 +60,7 @@ impl From<Finding> for Detected {
             origin: Origin::Detected,
             extent: Extent::AsFound,
             span: None,
+            known: None,
         }
     }
 }
@@ -588,7 +592,7 @@ pub(crate) fn read_ignores(path: &Path) -> Result<IgnoreFile> {
             IgnoreMatcher::Pattern { pattern } => {
                 regex::Regex::new(pattern)?;
             }
-            IgnoreMatcher::Value { value } => {
+            IgnoreMatcher::Value { value, .. } => {
                 ensure!(!normalized(value).is_empty(), "empty ignored value");
             }
         }
@@ -598,30 +602,35 @@ pub(crate) fn read_ignores(path: &Path) -> Result<IgnoreFile> {
     }
     Ok(file)
 }
-fn ignored(f: &Finding, ignores: &IgnoreFile) -> Result<bool> {
-    if f.plugin == "known-values" {
+/// Whether the `labels`, `plugins` and `paths` of `ignore` allow it to silence `f`.
+pub(crate) fn covers(ignore: &Ignore, f: &Finding) -> Result<bool> {
+    Ok(
+        (ignore.labels.is_empty() || ignore.labels.contains(&f.label))
+            && (ignore.plugins.is_empty() || ignore.plugins.contains(&f.plugin))
+            && (ignore.paths.is_empty()
+                || ignore
+                    .paths
+                    .iter()
+                    .map(|p| globset::Glob::new(p).map(|g| g.compile_matcher().is_match(&f.source)))
+                    .collect::<std::result::Result<Vec<_>, _>>()?
+                    .iter()
+                    .any(|v| *v)),
+    )
+}
+fn ignored(d: &Detected, ignores: &IgnoreFile, exemptions: &Exemptions) -> Result<bool> {
+    let f = &d.finding;
+    if exemptions.silence(d)? {
+        return Ok(true);
+    }
+    if f.plugin == KNOWN_VALUES {
         return Ok(false);
     }
     for ignore in &ignores.ignores {
-        if !ignore.labels.is_empty() && !ignore.labels.contains(&f.label) {
-            continue;
-        }
-        if !ignore.plugins.is_empty() && !ignore.plugins.contains(&f.plugin) {
-            continue;
-        }
-        if !ignore.paths.is_empty()
-            && !ignore
-                .paths
-                .iter()
-                .map(|p| globset::Glob::new(p).map(|g| g.compile_matcher().is_match(&f.source)))
-                .collect::<std::result::Result<Vec<_>, _>>()?
-                .iter()
-                .any(|v| *v)
-        {
+        if !covers(ignore, f)? {
             continue;
         }
         let matches = match &ignore.matcher {
-            IgnoreMatcher::Value { value } => normalized(value) == normalized(&f.value),
+            IgnoreMatcher::Value { value, .. } => normalized(value) == normalized(&f.value),
             IgnoreMatcher::Pattern { pattern } => regex::Regex::new(pattern)?.is_match(&f.value),
         };
         if matches {
@@ -640,18 +649,22 @@ struct StepFindings {
 }
 impl StepFindings {
     /// `detected` judged by `ignores` as found, and a name also without its title, which is no
-    /// part of it.
+    /// part of it. An exempted value is accepted also where its label's rule replaces only it.
     fn sort(
         detected: Vec<Detected>,
         ignores: &IgnoreFile,
+        exemptions: &Exemptions,
         rules: &BTreeMap<Label, Rule>,
     ) -> Result<Self> {
         let mut sorted = Self::default();
         for mut d in detected {
-            let mut accepted = ignored(&d.finding, ignores)?;
+            let mut accepted = ignored(&d, ignores, exemptions)?;
             if !accepted && d.is_name(rules) {
                 d = words::without_title(d);
-                accepted = ignored(&d.finding, ignores)?;
+                accepted = ignored(&d, ignores, exemptions)?;
+            }
+            if !accepted && !exemptions.is_empty() && d.origin == Origin::Detected {
+                accepted = exemptions.silence(&replace::narrowed(rules, d.clone()))?;
             }
             if accepted {
                 sorted.accepted.push(d.finding);
@@ -665,7 +678,7 @@ impl StepFindings {
 /// Whether `d` holds only text an earlier step's `accepted` findings masked from its step.
 fn inside_accepted(d: &Detected, accepted: &[&Finding]) -> bool {
     let f = &d.finding;
-    if f.plugin == "known-values" {
+    if f.plugin == KNOWN_VALUES {
         return false;
     }
     let covered = |index: usize| {
@@ -697,8 +710,8 @@ pub fn ignores_sync(root: &Path, settings: &Settings, maps: &[PathBuf]) -> Resul
     let path = settings.path(crate::config::SettingKey::IgnoresPath, root);
     let mut file = read_ignores(&path)?;
     for fake in fakes {
-        if !file.ignores.iter().any(|ignore| ignore.labels.is_empty() && ignore.plugins.is_empty() && ignore.paths.is_empty() && matches!(&ignore.matcher, IgnoreMatcher::Value { value } if normalized(value) == normalized(&fake))) {
-            file.ignores.push(Ignore { matcher: IgnoreMatcher::Value { value: fake }, labels: vec![], plugins: vec![], paths: vec![], reason: "synthetic: replacement map".into() });
+        if !file.ignores.iter().any(|ignore| ignore.labels.is_empty() && ignore.plugins.is_empty() && ignore.paths.is_empty() && matches!(&ignore.matcher, IgnoreMatcher::Value { value, .. } if normalized(value) == normalized(&fake))) {
+            file.ignores.push(Ignore { matcher: IgnoreMatcher::Value { value: fake, known: false }, labels: vec![], plugins: vec![], paths: vec![], reason: "synthetic: replacement map".into() });
         }
     }
     std::fs::write(path, serde_saphyr::to_string(&file)?)?;
@@ -728,71 +741,79 @@ fn private_matcher(root: &Path, settings: &Settings) -> Result<privateterms::Mat
     )?)
 }
 
+/// The label and the plugin of every finding of a known value.
+pub(crate) const KNOWN_VALUE: &str = "KNOWN_VALUE";
+pub(crate) const KNOWN_VALUES: &str = "known-values";
+
+/// `finding` as it would be were it a known value.
+pub(crate) fn as_known(finding: Finding) -> Finding {
+    Finding {
+        label: KNOWN_VALUE.into(),
+        plugin: KNOWN_VALUES.into(),
+        ..finding
+    }
+}
+/// The bytes `range` of `input`, found as the known value `real`.
+pub(crate) fn known_detected(input: &Input, range: Range<usize>, real: &str) -> Result<Detected> {
+    let label = Label::try_from(KNOWN_VALUE.to_owned())?;
+    let finding = crate::matching::finding_at(input, range, &label, &KNOWN_VALUES.parse()?);
+    Ok(Detected {
+        known: Some(real.to_owned()),
+        ..finding.into()
+    })
+}
+
 /// Every known value in every input, each value compiled and each input normalized once.
-fn known_value_hits(
-    inputs: &[Input],
-    known: &[KnownValue],
-    plugin: &crate::PluginName,
-) -> Result<Vec<Finding>> {
+fn known_value_hits(inputs: &[Input], known: &[KnownValue]) -> Result<Vec<Detected>> {
     let mut findings = Vec::new();
     if inputs.is_empty() {
         return Ok(findings);
     }
-    let label = Label::try_from("KNOWN_VALUE".to_owned())?;
+    let label = Label::try_from(KNOWN_VALUE.to_owned())?;
+    let plugin = KNOWN_VALUES.parse()?;
     let matchers = known
         .iter()
-        .map(|value| ValueMatcher::new(value.real(), value.placement))
+        .map(|value| Ok((value, ValueMatcher::new(value.real(), value.placement)?)))
         .collect::<Result<Vec<_>>>()?;
     for input in inputs {
         let text = NormalizedText::of(&input.text);
-        for matcher in &matchers {
-            findings.extend(matcher.hits(input, &text, &label, plugin)?);
+        for (value, matcher) in &matchers {
+            let hits = matcher.hits(input, &text, &label, &plugin)?;
+            findings.extend(hits.into_iter().map(|finding| Detected {
+                known: Some(value.real().to_owned()),
+                ..finding.into()
+            }));
         }
     }
     Ok(findings)
 }
 
 /// Every place each known value occurs in each input, in every form `replace` writes it.
-fn known_form_hits(
-    inputs: &[Input],
-    known: &[KnownValue],
-    plugin: &crate::PluginName,
-) -> Result<Vec<Finding>> {
+fn known_form_hits(inputs: &[Input], known: &[KnownValue]) -> Result<Vec<Detected>> {
     let mut findings = Vec::new();
     if inputs.is_empty() {
         return Ok(findings);
     }
-    let label = Label::try_from("KNOWN_VALUE".to_owned())?;
     let matchers = known
         .iter()
-        .map(KnownValue::matcher)
+        .map(|value| Ok((value, value.matcher()?)))
         .collect::<Result<Vec<_>>>()?;
     for input in inputs {
         let folded = forms::fold(&input.text);
-        for matcher in &matchers {
+        for (value, matcher) in &matchers {
             for hit in matcher.hits(&input.text, &folded)? {
-                findings.push(crate::matching::finding_at(
-                    input,
-                    hit.start..hit.end,
-                    &label,
-                    plugin,
-                ));
+                findings.push(known_detected(input, hit.start..hit.end, value.real())?);
             }
         }
     }
     Ok(findings)
 }
 
-fn known_hits(
-    inputs: &[Input],
-    known: &[KnownValue],
-    plugin: &crate::PluginName,
-    forms: Forms,
-) -> Result<Vec<Finding>> {
+fn known_hits(inputs: &[Input], known: &[KnownValue], forms: Forms) -> Result<Vec<Detected>> {
     if forms == Forms::Every {
-        known_form_hits(inputs, known, plugin)
+        known_form_hits(inputs, known)
     } else {
-        known_value_hits(inputs, known, plugin)
+        known_value_hits(inputs, known)
     }
 }
 
@@ -845,13 +866,13 @@ fn run_step(
                     &whole_words
                 }
             };
-            let mut found = known_hits(inputs, values, &name()?, forms)?;
+            let mut found = known_hits(inputs, values, forms)?;
             // As `execute` finds the values the run is given, which every form leaves out in
             // part: a value written inside a word, or a date as `20240305`.
             if mode == Mode::Scan && forms == Forms::Every && list.is_some() {
-                found.extend(known_hits(inputs, values, &name()?, Forms::Written)?);
+                found.extend(known_hits(inputs, values, Forms::Written)?);
             }
-            return Ok(found.into_iter().map(Detected::from).collect());
+            return Ok(found);
         }
         Detector::Patterns(patterns) => {
             for input in inputs {
@@ -1006,6 +1027,7 @@ pub(crate) fn execute(
     known: &[KnownValue],
     mode: Mode,
 ) -> Result<Vec<Detected>> {
+    let exemptions = &Exemptions::new(ignores, inputs)?;
     let mut completed: BTreeMap<StepId, StepFindings> = BTreeMap::new();
     let mut ancestors: BTreeMap<StepId, BTreeSet<StepId>> = BTreeMap::new();
     for layer in layers(workflow)? {
@@ -1063,7 +1085,9 @@ pub(crate) fn execute(
                 let sender = sender.clone();
                 scope.spawn(move || {
                     let result = run_step(root, settings, step, inputs, &masked, known, mode)
-                        .and_then(|found| StepFindings::sort(found, ignores, &workflow.rules));
+                        .and_then(|found| {
+                            StepFindings::sort(found, ignores, exemptions, &workflow.rules)
+                        });
                     let _ = sender.send((id, result));
                 });
             }
@@ -1086,16 +1110,11 @@ pub(crate) fn execute(
                 .cloned(),
         );
     }
-    detected.extend(
-        known_hits(
-            inputs,
-            known,
-            &"known-values".parse()?,
-            mode.forms(Forms::Written),
-        )?
-        .into_iter()
-        .map(Detected::from),
-    );
+    for d in known_hits(inputs, known, mode.forms(Forms::Written))? {
+        if !exemptions.silence(&d)? {
+            detected.push(d);
+        }
+    }
     detected.sort_by(|a, b| {
         let (a, b) = (&a.finding, &b.finding);
         (&a.source, a.line, a.start, a.end, &a.plugin, &a.label)
@@ -1117,7 +1136,7 @@ pub(crate) fn execute(
 /// among `known`, in whichever form it is written.
 pub(crate) fn known_real(detected: &Detected, known: &BTreeSet<Identity>) -> bool {
     detected.origin == Origin::Declared
-        || detected.finding.plugin == "known-values"
+        || detected.finding.plugin == KNOWN_VALUES
         || known.contains(&forms::primary_identity(&detected.finding.value))
 }
 

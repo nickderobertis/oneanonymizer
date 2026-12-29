@@ -16,6 +16,17 @@ const FORMATS: [&str; 9] = [
     "lab",
     "notes",
 ];
+/// Lists of short values, one a line, whose findings the model starts or ends in the wrong place.
+const LISTS: [(&str, &str); 2] = [
+    (
+        "lists/names.md",
+        "- 6016 Kpwirbrnf Ggiq\n- Cresswell\n- Faye\n- Faye Cresswell\n",
+    ),
+    (
+        "lists/versions.md",
+        "- oneanonymizer version: 0.4.0\n- onevcs version: 0.80.1\n- oneharness version: 0.42.0\n",
+    ),
+];
 #[test]
 fn stanford_flags_seeded_clinical_identifiers_in_every_format_from_the_pinned_revision_offline() {
     let temp = tempfile::tempdir().unwrap();
@@ -61,6 +72,11 @@ fn stanford_flags_seeded_clinical_identifiers_in_every_format_from_the_pinned_re
     // One process reads every format, as one workflow step does.
     let directories: Vec<String> = FORMATS.iter().map(|f| format!("{f}/300/seeded")).collect();
     let mut args: Vec<&str> = directories.iter().map(String::as_str).collect();
+    std::fs::create_dir(exports.join("lists")).unwrap();
+    for (file, text) in LISTS {
+        std::fs::write(exports.join(file), text).unwrap();
+    }
+    args.push("lists");
     args.extend(["--workflow", workflow]);
     let scan = cli.scan(&exports, &args);
     assert_eq!(scan.code, Some(1), "{}", scan.stderr);
@@ -125,6 +141,26 @@ fn stanford_flags_seeded_clinical_identifiers_in_every_format_from_the_pinned_re
             }),
             "no seeded {kind} labelled {label}"
         );
+    }
+
+    let listed: Vec<_> = scan
+        .findings
+        .iter()
+        .filter(|f| LISTS.iter().any(|(file, _)| f.source == *file))
+        .collect();
+    for finding in &listed {
+        let value = &finding.value;
+        let characters = value.chars().filter(|c| c.is_alphanumeric()).count();
+        assert!(characters >= 2, "{finding:?}");
+        assert!(!value.contains(['\n', '\r']), "{finding:?}");
+    }
+    let found = |file: &str, value: &str| {
+        listed
+            .iter()
+            .any(|finding| finding.source == file && finding.value == value)
+    };
+    for value in ["Kpwirbrnf Ggiq", "Cresswell", "Faye"] {
+        assert!(found("lists/names.md", value), "{value}: {listed:?}");
     }
 
     // The model was read from the environment with the Hugging Face libraries offline in

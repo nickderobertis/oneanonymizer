@@ -184,6 +184,10 @@ struct Replace {
     known_values: Vec<PathBuf>,
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
+    /// With `--format json`, also print each replacement, the real value it replaced included
+    // llmlint: ignore[invalid_states_unrepresentable] A clap switch is a bool by nature; run_replace refuses it beside text output before anything runs.
+    #[arg(long)]
+    list_replacements: bool,
 }
 
 /// Line and column of `start` in the text a finding was read from, both from 1.
@@ -206,6 +210,10 @@ fn run_replace(
     settings: &sdk::Settings,
     replace: Replace,
 ) -> Result<i32> {
+    anyhow::ensure!(
+        !replace.list_replacements || matches!(replace.format, Format::Json),
+        "--list-replacements needs --format json"
+    );
     let result = sdk::replace(
         root,
         settings,
@@ -230,6 +238,11 @@ fn run_replace(
             },
         },
     )?;
+    if replace.list_replacements {
+        for replacement in &result.replacements {
+            println!("{}", json!({"replacement": replacement}));
+        }
+    }
     for remaining in &result.findings {
         let finding = &remaining.finding;
         match replace.format {
