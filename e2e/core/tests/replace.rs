@@ -3984,6 +3984,42 @@ fn replace_rewrites_whole_word_values_only_as_words_and_the_final_check_agrees()
 }
 
 #[test]
+fn an_original_the_map_holds_counts_as_the_lists_that_hold_it_say() {
+    let repo = Repo::new();
+    repo.write("anywhere.txt", "Marisol\nzed\n");
+    repo.write("halves.txt", "id\nzed\nOdile Vance\n");
+    repo.workflow(
+        "workflow.yaml",
+        known_values_workflow(json!({
+            "values": {"file": "anywhere.txt"},
+            "halves": {"file": "halves.txt", "whole_words": true},
+        })),
+    );
+    // No list holds `Tovah`, which an earlier run recorded.
+    repo.write("map.json", &json!({"Tovah": "Blair"}).to_string());
+    repo.write("note.md", "Her id, zed, Marisol, Odile Vance, Tovah.\n");
+    assert_exit(&replace_files(&repo, &["note.md"]), 0);
+    let map = repo.map();
+    for real in ["id", "zed", "Marisol", "Odile", "Vance", "Tovah"] {
+        assert!(map.contains_key(real), "{real}: {map:?}");
+    }
+
+    let scan = |text: &str| {
+        repo.write("later.md", text);
+        let flags = ["--replacement-map", "map.json"];
+        known_in(&repo, "workflow.yaml", "later.md", &flags)
+    };
+    let found = scan("An id, zed, Marisol, Odile, Tovah.\n");
+    assert_eq!(
+        values_of(&found),
+        ["id", "zed", "Marisol", "Odile", "Tovah"]
+    );
+    // `zed` is on both lists, so it counts anywhere.
+    let found = scan("valid xzedx xMarisolx Odilette xTovahx\n");
+    assert_eq!(values_of(&found), ["zed", "Marisol", "Tovah"]);
+}
+
+#[test]
 fn a_step_list_loads_as_its_schema_says_and_one_that_cannot_be_read_fails_the_run() {
     let repo = Repo::new();
     repo.write("list.txt", "id\n");
