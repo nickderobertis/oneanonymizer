@@ -8,6 +8,8 @@ use crate::{
     forms::{self, Form, PersonName},
     workflow::{Detected, Extent},
 };
+use regex::Regex;
+use serde::Deserialize;
 use std::{collections::BTreeMap, ops::Range};
 use unicode_normalization::char::is_combining_mark;
 
@@ -20,6 +22,64 @@ fn is_apostrophe(c: char) -> bool {
 /// A character that joins words into one identifier, as in `loc_demo-01`.
 fn is_connector(c: char) -> bool {
     matches!(c, '_' | '-')
+}
+
+/// Whether `letter`, after `before` read backwards, is the letter of an escape, the `n` of a
+/// JSON string's `\n`, which is no part of the word written after it.
+fn is_escape_letter(letter: char, before: impl Iterator<Item = char>) -> bool {
+    matches!(letter, 'b' | 'f' | 'n' | 'r' | 't')
+        && before.take_while(|c| *c == '\\').count() % 2 == 1
+}
+
+/// Where in a text a known value counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(from = "bool")]
+pub(crate) enum Placement {
+    #[default]
+    Anywhere,
+    /// Only where it neither starts nor ends inside a word.
+    WholeWords,
+}
+/// `whole_words: true` in a `known-values` step's settings.
+impl From<bool> for Placement {
+    fn from(whole_words: bool) -> Self {
+        if whole_words {
+            Self::WholeWords
+        } else {
+            Self::Anywhere
+        }
+    }
+}
+
+/// Whether the bytes `range` of `text` neither start nor end inside a word.
+pub(crate) fn stands_alone(text: &str, range: &Range<usize>) -> bool {
+    let inside_word = |at: usize| {
+        let mut before = text[..at].chars().rev();
+        before.next().is_some_and(|previous| {
+            is_word(previous)
+                && text[at..].chars().next().is_some_and(is_word)
+                && !is_escape_letter(previous, before)
+        })
+    };
+    !inside_word(range.start) && !inside_word(range.end)
+}
+/// Each match of `regex` that stands alone in `text`; one that does not hides no other that
+/// starts within it.
+pub(crate) fn standing_alone(regex: &Regex, text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(hit) = regex.find_at(text, from) {
+        let Some(first) = hit.as_str().chars().next() else {
+            break;
+        };
+        if stands_alone(text, &hit.range()) {
+            found.push(hit.range());
+            from = hit.end();
+        } else {
+            from = hit.start() + first.len_utf8();
+        }
+    }
+    found
 }
 
 /// Titles written before a name, lowercase and without a period.
@@ -533,17 +593,10 @@ impl Text {
         self.0[span.clone()].iter().any(|c| c.is_uppercase())
     }
 
-    /// Whether `index` holds the letter of an escape, the `n` of a JSON string's `\n`, which
-    /// is no part of the word written after it.
+    /// Whether `index` holds the letter of an escape.
     fn escape_letter(&self, index: usize) -> bool {
-        matches!(self.at(index), Some('b' | 'f' | 'n' | 'r' | 't'))
-            && self.0[..index]
-                .iter()
-                .rev()
-                .take_while(|c| **c == '\\')
-                .count()
-                % 2
-                == 1
+        self.at(index)
+            .is_some_and(|letter| is_escape_letter(letter, self.0[..index].iter().rev().copied()))
     }
 
     /// Each ISO 8601 calendar date or timestamp that stands as a word of its own.

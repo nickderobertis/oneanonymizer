@@ -2,6 +2,7 @@
 use crate::{
     matching::normalized,
     spoken::{self, CountryCode},
+    words::{self, Placement},
 };
 use anyhow::Result;
 use jiff::civil::Date;
@@ -1353,6 +1354,8 @@ pub(crate) struct Matcher {
     /// The digits of a number found where spoken numbers say them, grouped or one by one.
     said: Option<SaidDigits>,
     fake: Option<String>,
+    /// Where its forms count: `Anywhere` still leaves out one its own [`Edge`] refuses.
+    placement: Placement,
 }
 /// A number of a matcher's value, found wherever spoken numbers say its digits.
 enum SaidDigits {
@@ -1646,7 +1649,11 @@ impl Matcher {
             patterns: lazy,
             said,
             fake,
+            placement: Placement::Anywhere,
         })
+    }
+    pub(crate) fn placed(self, placement: Placement) -> Self {
+        Self { placement, ..self }
     }
 
     /// The regexes `folded` could hold a match of, compiled on first use.
@@ -1681,27 +1688,39 @@ impl Matcher {
     pub(crate) fn hits(&self, text: &str, folded: &str) -> Result<Vec<Hit>> {
         let mut hits: Vec<Hit> = Vec::new();
         for (pattern, form, edge) in self.candidates(folded)? {
-            for found in pattern.find_iter(text) {
-                let before = text[..found.start()].chars().next_back();
-                let after = text[found.end()..].chars().next();
-                let first = found.as_str().chars().next();
-                let last = found.as_str().chars().next_back();
+            let (matches, edge) = match self.placement {
+                Placement::Anywhere => (
+                    pattern.find_iter(text).map(|m| m.range()).collect(),
+                    Some(edge),
+                ),
+                // An address's edge is wider than a word's; a word's own would take the letter
+                // of an escape before it for part of it.
+                Placement::WholeWords => (
+                    words::standing_alone(pattern, text),
+                    matches!(edge, Edge::Email).then_some(edge),
+                ),
+            };
+            for found in matches {
+                let before = text[..found.start].chars().next_back();
+                let after = text[found.end..].chars().next();
+                let first = text[found.clone()].chars().next();
+                let last = text[found.clone()].chars().next_back();
                 let bounded = |outside: Option<char>, inside: Option<char>| {
-                    !(outside.is_some_and(|c| edge.joins(c))
-                        && inside.is_some_and(|c| edge.joins(c)))
+                    let joins = |c| edge.is_some_and(|edge| edge.joins(c));
+                    !(outside.is_some_and(joins) && inside.is_some_and(joins))
                 };
                 if found.is_empty()
                     || !bounded(before, first)
                     || !bounded(after, last)
                     || hits
                         .iter()
-                        .any(|h| h.start < found.end() && found.start() < h.end)
+                        .any(|h| h.start < found.end && found.start < h.end)
                 {
                     continue;
                 }
                 hits.push(Hit {
-                    start: found.start(),
-                    end: found.end(),
+                    start: found.start,
+                    end: found.end,
                     form,
                 });
             }
@@ -1709,7 +1728,9 @@ impl Matcher {
         if let Some(said) = &self.said {
             let runs = spoken::number_runs(text);
             for (start, end) in spoken::digit_hits(&runs, said.digits(), said.country_code()) {
-                if !hits.iter().any(|h| h.start < end && start < h.end) {
+                let counts = self.placement == Placement::Anywhere
+                    || words::stands_alone(text, &(start..end));
+                if counts && !hits.iter().any(|h| h.start < end && start < h.end) {
                     hits.push(Hit {
                         start,
                         end,

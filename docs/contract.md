@@ -136,7 +136,20 @@ Built-in steps:
 - In `patterns` regexes, a group named `value` is the finding.
 - `known-values` with `with: {forms: true}` finds every form of each real value in scans
   too. `replace` always does. `replace --known-values FILE` gives each real value it
-  finds a fake of its kind, by how the value is written, and records it in the map.
+  finds a fake of its kind, by how the value is written, and records it in the map. Two more
+  settings choose what one step checks and where a value counts:
+  - `file: PATH`, from the repository root, is the step's own list, one value a line. The step
+    checks that list instead of the values the run is given, a scan finds its values anywhere,
+    as it does those of `--known-values`, and `replace` gives them fakes the same way. A list
+    that cannot be read fails the run before any step starts.
+  - `whole_words: true` finds the step's values, in every form it looks for, only where they
+    neither start nor end inside a word. A word is a run of letters, digits and accents: `id`
+    is found in `user_id` and after the `\n` of a JSON string, and not in `valid`. The values
+    the run is given stay found anywhere, by every scan, so list the ones to find only as
+    words in a `file`.
+
+  Findings of every such step are `KNOWN_VALUE`, and no policy or ignore silences one. A value
+  is found across a line break where its list has a space.
 
 Any plugin's finding may carry an optional `replacement`. Without a map entry, that text
 replaces the finding ahead of the label's rule.
@@ -144,6 +157,10 @@ replaces the finding ahead of the label's rule.
 The replacement map is flat JSON from real to fake. It is read when it exists and written
 with each new pair. A deleted value is recorded as `[removed]`, which is never written into
 text, so a `token` rule or a plugin replacement of `[removed]` is refused.
+A value the map holds as real is found anywhere, like one of `--known-values`, with one
+exception: one that the workflow lists only in `whole_words` steps, or a word of a name listed
+there, is found and rewritten only as whole words, so that a scan given the map agrees with the
+step. `--known-values`, or a `file` without `whole_words`, that also holds it takes precedence.
 Fakes in the map are no finding, nor is text made only of fakes, in `replace` and in
 `scan --replacement-map`. A `name` there may also hold titles, the greetings, filler words
 and words addressing people in general that are never a name alone, and an `and` between two
@@ -153,16 +170,17 @@ holds as real is still a finding wherever it appears, even in a fake. `oneanonym
 --replacement-map PATH` prints each fake once, and `scan --replacement-map` and `ignores
 sync` read the same file.
 
-No fake `replace` draws holds a real value the map knows, not even inside a number: with `47`
-real, `(213) 555-0147` is no fake, however its digits are grouped or said. A lone letter counts
-only as a word by itself, and the domain of a fake email never counts. When a value joins the
-map, in a run or between runs, the next `replace` draws each fake that holds it again and
-leaves every other fake as it was. The earlier fake then becomes a real value of the map, with
-the new fake as its own, so replacing text written with it rewrites it in every form. Of a
-name only one word of which is drawn again, that word alone is recorded. Where every fake of a
-value's kind holds a real one, its letters and digits are drawn at random in its shape, a date
-first from any year. Where those do too, the fake stays, and a scan reports the value in it. A
-workflow's token and a step's own replacement are written as given.
+No fake `replace` draws holds a real value the map knows, not even inside a number: with
+`47` real, `(213) 555-0147` is no fake, however its digits are grouped or said. A lone
+letter, or a value found only as whole words, counts only as a word by itself, and the
+domain of a fake email never counts. When a value joins the map, in a run or between runs,
+the next `replace` draws each fake that holds it again and leaves every other fake as it
+was. The earlier fake then becomes a real value of the map, with the new fake as its own, so
+replacing text written with it rewrites it in every form. Of a name only one word of which
+is drawn again, that word alone is recorded. Where every fake of a value's kind holds a real
+one, its letters and digits are drawn at random in its shape, a date first from any year.
+Where those do too, the fake stays, and a scan reports the value in it. A workflow's token
+and a step's own replacement are written as given.
 
 When the scan after replacing labels text that overlaps or directly adjoins a fake this run
 drew, that fake is drawn again, every occurrence is rewritten with the new one, and the files
@@ -313,7 +331,41 @@ It prints the remaining finding as a JSON line with its `reason`, then
         "additionalProperties": false,
         "required": [
           "uses"
-        ]
+        ],
+        "if": {
+          "properties": {
+            "uses": {
+              "const": "known-values"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "with": {
+              "description": "A `known-values` step's settings.",
+              "type": "object",
+              "properties": {
+                "forms": {
+                  "description": "Also find each value in every other form it can be written in.",
+                  "type": "boolean"
+                },
+                "whole_words": {
+                  "description": "Find this step's values only where they neither start nor end inside a word.",
+                  "type": "boolean"
+                },
+                "file": {
+                  "description": "This step's own list, one value a line, from the repository root; without it, the step\nchecks the values the run is given.",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "default": null
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
       },
       "Policy": {
         "type": "object",

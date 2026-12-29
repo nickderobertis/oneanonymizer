@@ -3761,4 +3761,304 @@ fn a_value_added_to_the_map_between_runs_supersedes_a_fake_holding_its_first_lin
     assert_eq!(map[joins], "Ash Lane\nSouthmere");
     assert_eq!(repo.read("note.md"), format!("Seen at {fake}.\n"));
 }
+
+/// A workflow of one `known-values` step per entry of `steps`, each with its settings.
+fn known_values_workflow(steps: Value) -> Value {
+    let steps: serde_json::Map<String, Value> = steps
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(id, with)| (id.clone(), json!({"uses": "known-values", "with": with})))
+        .collect();
+    json!({"schema_version": 1, "steps": steps})
+}
+/// Where a scan of `path` finds each value, and the value, every one a known value.
+fn known_in(repo: &Repo, workflow: &str, path: &str, flags: &[&str]) -> Vec<(u64, String)> {
+    let args = ["scan", "--workflow", workflow, "--format", "json", path];
+    let out = repo.cli(&[&args[..], flags].concat());
+    let found: Vec<(u64, String)> = stdout(&out)
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| row.get("summary").is_none())
+        .map(|row| {
+            assert_eq!(row["label"], "KNOWN_VALUE", "{row}");
+            assert_eq!(row["plugin"], "known-values", "{row}");
+            assert_eq!(row["score"], 1.0, "{row}");
+            let value = row["value"].as_str().unwrap().to_owned();
+            (row["start"].as_u64().unwrap(), value)
+        })
+        .collect();
+    assert_exit(&out, i32::from(!found.is_empty()));
+    found
+}
+/// The values `found`, without where.
+fn values_of(found: &[(u64, String)]) -> Vec<&str> {
+    found.iter().map(|(_, value)| value.as_str()).collect()
+}
+
+#[test]
+fn one_workflow_checks_one_list_anywhere_and_another_only_as_whole_words() {
+    let repo = Repo::new();
+    repo.write("lists/anywhere.txt", "Marisol\nQuill id\n");
+    repo.write("lists/halves.txt", "id\n\nna na\n");
+    repo.workflow(
+        "workflow.yaml",
+        known_values_workflow(json!({
+            "values": {"file": "lists/anywhere.txt"},
+            "halves": {"file": "lists/halves.txt", "whole_words": true},
+        })),
+    );
+    for (text, expected) in [
+        ("Her id, ID.", vec![(4, "id"), (8, "ID")]),
+        ("A valid identity, provided.", vec![]),
+        // A mark ends a word, an accent written after its letter does not.
+        ("user_id id-card", vec![(5, "id"), (8, "id")]),
+        ("id\u{301}e", vec![]),
+        (
+            "xmarisolx and Marisol",
+            vec![(1, "marisol"), (14, "Marisol")],
+        ),
+        ("Quill id", vec![(0, "Quill id"), (6, "id")]),
+        ("Quill idea", vec![(0, "Quill id")]),
+        // The first occurrence starts inside a word, the one that overlaps it does not.
+        ("bana na na", vec![(5, "na na")]),
+        // The `n` of an escaped line break is no part of the word after it.
+        (r#"{"note": "Quill\nid, valid"}"#, vec![(17, "id")]),
+    ] {
+        repo.write("note.md", text);
+        let expected: Vec<(u64, String)> = expected
+            .into_iter()
+            .map(|(start, value)| (start, value.to_owned()))
+            .collect();
+        assert_eq!(
+            known_in(&repo, "workflow.yaml", "note.md", &[]),
+            expected,
+            "{text}"
+        );
+    }
+
+    // Without a list of its own, a step checks the values the run is given, which are found
+    // anywhere whatever its settings.
+    repo.workflow(
+        "given.yaml",
+        known_values_workflow(json!({"given": {"whole_words": true, "forms": true}})),
+    );
+    repo.write("note.md", "xmarisolx, m a r i s o l\n");
+    assert_eq!(
+        values_of(&known_in(
+            &repo,
+            "given.yaml",
+            "note.md",
+            &["--known-values", "lists/anywhere.txt"]
+        )),
+        ["marisol", "m a r i s o l"]
+    );
+}
+
+#[test]
+fn a_known_value_is_found_across_a_line_break_under_every_setting() {
+    let repo = Repo::new();
+    repo.write("list.txt", "Odile Quill id\n");
+    let text = "Seen: Odile Quill\nid today, Odile\r\nQuill  id.\n";
+    repo.write("note.md", text);
+    for with in [
+        json!({"file": "list.txt"}),
+        json!({"file": "list.txt", "whole_words": true}),
+        json!({"file": "list.txt", "forms": true}),
+        json!({"file": "list.txt", "forms": true, "whole_words": true}),
+    ] {
+        repo.workflow(
+            "workflow.yaml",
+            known_values_workflow(json!({"known": with})),
+        );
+        let found = known_in(&repo, "workflow.yaml", "note.md", &[]);
+        assert_eq!(
+            values_of(&found),
+            ["Odile Quill\nid", "Odile\r\nQuill  id"],
+            "{with}"
+        );
+    }
+}
+
+#[test]
+fn whole_word_values_are_found_in_every_form_and_no_policy_or_ignore_silences_one() {
+    let repo = Repo::new();
+    repo.write("list.txt", "(415) 555-0177\n1980-03-05\n48213\nOdile\n");
+    let policy = json!({"min_score": 2.0, "labels": ["OTHER"], "drop_labels": ["KNOWN_VALUE"]});
+    let with = json!({"file": "list.txt", "whole_words": true, "forms": true});
+    repo.workflow(
+        "workflow.yaml",
+        json!({"schema_version": 1, "steps": {
+            "known": {"uses": "known-values", "with": with, "policy": policy},
+        }}),
+    );
+    repo.write(
+        ".oneanonymizer-ignore.yaml",
+        "schema_version: 1\nignores: [{pattern: '.*', reason: synthetic}]\n",
+    );
+    let forms = [
+        "(415) 555-0177",
+        "415.555.0177",
+        "4155550177",
+        "four one five, five five five, zero one seven seven",
+        "March 5th, 1980",
+        "03/05/1980",
+        "19800305",
+        "48213",
+        "482 13",
+        "ODILE",
+        "o d i l e",
+    ];
+    let lines: String = forms.iter().map(|form| format!("Got {form}.\n")).collect();
+    repo.write("note.md", &lines);
+    let found = known_in(&repo, "workflow.yaml", "note.md", &[]);
+    for form in forms {
+        assert!(values_of(&found).contains(&form), "{form}: {found:?}");
+    }
+    // The same characters inside longer words, which the step finds without the setting.
+    repo.write("inside.md", "Q4155550177 X03/05/1980Z a48213b Odilette\n");
+    assert_eq!(known_in(&repo, "workflow.yaml", "inside.md", &[]), []);
+    repo.workflow(
+        "anywhere.yaml",
+        known_values_workflow(json!({"known": {"file": "list.txt", "forms": true}})),
+    );
+    assert_eq!(
+        values_of(&known_in(&repo, "anywhere.yaml", "inside.md", &[])),
+        ["4155550177", "03/05/1980", "48213", "Odile"]
+    );
+}
+
+#[test]
+fn replace_rewrites_whole_word_values_only_as_words_and_the_final_check_agrees() {
+    let repo = Repo::new();
+    repo.write("anywhere.txt", "Quill id\n");
+    repo.write("halves.txt", "id\n48213\nOdile Id\n");
+    let listed = |whole_words: bool| {
+        known_values_workflow(json!({
+            "values": {"file": "anywhere.txt"},
+            "halves": {"file": "halves.txt", "whole_words": whole_words},
+        }))
+    };
+    repo.workflow("workflow.yaml", listed(true));
+    // A fake that holds `id` inside a word holds no whole-word value, so it stays.
+    repo.write("map.json", &json!({"Marta": "David"}).to_string());
+    repo.write("record.json", r#"{"note": "Marta\nid is valid"}"#);
+    repo.write(
+        "note.md",
+        "Quill\nid: her id is valid, a48213b, not 48213. Odile Id provided it.\n",
+    );
+    assert_exit(&replace_files(&repo, &["note.md", "record.json"]), 0);
+    let map = repo.map();
+    let (id, digits) = (&map["id"], &map["48213"]);
+    assert_eq!(map["Marta"], "David");
+    assert_ne!(id, "id");
+    assert_eq!(
+        repo.read("record.json"),
+        format!(r#"{{"note": "David\n{id} is valid"}}"#)
+    );
+    let note = repo.read("note.md");
+    let rest = format!(
+        ": her {id} is valid, a48213b, not {digits}. {} provided it.\n",
+        map["Odile Id"]
+    );
+    assert!(note.ends_with(&rest), "{note} {map:?}");
+    assert!(!note.contains("Quill"), "{note}");
+
+    // The map now holds `id` as real, which the workflow says counts only as a word.
+    let map_flags = ["--replacement-map", "map.json"];
+    let check = |workflow: &str, flags: &[&str]| known_in(&repo, workflow, "note.md", flags);
+    assert_eq!(check("workflow.yaml", &map_flags), []);
+    let before = repo.read("map.json");
+    assert_exit(&replace_files(&repo, &["note.md", "record.json"]), 0);
+    assert_eq!(repo.read("note.md"), note);
+    assert_eq!(repo.read("map.json"), before);
+    // Any other list that holds it, and a workflow without the setting, still find it anywhere.
+    repo.write("known.txt", "id\n");
+    let given = [&map_flags[..], &["--known-values", "known.txt"]].concat();
+    let held = check("workflow.yaml", &given);
+    assert!(values_of(&held).contains(&"id"), "{held:?}");
+    repo.workflow("anywhere.yaml", listed(false));
+    let held = check("anywhere.yaml", &map_flags);
+    assert!(values_of(&held).contains(&"id"), "{held:?}");
+    assert!(values_of(&held).contains(&"48213"), "{held:?}");
+}
+
+#[test]
+fn an_original_the_map_holds_counts_as_the_lists_that_hold_it_say() {
+    let repo = Repo::new();
+    repo.write("anywhere.txt", "Marisol\nzed\n");
+    repo.write("halves.txt", "id\nzed\nOdile Vance\n");
+    repo.workflow(
+        "workflow.yaml",
+        known_values_workflow(json!({
+            "values": {"file": "anywhere.txt"},
+            "halves": {"file": "halves.txt", "whole_words": true},
+        })),
+    );
+    // No list holds `Tovah`, which an earlier run recorded.
+    repo.write("map.json", &json!({"Tovah": "Blair"}).to_string());
+    repo.write("note.md", "Her id, zed, Marisol, Odile Vance, Tovah.\n");
+    assert_exit(&replace_files(&repo, &["note.md"]), 0);
+    let map = repo.map();
+    for real in ["id", "zed", "Marisol", "Odile", "Vance", "Tovah"] {
+        assert!(map.contains_key(real), "{real}: {map:?}");
+    }
+
+    let scan = |text: &str| {
+        repo.write("later.md", text);
+        let flags = ["--replacement-map", "map.json"];
+        known_in(&repo, "workflow.yaml", "later.md", &flags)
+    };
+    let found = scan("An id, zed, Marisol, Odile, Tovah.\n");
+    assert_eq!(
+        values_of(&found),
+        ["id", "zed", "Marisol", "Odile", "Tovah"]
+    );
+    // `zed` is on both lists, so it counts anywhere.
+    let found = scan("valid xzedx xMarisolx Odilette xTovahx\n");
+    assert_eq!(values_of(&found), ["zed", "Marisol", "Tovah"]);
+}
+
+#[test]
+fn a_step_list_loads_as_its_schema_says_and_one_that_cannot_be_read_fails_the_run() {
+    let repo = Repo::new();
+    repo.write("list.txt", "id\n");
+    repo.write("note.md", "Her id.\n");
+    let schema = sdk::schema();
+    let validator = jsonschema::validator_for(&schema["workflow"]).unwrap();
+    for (with, loads) in [
+        (json!({}), true),
+        (json!({"whole_words": true}), true),
+        (json!({"file": "list.txt"}), true),
+        (
+            json!({"file": "list.txt", "whole_words": true, "forms": true}),
+            true,
+        ),
+        (json!({"whole_words": "yes"}), false),
+        (json!({"file": ["list.txt"]}), false),
+        (json!({"list": "list.txt"}), false),
+    ] {
+        let workflow = known_values_workflow(json!({"known": with}));
+        assert_eq!(validator.is_valid(&workflow), loads, "schema: {workflow}");
+        repo.workflow("workflow.yaml", workflow);
+        let out = repo.cli(&["workflow", "validate", "workflow.yaml"]);
+        assert_exit(&out, if loads { 0 } else { 2 });
+    }
+    // Another detector's settings are its own.
+    let other = json!({"schema_version": 1, "steps": {"other": {"uses": "patterns", "with": {"values": []}}}});
+    assert!(validator.is_valid(&other));
+
+    repo.workflow(
+        "workflow.yaml",
+        known_values_workflow(json!({"known": {"file": "absent.txt", "whole_words": true}})),
+    );
+    for command in ["scan", "replace"] {
+        let out = repo.cli(&[command, "--workflow", "workflow.yaml", "note.md"]);
+        assert_exit(&out, 2);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("reading known values"), "{stderr}");
+        assert!(stderr.contains("absent.txt"), "{stderr}");
+    }
+    assert_eq!(repo.read("note.md"), "Her id.\n");
+}
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]

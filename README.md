@@ -92,6 +92,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 Declare independent steps to run in parallel, or `needs` to mask prior findings.
 Built-ins `patterns`, `known-values`, `privateterms`, `fields` (JSON and YAML values by
 path) and `script` (a command speaking plugin protocol 1) require no installation.
+A `known-values` step can check its own list, and only as whole words: `with: {file:
+fragments.txt, whole_words: true}` finds `id` alone and not in `valid`.
 Plugin manifests are discovered under the directories in `plugins.paths`, then among
 the plugins the installed wheel ships, which a configured plugin of the same name replaces.
 
