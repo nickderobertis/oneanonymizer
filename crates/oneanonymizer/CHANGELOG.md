@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.0](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.10...oneanonymizer-v0.4.0) - 2026-12-29
+
+### Added
+
+- *(known-values)* match a step's known values only as whole words, from a list of its own ([#66](https://github.com/nickderobertis/oneanonymizer/pull/66))
+
 ## [0.3.10](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.3.9...oneanonymizer-v0.3.10) - 2026-12-28
 
 ### Fixed
