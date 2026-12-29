@@ -4456,24 +4456,26 @@ fn replacements_are_listed_only_when_asked_for() {
     repo.write("known.txt", "Odile\n");
     let flags = [&MAP_FLAGS[..], &["--known-values", "known.txt"]].concat();
     let write = || {
-        repo.write("notes/a.md", "Odile met\nMarta Ovw, OVW in room 4.\n");
+        repo.write("a/visit.md", "Odile met\nMarta Ovw, OVW in room 4.\n");
         repo.write(
-            "notes/b.yaml",
+            "b/visit.yaml",
             "at: Bluebell\nwho: Odile of clinic Quillmere\n",
         );
     };
-    let paths = ["notes/a.md", "notes/b.yaml"];
+    let paths = ["a/visit.md", "b/visit.yaml"];
+    // One file each: a directory gives its files in whatever order the disk lists them.
+    let directories = ["a", "b"];
     // The map this run writes decides every fake of the two compared after it.
     write();
-    assert_exit(&run_json(&repo, "replace", &flags, &["notes"]), 1);
+    assert_exit(&run_json(&repo, "replace", &flags, &directories), 1);
     let map = repo.map();
 
     write();
-    let plain = run_json(&repo, "replace", &flags, &["notes"]);
+    let plain = run_json(&repo, "replace", &flags, &directories);
     let rewritten = repo.snapshot(&paths);
     write();
     let asked = [&flags[..], &["--list-replacements"]].concat();
-    let listed = run_json(&repo, "replace", &asked, &["notes"]);
+    let listed = run_json(&repo, "replace", &asked, &directories);
     assert_exit(&listed, 1);
     assert_eq!(repo.snapshot(&paths), rewritten);
 
@@ -4507,18 +4509,18 @@ fn replacements_are_listed_only_when_asked_for() {
     assert_eq!(
         records,
         [
-            row("notes/a.md", 1, "Odile", odile, known),
-            row("notes/a.md", 2, "Marta Ovw", marta, person),
-            row("notes/a.md", 2, "OVW", &ovw, person),
-            row("notes/a.md", 2, "room 4", "", ["ROOM", "patterns"]),
+            row("a/visit.md", 1, "Odile", odile, known),
+            row("a/visit.md", 2, "Marta Ovw", marta, person),
+            row("a/visit.md", 2, "OVW", &ovw, person),
+            row("a/visit.md", 2, "room 4", "", ["ROOM", "patterns"]),
             row(
-                "notes/b.yaml",
+                "b/visit.yaml",
                 1,
                 "Bluebell",
                 "Foxglove",
                 ["HOUSE", "script"]
             ),
-            row("notes/b.yaml", 2, "Odile", odile, known),
+            row("b/visit.yaml", 2, "Odile", odile, known),
         ]
     );
     let schema = sdk::schema();
