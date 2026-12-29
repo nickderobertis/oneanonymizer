@@ -1468,21 +1468,24 @@ struct Edit<'a> {
     finder: Finder<'a>,
 }
 
-/// The label and the plugin a replaced value was found under.
+/// What a replaced value is listed as found by.
 #[derive(Clone, Copy)]
-struct Finder<'a> {
-    label: &'a str,
-    plugin: &'a str,
+enum Finder<'a> {
+    /// Only a list or the replacement map knows the value.
+    Known,
+    Step(&'a Finding),
 }
-impl<'a> Finder<'a> {
-    const KNOWN: Finder<'static> = Finder {
-        label: workflow::KNOWN_VALUE,
-        plugin: workflow::KNOWN_VALUES,
-    };
-    fn of(finding: &'a Finding) -> Self {
-        Self {
-            label: &finding.label,
-            plugin: &finding.plugin,
+impl Finder<'_> {
+    fn label(&self) -> &str {
+        match self {
+            Self::Known => workflow::KNOWN_VALUE,
+            Self::Step(finding) => &finding.label,
+        }
+    }
+    fn plugin(&self) -> &str {
+        match self {
+            Self::Known => workflow::KNOWN_VALUES,
+            Self::Step(finding) => &finding.plugin,
         }
     }
 }
@@ -1776,18 +1779,18 @@ fn rewrite(
     let mut finders: BTreeMap<Identity, Finder> = BTreeMap::new();
     for d in &detected {
         let identity = forms::primary_identity(&d.finding.value);
-        finders.entry(identity).or_insert(Finder::of(&d.finding));
+        finders.entry(identity).or_insert(Finder::Step(&d.finding));
     }
     // A word of a name has its fake from the name's finding.
     for d in &detected {
         for word in name_words(&d.finding.value) {
             let identity = forms::primary_identity(&word);
-            finders.entry(identity).or_insert(Finder::of(&d.finding));
+            finders.entry(identity).or_insert(Finder::Step(&d.finding));
         }
     }
     let finder_of = |value: &str| {
         let identity = forms::primary_identity(value);
-        finders.get(&identity).copied().unwrap_or(Finder::KNOWN)
+        finders.get(&identity).copied().unwrap_or(Finder::Known)
     };
     let mut candidates: Vec<Edit> = Vec::new();
     for d in detected.iter().chain(&known) {
@@ -1805,7 +1808,7 @@ fn rewrite(
                 finder: if d.finding.plugin == workflow::KNOWN_VALUES {
                     finder_of(real)
                 } else {
-                    Finder::of(&d.finding)
+                    Finder::Step(&d.finding)
                 },
             });
         }
@@ -1922,8 +1925,8 @@ fn placed(
                 .count(),
             original: chars[edit.range.clone()].iter().collect(),
             fake: edit.text.clone(),
-            label: edit.finder.label.to_owned(),
-            plugin: edit.finder.plugin.to_owned(),
+            label: edit.finder.label().to_owned(),
+            plugin: edit.finder.plugin().to_owned(),
         },
     };
     let escaped = |text: &str| {
