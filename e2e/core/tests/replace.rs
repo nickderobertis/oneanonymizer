@@ -4272,6 +4272,10 @@ fn selected_workflow() -> Value {
         "replace": {"PERSON": {"with": "name"}}
     })
 }
+/// `path` as the command names a file it found in a directory: with the platform's own separator.
+fn as_listed(path: &str) -> String {
+    path.replace('/', std::path::MAIN_SEPARATOR_STR)
+}
 /// Whether an entry for `Faye` with `selectors` leaves it alone in each of `a/note.md` and
 /// `b/note.md`, `scan` and `replace` agreeing.
 #[track_caller]
@@ -4288,7 +4292,7 @@ fn assert_selected(selectors: Value, silenced: [bool; 2]) {
     assert_exit(&out, 1);
     let found = reported(&out);
     for (path, silenced) in paths.into_iter().zip(silenced) {
-        let known = (path.into(), "KNOWN_VALUE".into(), "Faye".into());
+        let known = (as_listed(path), "KNOWN_VALUE".into(), "Faye".into());
         assert_eq!(found.contains(&known), !silenced, "{path}: {found:?}");
     }
     assert_exit(&run_json(&repo, "replace", &MAP_FLAGS, &["a", "b"]), 0);
@@ -4493,14 +4497,15 @@ fn replacements_are_listed_only_when_asked_for() {
     // The finding with no rule, and the summary.
     assert_eq!(default.len(), 2, "{default:?}");
     assert_eq!(default[0]["label"], "FACILITY");
+    let changed = paths.map(as_listed);
     assert_eq!(
         default[1],
-        json!({"summary": {"findings": 1, "sources": 2, "replaced": 6, "changed": paths}})
+        json!({"summary": {"findings": 1, "sources": 2, "replaced": 6, "changed": changed}})
     );
 
     let row = |source: &str, line: u64, original: &str, fake: &str, found: [&str; 2]| {
         json!({"replacement": {
-            "source": source, "line": line, "original": original,
+            "source": as_listed(source), "line": line, "original": original,
             "fake": fake, "label": found[0], "plugin": found[1]
         }})
     };
