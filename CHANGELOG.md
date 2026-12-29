@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0](https://github.com/nickderobertis/oneanonymizer/compare/v0.4.0...v0.5.0) - 2026-12-29
+
+### Added
+
+- *(ignores)* exempt a known value by name, and keep a word finding to one line and one whole number ([#68](https://github.com/nickderobertis/oneanonymizer/pull/68))
+
 ## [0.4.0](https://github.com/nickderobertis/oneanonymizer/compare/v0.3.10...v0.4.0) - 2026-12-29
 
 ### Added
