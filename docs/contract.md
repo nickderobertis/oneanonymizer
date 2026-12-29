@@ -9,7 +9,8 @@ with one `*` per Unicode code point before the dependent reads the text, finding
 ignore file or a replacement map accepts among them; a dependent's finding that holds only
 text accepted before it is dropped. Every other finding survives in the union after its
 step's policy.
-Known real values always run on the original input, immune to policy and ignores.
+Known real values always run on the original input, immune to policy, and to every ignore
+but one that says `known: true` ([below](#exempting-a-known-value)).
 
 Offsets count Unicode code points, per source. Each JSON string leaf is its own
 JSON pointer source. Diff inputs use the changed path and added line number.
@@ -38,6 +39,12 @@ aligned:
 - one that starts or ends inside a word is widened to the whole word, and one that starts or
   ends on a `_` or `-` inside an identifier to the whole identifier;
 - the pieces of one word become one finding, under the label that covers most of it;
+- a `word` stops at a line break: one that runs across lines becomes one finding a line,
+  without the punctuation and spaces at its outer ends, so `Ovw Ggiq` above a line that opens
+  with `- ` is `Ovw Ggiq` alone. The `+` of a phone number's country code stays;
+- a `word` that starts or ends inside digits joined by single dots covers the whole of them:
+  the pieces `.4.` and `0` of `0.4.0` are one finding, `0.4.0`. The full stop after `0.5.`
+  is no part of the number;
 - one with no letter or digit, such as the `_` of `get_location`, is dropped;
 - a `name` that runs across punctuation is trimmed to the name: `Lev Upton, born` is
   `Lev Upton`. `Upton, Lev` is one name;
@@ -73,13 +80,42 @@ See the annotated [workflow](workflow.yaml), [ignore file](.oneanonymizer-ignore
 [replacement map](replacement-map.json), [plugin manifest](oneanonymizer-plugin.toml)
 and [layered settings](oneanonymizer.yaml). All examples use synthetic values.
 
+## Exempting a known value
+
+An ignore entry with an exact `value` may add `known: true`, for test data and the like that a
+detector or a list took for real:
+
+```yaml
+schema_version: 1
+ignores:
+  - value: "Faye"
+    known: true
+    paths: ["fixtures/**"]
+    reason: "a name the tests invented"
+```
+
+It silences that value, known or not, wherever its `labels`, `plugins` and `paths` allow; a
+known value's finding has the label `KNOWN_VALUE` and the plugin `known-values`. Without
+`known: true`, no entry silences a value from `--known-values`, a `known-values` step or a
+replacement map. Beside a `pattern` it is refused, with an error that names the entry.
+
+- Exactly that value is silenced, in every form it is found in, such as `f a y e`. Another
+  known value that stands inside it is not: with only `Faye Cresswell` exempted, a known `Faye`
+  is still found and replaced there. An earlier run that replaced the name left a pair for each
+  of its words in the map, so exempt those words too to leave the whole name as written.
+- A longer value that contains it is still found and replaced whole.
+- `replace` leaves the value as written and records no pair for it. Replacing a longer name
+  that holds it records none for the words the two share. A pair the map already holds for the
+  value stays in the map and rewrites nothing.
+- Where a `pattern` rule replaces only its `match` group, a detector's finding is also silenced
+  when that group is the value.
+
 ## Replacing
 
 `oneanonymizer replace --workflow W [--replacement-map PATH] [--known-values FILE]...
-(PATH... | --json FILE | --git-diff BASE [--include-untracked]) [--format json]` rewrites
-each finding in place by
-its label's rule in the workflow's top-level `replace:` map, then scans the rewritten text
-with the same workflow. A workflow without `replace:` scans as before. Rules, by `with`:
+(PATH... | --json FILE | --git-diff BASE [--include-untracked])
+[--format json [--list-replacements]]` rewrites each finding in place by its label's rule in
+the workflow's top-level `replace:` map, then scans the rewritten text with the same workflow. A workflow without `replace:` scans as before. Rules, by `with`:
 
 - `name`: a fake person. The full name, `Last, First` and each part alone share the
   fake's matching parts. A word spelled out letter by letter gets one fake word spelled out.
@@ -148,7 +184,8 @@ Built-in steps:
     the run is given stay found anywhere, by every scan, so list the ones to find only as
     words in a `file`.
 
-  Findings of every such step are `KNOWN_VALUE`, and no policy or ignore silences one. A value
+  Findings of every such step are `KNOWN_VALUE`, and no policy silences one, nor any ignore without
+  `known: true`. A value
   is found across a line break where its list has a space.
 
 Any plugin's finding may carry an optional `replacement`. Without a map entry, that text
@@ -208,6 +245,21 @@ A value that was replaced elsewhere is shown as `[replaced]`. Exits: 0 when noth
 1 when something is, and 2 on an error, with no file or map changed: every file is
 staged before any is replaced, and a map that is also a document is refused. The SDK's `replace`
 and `fakes` do the same.
+
+`--list-replacements`, with `--format json`, also prints one line for each value rewritten,
+ahead of the findings and in the order of the sources and of the places in them:
+
+```json
+{"replacement":{"source":"visit.md","line":1,"original":"Wren Halloway","fake":"Blair Stanmore","label":"PATIENT","plugin":"patterns"}}
+```
+
+`line` is where the original stood before the run, `fake` is what was written there, empty for a
+deleted value, and `label` and `plugin` name what found it: the finding of the whole name for one
+of its words, and `KNOWN_VALUE` and `known-values` where only a list or the map knows it. The
+schema is `replacement_record`. These lines hold the real values, so keep them where the
+originals may be kept. Without the option, no output changes. The SDK gives the same list as
+`ReplaceResult::replacements`. The summary's `replaced` may be lower: it counts a YAML scalar
+that had to be quoted as one place, however many values in it were rewritten.
 
 A worked example, with a workflow `workflow.yaml`:
 
@@ -589,6 +641,10 @@ It prints the remaining finding as a JSON line with its `reason`, then
           "value": {
             "type": "string"
           },
+          "known": {
+            "description": "Also silence the value where it is a known real one, and leave it as written.",
+            "type": "boolean"
+          },
           "pattern": {
             "type": "string"
           }
@@ -602,6 +658,10 @@ It prints the remaining finding as a JSON line with its `reason`, then
             "properties": {
               "value": {
                 "type": "string"
+              },
+              "known": {
+                "description": "Also silence the value where it is a known real one, and leave it as written.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -613,6 +673,9 @@ It prints the remaining finding as a JSON line with its `reason`, then
             "properties": {
               "pattern": {
                 "type": "string"
+              },
+              "known": {
+                "const": false
               }
             },
             "required": [
@@ -688,7 +751,7 @@ It prints the remaining finding as a JSON line with its `reason`, then
         "description": "What a word-level label's findings cover, for a detector that may report parts of words.",
         "oneOf": [
           {
-            "description": "Whole words.",
+            "description": "Whole words and whole dotted numbers such as `0.4.0`, on one line, without the\npunctuation and spaces around them.",
             "type": "string",
             "const": "word"
           },
@@ -975,6 +1038,48 @@ It prints the remaining finding as a JSON line with its `reason`, then
       "plugin",
       "score",
       "value"
+    ]
+  },
+  "replacement_record": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "ReplacementRecord",
+    "description": "One place `replace` rewrote, which holds the real value it replaced.",
+    "type": "object",
+    "properties": {
+      "source": {
+        "type": "string"
+      },
+      "line": {
+        "description": "The line it starts on before the run, from 1.",
+        "type": "integer",
+        "format": "uint",
+        "minimum": 0
+      },
+      "original": {
+        "description": "The text that was replaced, as it was written there.",
+        "type": "string"
+      },
+      "fake": {
+        "description": "The text written in its place; empty when the value was deleted.",
+        "type": "string"
+      },
+      "label": {
+        "description": "The label a step found the value under, for a word of a name the name's; `KNOWN_VALUE`\nwhere only a list or the replacement map knows it.",
+        "type": "string"
+      },
+      "plugin": {
+        "description": "The plugin or built-in step that found it.",
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "source",
+      "line",
+      "original",
+      "fake",
+      "label",
+      "plugin"
     ]
   }
 }

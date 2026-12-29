@@ -10,7 +10,7 @@ use crate::{
 };
 use regex::Regex;
 use serde::Deserialize;
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::BTreeMap, ops::Range, sync::LazyLock};
 use unicode_normalization::char::is_combining_mark;
 
 fn is_word(c: char) -> bool {
@@ -23,6 +23,9 @@ fn is_apostrophe(c: char) -> bool {
 fn is_connector(c: char) -> bool {
     matches!(c, '_' | '-')
 }
+
+/// Digits joined by single dots, as in a version or an IP address.
+static DOTTED_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(?:\.\d+)+").unwrap());
 
 /// Whether `letter`, after `before` read backwards, is the letter of an escape, the `n` of a
 /// JSON string's `\n`, which is no part of the word written after it.
@@ -599,20 +602,26 @@ impl Text {
             .is_some_and(|letter| is_escape_letter(letter, self.0[..index].iter().rev().copied()))
     }
 
-    /// Each ISO 8601 calendar date or timestamp that stands as a word of its own.
-    fn iso_tokens(&self) -> Vec<Range<usize>> {
+    /// The characters each match of `regex` covers.
+    fn matches(&self, regex: &Regex) -> Vec<Range<usize>> {
         let text: String = self.0.iter().collect();
         let (mut byte, mut index) = (0, 0);
-        let mut tokens = Vec::new();
-        for found in forms::ISO_TOKEN.find_iter(&text) {
+        let mut matches = Vec::new();
+        for found in regex.find_iter(&text) {
             index += text[byte..found.start()].chars().count();
             byte = found.start();
-            let token = index..index + found.as_str().chars().count();
-            let opens = !self.word_before(token.start) || self.escape_letter(token.start - 1);
-            if opens && !self.word_at(token.end) {
-                tokens.push(token);
-            }
+            matches.push(index..index + found.as_str().chars().count());
         }
+        matches
+    }
+
+    /// Each ISO 8601 calendar date or timestamp that stands as a word of its own.
+    fn iso_tokens(&self) -> Vec<Range<usize>> {
+        let mut tokens = self.matches(&forms::ISO_TOKEN);
+        tokens.retain(|token| {
+            let opens = !self.word_before(token.start) || self.escape_letter(token.start - 1);
+            opens && !self.word_at(token.end)
+        });
         tokens
     }
 
@@ -668,15 +677,26 @@ impl Text {
         (self.at(colon) == Some(':') && (one_lowercase || only_ordinary(key))).then_some(colon + 1)
     }
 
-    /// The part of `span`, a name, on each line it touches, without the key a later line
-    /// opens with.
+    /// The part of `span` on each line it touches.
     fn lines(&self, span: Range<usize>) -> Vec<Range<usize>> {
         let mut lines = Vec::new();
         let mut start = span.start;
         // An escape's letter that opens the span ends the line before it.
         let breaks = (span.start + 1..span.end).filter(|i| self.breaks_line(*i));
         for end in breaks.chain([span.end]) {
-            let mut line = self.without_outer_marks(start..end);
+            lines.push(start..end);
+            start = end + 1;
+        }
+        lines
+    }
+
+    /// The part of `span`, a name, on each line it touches, without the key a later line
+    /// opens with.
+    fn name_lines(&self, span: Range<usize>) -> Vec<Range<usize>> {
+        let mut lines = Vec::new();
+        for part in self.lines(span.clone()) {
+            let start = part.start;
+            let mut line = self.without_outer_marks(part);
             if start > span.start
                 && let Some(value) = self.past_key(line.start)
             {
@@ -685,7 +705,6 @@ impl Text {
             if !line.is_empty() {
                 lines.push(line);
             }
-            start = end + 1;
         }
         lines
     }
@@ -744,6 +763,17 @@ impl Text {
         span
     }
 
+    /// `span` without the marks around it, but for the `+` of a phone number's country code.
+    fn without_outer_punctuation(&self, span: Range<usize>) -> Range<usize> {
+        let start = span.start;
+        let mut trimmed = self.without_outer_marks(span);
+        let digit = self.at(trimmed.start).is_some_and(|c| c.is_numeric());
+        if trimmed.start > start && digit && self.before(trimmed.start) == Some('+') {
+            trimmed.start -= 1;
+        }
+        trimmed
+    }
+
     /// `span` widened to the words it starts and ends in. One that starts or ends on a
     /// connector inside an identifier is a piece of that whole identifier.
     fn whole_words(&self, mut span: Range<usize>, kind: LabelSpan) -> Range<usize> {
@@ -771,6 +801,26 @@ impl Text {
             span.end += 1;
         }
         span
+    }
+
+    /// `span`, found under a `word` label, widened to the words and the `dotted` numbers it
+    /// starts and ends in, without the marks around them.
+    fn whole_value(&self, mut span: Range<usize>, dotted: &[Range<usize>]) -> Range<usize> {
+        loop {
+            let words = self.whole_words(span.clone(), LabelSpan::Word);
+            let mut whole = words.clone();
+            for number in dotted {
+                let cut = |at: usize| number.start < at && at < number.end;
+                if cut(words.start) || cut(words.end) {
+                    whole = whole.start.min(number.start)..whole.end.max(number.end);
+                }
+            }
+            // A number may itself stand in a longer word, the `v0.4.0` of `.4`.
+            if whole == words {
+                return self.without_outer_punctuation(whole);
+            }
+            span = whole;
+        }
     }
 
     /// Whether the character at `index` ends one phrase of a name span, as a comma does.
@@ -872,6 +922,12 @@ impl Text {
     }
 }
 
+/// What in a text a finding never covers only a part of, beside its words.
+struct Tokens {
+    iso: Vec<Range<usize>>,
+    dotted: Vec<Range<usize>>,
+}
+
 /// Findings that cover the same words, as one.
 struct Piece {
     kind: LabelSpan,
@@ -887,14 +943,10 @@ struct Piece {
     finding: Finding,
 }
 impl Piece {
-    /// `finding` widened to whole words, and a date to the whole of each of `iso_tokens` it
-    /// starts or ends in, or nothing when it holds no letter or digit.
-    fn new(
-        text: &Text,
-        iso_tokens: &[Range<usize>],
-        finding: Finding,
-        kind: LabelSpan,
-    ) -> Option<Self> {
+    /// `finding` widened to whole words, a date also to the whole of each of `tokens.iso` it
+    /// starts or ends in and a word to each of `tokens.dotted`, or nothing when it holds no
+    /// letter or digit.
+    fn new(text: &Text, tokens: &Tokens, finding: Finding, kind: LabelSpan) -> Option<Self> {
         let reported = finding.start..finding.end;
         if !text.has_word(&reported) {
             return None;
@@ -906,7 +958,8 @@ impl Piece {
         let mut whole = trimmed.clone();
         let mut iso = None;
         if kind == LabelSpan::Date {
-            for token in iso_tokens
+            for token in tokens
+                .iso
                 .iter()
                 .filter(|t| t.start < reported.end && reported.start < t.end)
             {
@@ -914,7 +967,10 @@ impl Piece {
                 iso = Some(finding.label.clone());
             }
         }
-        let span = text.whole_words(whole, kind);
+        let span = match kind {
+            LabelSpan::Word => text.whole_value(whole, &tokens.dotted),
+            LabelSpan::Name | LabelSpan::Date => text.whole_words(whole, kind),
+        };
         Some(Self {
             kind,
             broken: span != trimmed,
@@ -995,19 +1051,33 @@ impl Piece {
     }
 }
 
-/// `detected` in `text`, each finding under a label in `spans` covering whole words, the
-/// pieces of one word made one finding, and those that name no one dropped. A finding with its own replacement stays exact: its
-/// detector wrote that text for exactly what it reported.
+/// `detected` in `text`, each finding under a label in `spans` covering whole words, a name or
+/// a word made one finding a line, the pieces of one word made one finding, and those that name
+/// no one dropped. A finding with its own replacement stays exact: its detector wrote that text
+/// for exactly what it reported.
 pub(crate) fn align(
     text: &str,
     detected: Vec<Detected>,
     spans: &BTreeMap<String, LabelSpan>,
 ) -> Vec<Detected> {
     let text = Text(text.chars().collect());
-    let dates = detected
-        .iter()
-        .any(|d| spans.get(&d.finding.label) == Some(&LabelSpan::Date));
-    let iso_tokens = if dates { text.iso_tokens() } else { Vec::new() };
+    let reports = |kind| {
+        detected
+            .iter()
+            .any(|d| spans.get(&d.finding.label) == Some(&kind))
+    };
+    let tokens = Tokens {
+        iso: if reports(LabelSpan::Date) {
+            text.iso_tokens()
+        } else {
+            Vec::new()
+        },
+        dotted: if reports(LabelSpan::Word) {
+            text.matches(&DOTTED_NUMBER)
+        } else {
+            Vec::new()
+        },
+    };
     let mut aligned = Vec::new();
     let mut pieces = Vec::new();
     for d in detected {
@@ -1015,8 +1085,9 @@ pub(crate) fn align(
             Some(kind) if d.replacement.is_none() => {
                 let reported = d.finding.start..d.finding.end;
                 let spans = match kind {
-                    LabelSpan::Name => text.lines(reported),
-                    LabelSpan::Word | LabelSpan::Date => vec![reported],
+                    LabelSpan::Name => text.name_lines(reported),
+                    LabelSpan::Word => text.lines(reported),
+                    LabelSpan::Date => vec![reported],
                 };
                 pieces.extend(spans.into_iter().filter_map(|span| {
                     let finding = Finding {
@@ -1024,7 +1095,7 @@ pub(crate) fn align(
                         end: span.end,
                         ..d.finding.clone()
                     };
-                    Piece::new(&text, &iso_tokens, finding, *kind)
+                    Piece::new(&text, &tokens, finding, *kind)
                 }));
             }
             _ => aligned.push(d),

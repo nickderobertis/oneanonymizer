@@ -4061,4 +4061,515 @@ fn a_step_list_loads_as_its_schema_says_and_one_that_cannot_be_read_fails_the_ru
     }
     assert_eq!(repo.read("note.md"), "Her id.\n");
 }
+
+/// Write one reviewed entry for `value`, with `selectors` beside it.
+fn ignore_value(repo: &Repo, value: &str, selectors: Value) {
+    let mut entry = json!({"value": value, "reason": "test data"});
+    let fields = selectors.as_object().unwrap().clone();
+    entry.as_object_mut().unwrap().extend(fields);
+    let file = json!({"schema_version": 1, "ignores": [entry]});
+    repo.write(".oneanonymizer-ignore.yaml", &file.to_string());
+}
+/// The findings a `--format json` run printed, each its source, label and value.
+fn reported(out: &Output) -> Vec<(String, String, String)> {
+    let field = |row: &Value, key: &str| row[key].as_str().unwrap().to_owned();
+    remaining(out)
+        .iter()
+        .map(|row| {
+            (
+                field(row, "source"),
+                field(row, "label"),
+                field(row, "value"),
+            )
+        })
+        .collect()
+}
+fn run_json(repo: &Repo, command: &str, flags: &[&str], paths: &[&str]) -> Output {
+    let args = [command, "--workflow", "workflow.yaml", "--format", "json"];
+    repo.cli(&[&args[..], flags, paths].concat())
+}
+fn values_in(out: &Output) -> Vec<String> {
+    reported(out)
+        .into_iter()
+        .map(|(_, _, value)| value)
+        .collect()
+}
+
+/// Where a run is told of its known values.
+#[derive(Debug, Clone, Copy)]
+enum Held {
+    KnownValues,
+    StepList,
+    Map,
+}
+impl Held {
+    /// Write what holds `values`, and give the flags a run needs beside the map's.
+    fn write(self, repo: &Repo, values: &[(&str, &str)]) -> &'static [&'static str] {
+        let list: String = values.iter().map(|(real, _)| format!("{real}\n")).collect();
+        let _ = std::fs::remove_file(repo.root().join("map.json"));
+        repo.write("known.txt", &list);
+        let steps = match self {
+            Self::StepList => json!({"mine": {"file": "known.txt"}}),
+            Self::KnownValues | Self::Map => json!({}),
+        };
+        repo.workflow("workflow.yaml", known_values_workflow(steps));
+        match self {
+            Self::KnownValues => &["--known-values", "known.txt"],
+            Self::StepList => &[],
+            Self::Map => {
+                repo.write("map.json", &json!(map_of(values)).to_string());
+                &[]
+            }
+        }
+    }
+    fn scan(self, repo: &Repo, flags: &[&str], paths: &[&str]) -> Output {
+        let map: &[&str] = match self {
+            Self::Map => &MAP_FLAGS,
+            Self::KnownValues | Self::StepList => &[],
+        };
+        run_json(repo, "scan", &[flags, map].concat(), paths)
+    }
+}
+const MAP_FLAGS: [&str; 2] = ["--replacement-map", "map.json"];
+
+#[test]
+fn an_entry_silences_a_known_value_only_when_it_says_known() {
+    let repo = Repo::new();
+    let note = "Faye called. f a y e, FAYE. Then Faye Cresswell left.\n";
+    let values = [("Faye", "Juno"), ("Faye Cresswell", "Juno Upton")];
+    for held in [Held::KnownValues, Held::StepList, Held::Map] {
+        // Without `known`, and with it off, the entry silences nothing.
+        for selectors in [json!({}), json!({"known": false})] {
+            let flags = held.write(&repo, &values);
+            ignore_value(&repo, "Faye", selectors);
+            repo.write("note.md", note);
+            let found = values_in(&held.scan(&repo, flags, &["note.md"]));
+            for value in ["Faye", "FAYE", "Faye Cresswell"] {
+                assert!(
+                    found.iter().any(|f| f == value),
+                    "{held:?} {value}: {found:?}"
+                );
+            }
+            let flags = [flags, &MAP_FLAGS].concat();
+            assert_exit(&run_json(&repo, "replace", &flags, &["note.md"]), 0);
+            assert!(!repo.read("note.md").to_lowercase().contains("faye"));
+            assert!(repo.map().contains_key("Faye"), "{held:?}");
+        }
+
+        let flags = held.write(&repo, &values);
+        ignore_value(&repo, "faye", json!({"known": true}));
+        repo.write("note.md", note);
+        let out = held.scan(&repo, flags, &["note.md"]);
+        assert_exit(&out, 1);
+        assert_eq!(values_in(&out), ["Faye Cresswell"], "{held:?}");
+
+        let before = match held {
+            Held::Map => repo.map(),
+            Held::KnownValues | Held::StepList => BTreeMap::new(),
+        };
+        let flags = [flags, &MAP_FLAGS].concat();
+        assert_exit(&run_json(&repo, "replace", &flags, &["note.md"]), 0);
+        let map = repo.map();
+        assert_eq!(map.get("Faye"), before.get("Faye"), "{held:?}");
+        let expected = note.replace("Faye Cresswell", &map["Faye Cresswell"]);
+        assert_eq!(repo.read("note.md"), expected, "{held:?}");
+
+        // A scan given the map the run wrote agrees, and a second run changes nothing.
+        assert_exit(&run_json(&repo, "scan", &flags, &["note.md"]), 0);
+        assert_exit(&run_json(&repo, "replace", &flags, &["note.md"]), 0);
+        assert_eq!(repo.read("note.md"), expected, "{held:?}");
+        assert_eq!(repo.map(), map, "{held:?}");
+    }
+}
+
+#[test]
+fn an_exempted_name_silences_no_other_known_value_inside_it() {
+    let repo = Repo::new();
+    let values = [
+        ("Faye", "Juno"),
+        ("Faye Cresswell", "Juno Upton"),
+        ("Faye Cresswell Ovw", "Juno Upton Ellery"),
+    ];
+    let note = "Faye Cresswell met Faye Cresswell Ovw.\n";
+    for held in [Held::KnownValues, Held::StepList, Held::Map] {
+        let flags = held.write(&repo, &values);
+        ignore_value(&repo, "Faye Cresswell", json!({"known": true}));
+        repo.write("note.md", note);
+        let out = held.scan(&repo, flags, &["note.md"]);
+        let mut found = values_in(&out);
+        found.sort();
+        // `Faye` stands in both names; the exempted one is nowhere, even in the longer one.
+        assert_eq!(found, ["Faye", "Faye", "Faye Cresswell Ovw"], "{held:?}");
+
+        let flags = [flags, &MAP_FLAGS].concat();
+        assert_exit(&run_json(&repo, "replace", &flags, &["note.md"]), 0);
+        let map = repo.map();
+        let kept = matches!(held, Held::Map);
+        assert_eq!(map.contains_key("Faye Cresswell"), kept, "{held:?}");
+        assert!(!map.contains_key("Cresswell"), "{held:?}: {map:?}");
+        let expected = format!(
+            "{} Cresswell met {}.\n",
+            map["Faye"], map["Faye Cresswell Ovw"]
+        );
+        assert_eq!(repo.read("note.md"), expected, "{held:?}");
+        assert_exit(&run_json(&repo, "scan", &flags, &["note.md"]), 0);
+    }
+
+    // Where no word of it is known, the exempted name is left as written beside the longer one,
+    // whose replacement records no pair for the words the two share.
+    let flags = [Held::KnownValues.write(&repo, &values[1..]), &MAP_FLAGS].concat();
+    repo.write("note.md", note);
+    assert_exit(&run_json(&repo, "replace", &flags, &["note.md"]), 0);
+    let map = repo.map();
+    assert_eq!(
+        map.keys().collect::<Vec<_>>(),
+        ["Faye Cresswell Ovw", "Ovw"]
+    );
+    let expected = format!("Faye Cresswell met {}.\n", map["Faye Cresswell Ovw"]);
+    assert_eq!(repo.read("note.md"), expected);
+    assert_exit(&run_json(&repo, "scan", &flags, &["note.md"]), 0);
+}
+
+#[test]
+fn a_part_found_of_an_exempted_address_is_silenced_with_it() {
+    let repo = Repo::new();
+    let flags = Held::KnownValues.write(&repo, &[("12 Elm Street, Northfold", "")]);
+    ignore_value(&repo, "12 Elm Street, Northfold", json!({"known": true}));
+    repo.write(
+        "note.md",
+        "At 12 Elm Street, Northfold, or 12 Elm Street.\n",
+    );
+    assert_exit(&Held::KnownValues.scan(&repo, flags, &["note.md"]), 0);
+}
+
+#[test]
+fn an_earlier_fake_that_is_exempted_gets_no_pair_when_it_is_drawn_again() {
+    let repo = Repo::new();
+    // `aye`, known now, is held by the fake an earlier text was written with.
+    Held::Map.write(&repo, &[("Marta", "Faye"), ("aye", "Quinn")]);
+    repo.write("note.md", "Marta and Faye.\n");
+    ignore_value(&repo, "Faye", json!({"known": true}));
+    assert_exit(&run_json(&repo, "replace", &MAP_FLAGS, &["note.md"]), 0);
+    let map = repo.map();
+    assert_ne!(map["Marta"], "Faye");
+    assert!(!map.contains_key("Faye"), "{map:?}");
+    assert_eq!(
+        repo.read("note.md"),
+        format!("{} and Faye.\n", map["Marta"])
+    );
+}
+
+/// A workflow that knows `Faye`, and whose `patterns` step finds `Marta` as a PERSON.
+fn selected_workflow() -> Value {
+    json!({
+        "schema_version": 1,
+        "steps": {
+            "known": {"uses": "known-values", "with": {"file": "known.txt"}},
+            "people": {"uses": "patterns", "with": {"regexes": [
+                {"regex": "Marta", "label": "PERSON"}
+            ]}}
+        },
+        "replace": {"PERSON": {"with": "name"}}
+    })
+}
+/// `path` as the command names a file it found in a directory: with the platform's own separator.
+fn as_listed(path: &str) -> String {
+    path.replace('/', std::path::MAIN_SEPARATOR_STR)
+}
+/// Whether an entry for `Faye` with `selectors` leaves it alone in each of `a/note.md` and
+/// `b/note.md`, `scan` and `replace` agreeing.
+#[track_caller]
+fn assert_selected(selectors: Value, silenced: [bool; 2]) {
+    let repo = Repo::new();
+    repo.write("known.txt", "Faye\n");
+    repo.workflow("workflow.yaml", selected_workflow());
+    ignore_value(&repo, "Faye", selectors);
+    let paths = ["a/note.md", "b/note.md"];
+    for path in paths {
+        repo.write(path, "Faye and Marta.\n");
+    }
+    let out = run_json(&repo, "scan", &[], &["a", "b"]);
+    assert_exit(&out, 1);
+    let found = reported(&out);
+    for (path, silenced) in paths.into_iter().zip(silenced) {
+        let known = (as_listed(path), "KNOWN_VALUE".into(), "Faye".into());
+        assert_eq!(found.contains(&known), !silenced, "{path}: {found:?}");
+    }
+    assert_exit(&run_json(&repo, "replace", &MAP_FLAGS, &["a", "b"]), 0);
+    let map = repo.map();
+    assert_eq!(map.contains_key("Faye"), silenced != [true, true]);
+    for (path, silenced) in paths.into_iter().zip(silenced) {
+        let faye = if silenced { "Faye" } else { &map["Faye"] };
+        let expected = format!("{faye} and {}.\n", map["Marta"]);
+        assert_eq!(repo.read(path), expected, "{path}");
+    }
+}
+
+#[test]
+fn labels_restrict_an_entry_for_a_known_value() {
+    assert_selected(json!({"known": true, "labels": ["KNOWN_VALUE"]}), [true; 2]);
+    assert_selected(json!({"known": true, "labels": ["PERSON"]}), [false; 2]);
+}
+
+#[test]
+fn plugins_restrict_an_entry_for_a_known_value() {
+    assert_selected(
+        json!({"known": true, "plugins": ["known-values"]}),
+        [true; 2],
+    );
+    assert_selected(json!({"known": true, "plugins": ["patterns"]}), [false; 2]);
+}
+
+#[test]
+fn paths_restrict_an_entry_for_a_known_value() {
+    assert_selected(json!({"known": true, "paths": ["a/**"]}), [true, false]);
+}
+
+#[test]
+fn an_entry_for_a_known_value_silences_a_detectors_finding_too() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"people": {"uses": "patterns", "with": {"regexes": [
+                {"regex": "Faye Cresswell|Faye|Marta", "label": "PERSON"},
+                {"regex": "member QX-\\d{6}", "label": "MEMBER"}
+            ]}}},
+            "replace": {
+                "PERSON": {"with": "name"},
+                "MEMBER": {
+                    "with": "pattern",
+                    "match": "member QX-(?P<value>\\d{6})",
+                    "generate": "9\\d{5}"
+                }
+            }
+        }),
+    );
+    for selectors in [
+        json!({"known": true}),
+        json!({"known": true, "labels": ["PERSON"]}),
+        json!({}),
+    ] {
+        ignore_value(&repo, "Faye", selectors);
+        let _ = std::fs::remove_file(repo.root().join("map.json"));
+        repo.write("note.md", "Faye and Marta.\n");
+        let out = run_json(&repo, "scan", &[], &["note.md"]);
+        assert_eq!(values_in(&out), ["Marta"]);
+        assert_exit(&run_json(&repo, "replace", &MAP_FLAGS, &["note.md"]), 0);
+        let map = repo.map();
+        assert_eq!(map.keys().collect::<Vec<_>>(), ["Marta"]);
+        assert_eq!(
+            repo.read("note.md"),
+            format!("Faye and {}.\n", map["Marta"])
+        );
+    }
+
+    // A longer name that holds the value is replaced whole, and records no pair for it.
+    for selectors in [
+        json!({"known": true}),
+        json!({"known": true, "labels": ["PERSON"]}),
+    ] {
+        ignore_value(&repo, "Faye", selectors);
+        std::fs::remove_file(repo.root().join("map.json")).unwrap();
+        repo.write("note.md", "Faye Cresswell, then Faye.\n");
+        assert_exit(&run_json(&repo, "replace", &MAP_FLAGS, &["note.md"]), 0);
+        let map = repo.map();
+        assert_eq!(
+            map.keys().collect::<Vec<_>>(),
+            ["Cresswell", "Faye Cresswell"]
+        );
+        assert_eq!(
+            repo.read("note.md"),
+            format!("{}, then Faye.\n", map["Faye Cresswell"])
+        );
+    }
+
+    // The part of a finding that its rule replaces is judged as the value it is.
+    ignore_value(&repo, "123456", json!({"known": true}));
+    std::fs::remove_file(repo.root().join("map.json")).unwrap();
+    repo.write("note.md", "member QX-123456, member QX-654321.\n");
+    let out = run_json(&repo, "scan", &[], &["note.md"]);
+    assert_eq!(values_in(&out), ["member QX-654321"]);
+    assert_exit(&run_json(&repo, "replace", &MAP_FLAGS, &["note.md"]), 0);
+    let map = repo.map();
+    assert_eq!(map.keys().collect::<Vec<_>>(), ["654321"]);
+    let expected = format!("member QX-123456, member QX-{}.\n", map["654321"]);
+    assert_eq!(repo.read("note.md"), expected);
+}
+
+#[test]
+fn known_beside_a_pattern_is_refused_and_a_sync_keeps_it_beside_a_value() {
+    let repo = Repo::new();
+    let schema = sdk::schema();
+    let validator = jsonschema::validator_for(&schema["ignore_file"]).unwrap();
+    let entries = |repo: &Repo| -> Value {
+        serde_saphyr::from_str(&repo.read(".oneanonymizer-ignore.yaml")).unwrap()
+    };
+    repo.workflow("workflow.yaml", known_values_workflow(json!({})));
+    repo.write("note.md", "Faye.\n");
+    let entry = json!({"pattern": "^Fa.e$", "reason": "test data", "known": true});
+    let file = json!({"schema_version": 1, "ignores": [entry]});
+    repo.write(".oneanonymizer-ignore.yaml", &file.to_string());
+    assert!(!validator.is_valid(&entries(&repo)));
+    for command in ["scan", "replace"] {
+        let out = run_json(&repo, command, &[], &["note.md"]);
+        assert_exit(&out, 2);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("^Fa.e$"), "{stderr}");
+        assert!(stderr.contains("known: true"), "{stderr}");
+    }
+    ignore_value(&repo, "Faye", json!({"known": "yes"}));
+    assert!(!validator.is_valid(&entries(&repo)));
+    assert_exit(&run_json(&repo, "scan", &[], &["note.md"]), 2);
+
+    let selectors = json!({"known": true, "labels": ["KNOWN_VALUE"], "paths": ["a/**"]});
+    ignore_value(&repo, "Faye", selectors);
+    let written = entries(&repo);
+    assert!(validator.is_valid(&written));
+    repo.write("map.json", &json!({"Marta": "Juno"}).to_string());
+    let sync = ["ignores", "sync", "--replacement-map", "map.json"];
+    assert_exit(&repo.cli(&sync), 0);
+    let synced = entries(&repo);
+    assert_eq!(synced["ignores"][0], written["ignores"][0]);
+    let added = json!({"value": "Juno", "reason": "synthetic: replacement map"});
+    assert_eq!(synced["ignores"].as_array().unwrap()[1..], [added]);
+}
+
+#[test]
+fn replacements_are_listed_only_when_asked_for() {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {
+                "people": {"uses": "patterns", "with": {"regexes": [
+                    {"regex": "Marta Ovw", "label": "PERSON"},
+                    {"regex": "clinic \\w+", "label": "FACILITY"},
+                    {"regex": "room \\d", "label": "ROOM"}
+                ]}},
+                "house": {"uses": "script", "with": {
+                    "command": [python(), house_rule()],
+                    "settings": {"markers": [{"text": "Bluebell", "replacement": "Foxglove"}]}
+                }}
+            },
+            "replace": {"PERSON": {"with": "name"}, "ROOM": {"with": "remove"}}
+        }),
+    );
+    repo.write("known.txt", "Odile\n");
+    let flags = [&MAP_FLAGS[..], &["--known-values", "known.txt"]].concat();
+    let write = || {
+        repo.write("a/visit.md", "Odile met\nMarta Ovw, OVW in room 4.\n");
+        repo.write(
+            "b/visit.yaml",
+            "at: Bluebell\nwho: Odile of clinic Quillmere\n",
+        );
+    };
+    let paths = ["a/visit.md", "b/visit.yaml"];
+    // One file each: a directory gives its files in whatever order the disk lists them.
+    let directories = ["a", "b"];
+    // The map this run writes decides every fake of the two compared after it.
+    write();
+    assert_exit(&run_json(&repo, "replace", &flags, &directories), 1);
+    let map = repo.map();
+
+    write();
+    let plain = run_json(&repo, "replace", &flags, &directories);
+    let rewritten = repo.snapshot(&paths);
+    write();
+    let asked = [&flags[..], &["--list-replacements"]].concat();
+    let listed = run_json(&repo, "replace", &asked, &directories);
+    assert_exit(&listed, 1);
+    assert_eq!(repo.snapshot(&paths), rewritten);
+
+    let printed = |out: &Output| -> Vec<Value> {
+        stdout(out)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    let (records, rest): (Vec<Value>, Vec<Value>) = printed(&listed)
+        .into_iter()
+        .partition(|row| row.get("replacement").is_some());
+    let default = printed(&plain);
+    assert_eq!(rest, default);
+    // The finding with no rule, and the summary.
+    assert_eq!(default.len(), 2, "{default:?}");
+    assert_eq!(default[0]["label"], "FACILITY");
+    let changed = paths.map(as_listed);
+    assert_eq!(
+        default[1],
+        json!({"summary": {"findings": 1, "sources": 2, "replaced": 6, "changed": changed}})
+    );
+
+    let row = |source: &str, line: u64, original: &str, fake: &str, found: [&str; 2]| {
+        json!({"replacement": {
+            "source": as_listed(source), "line": line, "original": original,
+            "fake": fake, "label": found[0], "plugin": found[1]
+        }})
+    };
+    let (odile, marta, ovw) = (&map["Odile"], &map["Marta Ovw"], map["Ovw"].to_uppercase());
+    let (known, person) = (["KNOWN_VALUE", "known-values"], ["PERSON", "patterns"]);
+    assert_eq!(
+        records,
+        [
+            row("a/visit.md", 1, "Odile", odile, known),
+            row("a/visit.md", 2, "Marta Ovw", marta, person),
+            row("a/visit.md", 2, "OVW", &ovw, person),
+            row("a/visit.md", 2, "room 4", "", ["ROOM", "patterns"]),
+            row(
+                "b/visit.yaml",
+                1,
+                "Bluebell",
+                "Foxglove",
+                ["HOUSE", "script"]
+            ),
+            row("b/visit.yaml", 2, "Odile", odile, known),
+        ]
+    );
+    let schema = sdk::schema();
+    let validator = jsonschema::validator_for(&schema["replacement_record"]).unwrap();
+    for record in &records {
+        assert!(validator.is_valid(&record["replacement"]), "{record}");
+    }
+
+    // Values of one plain YAML scalar, which its new text makes a quoted one, are each listed
+    // as written before escaping, though the summary counts the scalar as one place.
+    let workflow = repo
+        .read("workflow.yaml")
+        .replace("Bluebell", "Harebell")
+        .replace("Foxglove", r#"Fox: \"glove\""#);
+    repo.write("workflow.yaml", &workflow);
+    repo.write("quoted.yaml", "at: Harebell by Odile\n");
+    let out = run_json(&repo, "replace", &asked, &["quoted.yaml"]);
+    assert_exit(&out, 0);
+    assert_eq!(
+        repo.read("quoted.yaml"),
+        format!("at: \"Fox: \\\"glove\\\" by {odile}\"\n")
+    );
+    let printed = printed(&out);
+    let of = |row: &Value| {
+        let record = &row["replacement"];
+        json!([record["line"], record["original"], record["fake"]])
+    };
+    assert_eq!(printed.len(), 3, "{printed:?}");
+    assert_eq!(of(&printed[0]), json!([1, "Harebell", "Fox: \"glove\""]));
+    assert_eq!(of(&printed[1]), json!([1, "Odile", odile]));
+    assert_eq!(printed[2]["summary"]["replaced"], 1);
+
+    // Text output is for people, so the list is refused beside it before anything is written.
+    write();
+    let before = repo.snapshot(&paths);
+    let args = [
+        "replace",
+        "--workflow",
+        "workflow.yaml",
+        "--list-replacements",
+    ];
+    let out = repo.cli(&[&args[..], &["notes"]].concat());
+    assert_exit(&out, 2);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--format json"));
+    assert_eq!(repo.snapshot(&paths), before);
+}
 // llmlint: ignore-end[binary_e2e_is_its_own_crate]
