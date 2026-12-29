@@ -2,6 +2,7 @@
 use crate::{
     Finding, Ignore, IgnoreFile, IgnoreMatcher, Input, LabelSpan, ReplaceRule, ReplacementMap,
     Settings, Source, Step, Workflow,
+    contract::KnownValuesSettings,
     domain::{DetectorReference, Label, RequestId, StepId},
     forms::{self, Identity},
     generate::Generator,
@@ -9,7 +10,7 @@ use crate::{
     plugins::{self, Session},
     replace, spoken,
     structured::{self, FieldPath},
-    words,
+    words::{self, Placement},
 };
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
@@ -89,13 +90,64 @@ pub(crate) enum Extent {
 #[derive(Debug, Clone)]
 pub(crate) struct KnownValue {
     real: String,
+    placement: Placement,
 }
 impl KnownValue {
-    pub(crate) fn new(real: String) -> Option<Self> {
-        (!real.trim().is_empty()).then_some(Self { real })
+    pub(crate) fn new(real: String, placement: Placement) -> Option<Self> {
+        (!real.trim().is_empty()).then_some(Self { real, placement })
+    }
+    /// What finds this value in every form.
+    pub(crate) fn matcher(&self) -> Result<forms::Matcher> {
+        Ok(forms::Matcher::new(&self.real, None)?.placed(self.placement))
     }
     pub(crate) fn real(&self) -> &str {
         &self.real
+    }
+}
+/// The values `path` lists, one a line.
+pub(crate) fn read_known_values(path: &Path, placement: Placement) -> Result<Vec<KnownValue>> {
+    Ok(std::fs::read_to_string(path)
+        .with_context(|| format!("reading known values {}", path.display()))?
+        .lines()
+        .filter_map(|real| KnownValue::new(real.to_owned(), placement))
+        .collect())
+}
+/// The values a workflow lists only in steps that match whole words, and each word of a name
+/// among them, which `replace` records in the map on its own. An original of a replacement map
+/// that is one counts only as whole words too, so a scan given the map agrees with the step.
+#[derive(Debug, Default)]
+pub(crate) struct WholeWordValues(BTreeSet<Identity>);
+impl WholeWordValues {
+    /// Those of `workflow`, less what `given`, the values its run is named, holds.
+    pub(crate) fn new(workflow: &ValidatedWorkflow, given: &[KnownValue]) -> Self {
+        let (whole, anywhere): (Vec<_>, Vec<_>) = workflow
+            .listed()
+            .chain(given)
+            .partition(|value| value.placement == Placement::WholeWords);
+        let itself = |values: &[&KnownValue]| -> BTreeSet<Identity> {
+            let reals = values.iter().map(|value| value.real().trim());
+            reals.map(forms::primary_identity).collect()
+        };
+        let words = |values: &[&KnownValue]| -> BTreeSet<Identity> {
+            let words = values
+                .iter()
+                .flat_map(|value| replace::name_words(value.real()));
+            words.map(|word| forms::primary_identity(&word)).collect()
+        };
+        let mut only = itself(&whole);
+        only.extend(&words(&whole) - &words(&anywhere));
+        Self(&only - &itself(&anywhere))
+    }
+    pub(crate) fn placement(&self, real: &str) -> Placement {
+        if self.0.contains(&forms::primary_identity(real)) {
+            Placement::WholeWords
+        } else {
+            Placement::Anywhere
+        }
+    }
+    /// `real`, an original of a replacement map, as a known value.
+    pub(crate) fn known(&self, real: &str) -> Option<KnownValue> {
+        KnownValue::new(real.to_owned(), self.placement(real))
     }
 }
 /// The text a step asks to be written in place of a finding; never blank.
@@ -148,12 +200,6 @@ impl Mode {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KnownValuesSettings {
-    #[serde(default)]
-    forms: Forms,
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FieldsSettings {
@@ -209,6 +255,9 @@ enum Detector {
     Patterns(Patterns),
     KnownValues {
         forms: Forms,
+        placement: Placement,
+        /// The step's own list; without one, it checks the values the run is given.
+        list: Option<Vec<KnownValue>>,
     },
     PrivateTerms,
     Spoken,
@@ -303,6 +352,18 @@ pub(crate) struct ValidatedWorkflow {
     steps: BTreeMap<StepId, GraphStep>,
     pub(crate) rules: BTreeMap<Label, Rule>,
 }
+impl ValidatedWorkflow {
+    /// Every value its steps list for themselves.
+    pub(crate) fn listed(&self) -> impl Iterator<Item = &KnownValue> {
+        self.steps
+            .values()
+            .filter_map(|step| match &step.detector {
+                Detector::KnownValues { list, .. } => list.as_ref(),
+                _ => None,
+            })
+            .flatten()
+    }
+}
 
 fn load_workflow(root: &Path, path: Option<&Path>) -> Result<Workflow> {
     if let Some(path) = path {
@@ -381,10 +442,17 @@ fn validate(root: &Path, settings: &Settings, wire: &Workflow) -> Result<Validat
         let detector = match reference.name.as_ref() {
             "patterns" => builtin(Detector::Patterns(Patterns::parse(&step.settings)?))?,
             "known-values" => {
-                let parsed: KnownValuesSettings =
-                    settings_as(step).context("known-values accepts only with: {forms: true}")?;
+                let parsed: KnownValuesSettings = settings_as(step).context(
+                    "known-values accepts only with: {forms: true, whole_words: true, file: PATH}",
+                )?;
+                let placement = parsed.whole_words;
                 builtin(Detector::KnownValues {
                     forms: parsed.forms,
+                    placement,
+                    list: parsed
+                        .file
+                        .map(|file| read_known_values(&root.join(file), placement))
+                        .transpose()?,
                 })?
             }
             "privateterms" => {
@@ -663,7 +731,7 @@ fn private_matcher(root: &Path, settings: &Settings) -> Result<privateterms::Mat
 /// Every known value in every input, each value compiled and each input normalized once.
 fn known_value_hits(
     inputs: &[Input],
-    values: &[String],
+    known: &[KnownValue],
     plugin: &crate::PluginName,
 ) -> Result<Vec<Finding>> {
     let mut findings = Vec::new();
@@ -671,9 +739,9 @@ fn known_value_hits(
         return Ok(findings);
     }
     let label = Label::try_from("KNOWN_VALUE".to_owned())?;
-    let matchers = values
+    let matchers = known
         .iter()
-        .map(|value| ValueMatcher::new(value))
+        .map(|value| ValueMatcher::new(value.real(), value.placement))
         .collect::<Result<Vec<_>>>()?;
     for input in inputs {
         let text = NormalizedText::of(&input.text);
@@ -697,19 +765,17 @@ fn known_form_hits(
     let label = Label::try_from("KNOWN_VALUE".to_owned())?;
     let matchers = known
         .iter()
-        .map(|value| forms::Matcher::new(value.real(), None))
+        .map(KnownValue::matcher)
         .collect::<Result<Vec<_>>>()?;
     for input in inputs {
         let folded = forms::fold(&input.text);
         for matcher in &matchers {
             for hit in matcher.hits(&input.text, &folded)? {
-                findings.push(crate::matching::finding(
+                findings.push(crate::matching::finding_at(
                     input,
-                    input.text[..hit.start].chars().count(),
-                    input.text[..hit.end].chars().count(),
+                    hit.start..hit.end,
                     &label,
                     plugin,
-                    1.0,
                 ));
             }
         }
@@ -726,8 +792,7 @@ fn known_hits(
     if forms == Forms::Every {
         known_form_hits(inputs, known, plugin)
     } else {
-        let values: Vec<String> = known.iter().map(|k| k.real().to_owned()).collect();
-        known_value_hits(inputs, &values, plugin)
+        known_value_hits(inputs, known, plugin)
     }
 }
 
@@ -761,11 +826,32 @@ fn run_step(
     };
     let name = || step.uses.parse::<DetectorReference>().map(|r| r.name);
     match &step.detector {
-        Detector::KnownValues { forms } => {
-            return Ok(known_hits(inputs, known, &name()?, mode.forms(*forms))?
-                .into_iter()
-                .map(Detected::from)
-                .collect());
+        Detector::KnownValues {
+            forms,
+            placement,
+            list,
+        } => {
+            let forms = mode.forms(*forms);
+            let whole_words: Vec<KnownValue>;
+            let values = match (list, placement) {
+                (Some(list), _) => list,
+                (None, Placement::Anywhere) => known,
+                (None, Placement::WholeWords) => {
+                    let placed = |value: &KnownValue| KnownValue {
+                        placement: Placement::WholeWords,
+                        ..value.clone()
+                    };
+                    whole_words = known.iter().map(placed).collect();
+                    &whole_words
+                }
+            };
+            let mut found = known_hits(inputs, values, &name()?, forms)?;
+            // As `execute` finds the values the run is given, which every form leaves out in
+            // part: a value written inside a word, or a date as `20240305`.
+            if mode == Mode::Scan && forms == Forms::Every && list.is_some() {
+                found.extend(known_hits(inputs, values, &name()?, Forms::Written)?);
+            }
+            return Ok(found.into_iter().map(Detected::from).collect());
         }
         Detector::Patterns(patterns) => {
             for input in inputs {
@@ -1063,17 +1149,14 @@ pub fn scan(
     let ignores = read_ignores(&settings.path(crate::config::SettingKey::IgnoresPath, root))?;
     let mut known = Vec::new();
     for path in &options.known_values {
-        known.extend(
-            std::fs::read_to_string(root.join(path))?
-                .lines()
-                .filter_map(|real| KnownValue::new(real.to_owned())),
-        );
+        known.extend(read_known_values(&root.join(path), Placement::Anywhere)?);
     }
     let maps = read_maps(root, &options.replacement_maps)?;
+    let whole_words = WholeWordValues::new(&workflow, &known);
     known.extend(
         maps.iter()
-            .flat_map(|map| map.keys().cloned())
-            .filter_map(KnownValue::new),
+            .flat_map(|map| map.keys())
+            .filter_map(|real| whole_words.known(real)),
     );
     let detected = execute(
         root,
@@ -1086,6 +1169,7 @@ pub fn scan(
     )?;
     let identities = known
         .iter()
+        .chain(workflow.listed())
         .map(|k| forms::primary_identity(k.real()))
         .collect();
     let detected = without_kept(&workflow, detected, &identities);

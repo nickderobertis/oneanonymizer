@@ -1,9 +1,11 @@
 //! Versioned formats shared by plugin authors and workflow consumers.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::{words::Placement, workflow::Forms};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -69,6 +71,7 @@ pub enum ReplaceRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = known_values_step_schema)]
 pub struct Step {
     // llmlint: ignore[invalid_states_unrepresentable] Step.uses and needs are schema-1 wire references; validation resolves and checks the whole graph before execution. (a109/a110)
     pub uses: String,
@@ -79,6 +82,39 @@ pub struct Step {
     pub needs: Vec<String>,
     #[serde(default)]
     pub policy: Policy,
+}
+
+/// A `known-values` step's settings.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct KnownValuesSettings {
+    /// Also find each value in every other form it can be written in.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub(crate) forms: Forms,
+    /// Find this step's values only where they neither start nor end inside a word.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub(crate) whole_words: Placement,
+    /// This step's own list, one value a line, from the repository root; without it, the step
+    /// checks the values the run is given.
+    #[serde(default)]
+    pub(crate) file: Option<PathBuf>,
+}
+
+/// Add the settings a step that uses `known-values` accepts.
+fn known_values_step_schema(schema: &mut schemars::Schema) {
+    let mut settings = schemars::schema_for!(KnownValuesSettings);
+    settings.remove("$schema");
+    settings.remove("title");
+    schema.insert(
+        "if".into(),
+        serde_json::json!({"properties": {"uses": {"const": "known-values"}}}),
+    );
+    schema.insert(
+        "then".into(),
+        serde_json::json!({"properties": {"with": settings}}),
+    );
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]

@@ -2,6 +2,7 @@
 use crate::{
     forms::{self, Kind},
     matching::normalized,
+    words::Placement,
 };
 use std::collections::{BTreeSet, HashSet};
 
@@ -29,14 +30,16 @@ fn lone_letter(text: &str) -> bool {
 #[derive(Default)]
 pub(crate) struct RealTexts {
     texts: HashSet<String>,
+    /// Those of values that count only as whole words.
+    whole_words: HashSet<String>,
     /// How many characters the texts have.
     lengths: BTreeSet<usize>,
 }
 impl RealTexts {
     pub(crate) fn len(&self) -> usize {
-        self.texts.len()
+        self.texts.len() + self.whole_words.len()
     }
-    pub(crate) fn insert(&mut self, real: &str) {
+    pub(crate) fn insert(&mut self, real: &str, placement: Placement) {
         let mut texts = vec![normalized(real)];
         texts.extend(forms::writings(real));
         if let Kind::Date(date) = forms::analyze(real).0 {
@@ -56,7 +59,10 @@ impl RealTexts {
         texts.extend(real.trim().lines().next().map(normalized));
         for text in texts.into_iter().filter(|text| !text.is_empty()) {
             self.lengths.insert(text.chars().count());
-            self.texts.insert(text);
+            match placement {
+                Placement::Anywhere => self.texts.insert(text),
+                Placement::WholeWords => self.whole_words.insert(text),
+            };
         }
     }
     /// Whether `fake`, as held or in another form the library writes it, holds a real value.
@@ -123,10 +129,12 @@ impl RealTexts {
                 .map_while(|length| bounds.get(first + length))
                 .any(|&end| {
                     let part = &text[start..end];
-                    if !self.texts.contains(part) || !counts(part) {
+                    let whole = !inside && !word(text[end..].chars().next());
+                    let known =
+                        self.texts.contains(part) || (whole && self.whole_words.contains(part));
+                    if !known || !counts(part) {
                         return false;
                     }
-                    let whole = !inside && !word(text[end..].chars().next());
                     // A lone letter stands in nearly every word, so it is a value, an
                     // initial, only by itself.
                     match writing {

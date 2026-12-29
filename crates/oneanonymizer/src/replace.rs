@@ -7,8 +7,10 @@ use crate::{
     real_texts::{FAKE_EMAIL_DOMAIN, RealTexts},
     spoken::{self, Said},
     structured::{self, Format},
-    words,
-    workflow::{self, Detected, Extent, KnownValue, Mode, Origin, Rule, ValidatedWorkflow},
+    words::{self, Placement},
+    workflow::{
+        self, Detected, Extent, KnownValue, Mode, Origin, Rule, ValidatedWorkflow, WholeWordValues,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -507,10 +509,15 @@ struct Book<'a> {
     /// Each key that shares its fake with a real value this run drew one for, mostly that
     /// value's earlier fake, and that value.
     sharing: BTreeMap<String, String>,
+    whole_words: WholeWordValues,
     rng: Rng,
 }
 impl<'a> Book<'a> {
-    fn new(entries: ReplacementMap, workflow: &ValidatedWorkflow) -> Self {
+    fn new(
+        entries: ReplacementMap,
+        workflow: &ValidatedWorkflow,
+        whole_words: WholeWordValues,
+    ) -> Self {
         let tokens = workflow.rules.values().filter_map(|rule| match rule {
             Rule::Token(token) => Some(token.as_str().to_owned()),
             _ => None,
@@ -528,6 +535,7 @@ impl<'a> Book<'a> {
             drawn: BTreeMap::new(),
             rejected: BTreeSet::new(),
             entries: ReplacementMap::new(),
+            whole_words,
             rng: Rng::new(),
         };
         for (real, fake) in entries {
@@ -538,7 +546,7 @@ impl<'a> Book<'a> {
     fn known(&self) -> Vec<KnownValue> {
         self.entries
             .keys()
-            .filter_map(|real| KnownValue::new(real.clone()))
+            .filter_map(|real| self.whole_words.known(real))
             .collect()
     }
     fn real_identities(&self) -> BTreeSet<Identity> {
@@ -580,7 +588,8 @@ impl<'a> Book<'a> {
     fn insert(&mut self, real: String, fake: String) {
         self.forget(&real);
         self.reals.extend(forms::identities(&real));
-        self.real_texts.insert(&real);
+        self.real_texts
+            .insert(&real, self.whole_words.placement(&real));
         self.by_identity
             .entry(forms::primary_identity(&real))
             .or_default()
@@ -1043,10 +1052,7 @@ impl<'a> Book<'a> {
         Ok(false)
     }
     fn real_matchers(&self) -> Result<Vec<forms::Matcher>> {
-        self.entries
-            .keys()
-            .map(|real| forms::Matcher::new(real, None))
-            .collect()
+        self.known().iter().map(KnownValue::matcher).collect()
     }
     /// Draw `real` another fake, never one rejected before, with every fake that shares a drawn
     /// word with it. Gives the real values redrawn: none when this run did not draw the fake or
@@ -1151,7 +1157,7 @@ fn spelled_word(value: &str) -> Option<String> {
 }
 
 /// The words of the name `value` whose fakes make up its own.
-fn name_words(value: &str) -> Vec<String> {
+pub(crate) fn name_words(value: &str) -> Vec<String> {
     if let Some(word) = spelled_word(value) {
         return vec![word];
     }
@@ -1170,35 +1176,24 @@ fn reads_as(fake: &str, form: Form, said: Option<Said>) -> bool {
     !matches!(form, Form::PhoneSpoken | Form::DigitsSpoken) || spoken::reads_whole(fake, said)
 }
 
-/// Give each real value in `paths` that the documents hold, in any form, a fake of its kind
+/// Give each of the `known` real values that the documents hold, in any form, a fake of its kind
 /// unless the map already has one, every one of them counted real first.
 fn record_known<'a>(
-    root: &Path,
     book: &mut Book<'a>,
     documents: &'a [Document],
-    paths: &[PathBuf],
+    known: &[&KnownValue],
 ) -> Result<()> {
-    let mut known = Vec::new();
-    for path in paths {
-        let path = root.join(path);
-        known.extend(
-            std::fs::read_to_string(&path)
-                .with_context(|| format!("reading known values {}", path.display()))?
-                .lines()
-                .filter_map(|real| KnownValue::new(real.trim().to_owned())),
-        );
-    }
-    for value in &known {
-        book.reals.extend(forms::identities(value.real()));
+    for value in known {
+        book.reals.extend(forms::identities(value.real().trim()));
     }
     let folded: Vec<String> = documents.iter().map(|d| forms::fold(&d.text)).collect();
     let mut found: Vec<(&str, Vec<Aloud>)> = Vec::new();
-    for value in &known {
-        let real = value.real();
+    for value in known {
+        let real = value.real().trim();
         if book.lookup(real).is_some() {
             continue;
         }
-        let matcher = forms::Matcher::new(real, None)?;
+        let matcher = value.matcher()?;
         let mut written = false;
         let mut aloud = Vec::new();
         for (document, folded) in documents.iter().zip(&folded) {
@@ -1221,9 +1216,9 @@ fn record_known<'a>(
     } else {
         known
             .iter()
-            .map(KnownValue::real)
-            .chain(book.entries.keys().map(String::as_str))
-            .map(|real| forms::Matcher::new(real, None))
+            .copied()
+            .chain(&book.known())
+            .map(KnownValue::matcher)
             .collect::<Result<Vec<_>>>()?
     };
     for (real, aloud) in found {
@@ -1620,7 +1615,8 @@ fn decide<'a>(
             .collect();
         values
             .into_iter()
-            .map(|real| forms::Matcher::new(real, None))
+            .filter_map(|real| book.whole_words.known(real))
+            .map(|value| value.matcher())
             .collect::<Result<Vec<_>>>()?
     } else {
         Vec::new()
@@ -1711,7 +1707,8 @@ fn rewrite(plan: &Plan, book: &Book, documents: &[Document]) -> Result<Rewrite> 
     }
     let folded: Vec<String> = documents.iter().map(|d| forms::fold(&d.text)).collect();
     for (real, fake) in &book.entries {
-        let matcher = forms::Matcher::new(real, Some(fake))?;
+        let matcher =
+            forms::Matcher::new(real, Some(fake))?.placed(book.whole_words.placement(real));
         for (number, document) in documents.iter().enumerate() {
             for hit in matcher.hits(&document.text, &folded[number])? {
                 let original = &document.text[hit.start..hit.end];
@@ -1958,9 +1955,18 @@ pub fn replace(
     };
     let before = entries.clone();
     let (detected, again);
-    let mut book = Book::new(entries, &workflow);
+    let mut given = Vec::new();
+    for path in &options.known_values {
+        given.extend(workflow::read_known_values(
+            &root.join(path),
+            Placement::Anywhere,
+        )?);
+    }
+    let whole_words = WholeWordValues::new(&workflow, &given);
+    let mut book = Book::new(entries, &workflow, whole_words);
     let documents = read_documents(root, options)?;
-    record_known(root, &mut book, &documents, &options.known_values)?;
+    let known: Vec<&KnownValue> = given.iter().chain(workflow.listed()).collect();
+    record_known(&mut book, &documents, &known)?;
     book.settle()?;
     if let Some(map) = &map_path {
         let map = std::fs::canonicalize(map).unwrap_or_else(|_| map.clone());

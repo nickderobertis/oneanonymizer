@@ -1,5 +1,10 @@
 //! Normalized matching keeps original character coordinates through transformations.
-use crate::{Finding, Input, PluginName, domain::Label, workflow::Origin};
+use crate::{
+    Finding, Input, PluginName,
+    domain::Label,
+    words::{self, Placement},
+    workflow::Origin,
+};
 use anyhow::{Context, Result, ensure};
 use jiff::civil::Date;
 use regex::Regex;
@@ -107,6 +112,23 @@ pub(crate) fn finding(
     }
 }
 
+/// The finding of the bytes `range` of `input`, certain.
+pub(crate) fn finding_at(
+    input: &Input,
+    range: std::ops::Range<usize>,
+    label: &Label,
+    plugin: &PluginName,
+) -> Finding {
+    finding(
+        input,
+        input.text[..range.start].chars().count(),
+        input.text[..range.end].chars().count(),
+        label,
+        plugin,
+        1.0,
+    )
+}
+
 /// Each match of `regex`, or only what its group named `value` captures when it has one.
 fn regex_hits(input: &Input, regex: &Regex, label: &Label, plugin: &PluginName) -> Vec<Finding> {
     let grouped = regex.capture_names().any(|name| name == Some("value"));
@@ -114,16 +136,7 @@ fn regex_hits(input: &Input, regex: &Regex, label: &Label, plugin: &PluginName) 
         .captures_iter(&input.text)
         .filter_map(|c| if grouped { c.name("value") } else { c.get(0) })
         .filter(|m| !grouped || !m.is_empty())
-        .map(|m| {
-            finding(
-                input,
-                input.text[..m.start()].chars().count(),
-                input.text[..m.end()].chars().count(),
-                label,
-                plugin,
-                1.0,
-            )
-        })
+        .map(|m| finding_at(input, m.range(), label, plugin))
         .collect()
 }
 
@@ -131,22 +144,37 @@ fn regex_hits(input: &Input, regex: &Regex, label: &Label, plugin: &PluginName) 
 pub(crate) struct NormalizedText {
     text: String,
     positions: Vec<std::ops::Range<usize>>,
+    /// The byte each character of the original starts at, and its length, read on first use.
+    bytes: std::cell::OnceCell<Vec<usize>>,
 }
 impl NormalizedText {
     pub(crate) fn of(text: &str) -> Self {
         let (text, positions) = mapped(text);
-        Self { text, positions }
+        Self {
+            text,
+            positions,
+            bytes: std::cell::OnceCell::new(),
+        }
+    }
+    /// Whether the characters `range` of `original`, the text this normalizes, stand alone.
+    fn stands_alone(&self, original: &str, range: &std::ops::Range<usize>) -> bool {
+        let bytes = self.bytes.get_or_init(|| {
+            let starts = original.char_indices().map(|(at, _)| at);
+            starts.chain([original.len()]).collect()
+        });
+        words::stands_alone(original, &(bytes[range.start]..bytes[range.end]))
     }
 }
 
 /// One blocked value compiled once: its normalized form and every written variant.
 pub(crate) struct ValueMatcher {
+    placement: Placement,
     key: String,
     variants: Vec<Regex>,
     parts: Vec<ValueMatcher>,
 }
 impl ValueMatcher {
-    pub(crate) fn new(value: &str) -> Result<Self> {
+    pub(crate) fn new(value: &str, placement: Placement) -> Result<Self> {
         let key = normalized(value);
         ensure!(!key.is_empty(), "blocked values must not be empty");
         let mut variants = Vec::new();
@@ -212,12 +240,13 @@ impl ValueMatcher {
         if value.chars().next().is_some_and(|c| c.is_ascii_digit())
             && let Some((street, _)) = value.split_once(',')
         {
-            parts.push(Self::new(street)?);
+            parts.push(Self::new(street, placement)?);
         }
         if value.lines().count() > 1 {
-            parts.push(Self::new(value.lines().next().unwrap_or(value))?);
+            parts.push(Self::new(value.lines().next().unwrap_or(value), placement)?);
         }
         Ok(Self {
+            placement,
             key,
             variants,
             parts,
@@ -232,27 +261,41 @@ impl ValueMatcher {
         plugin: &PluginName,
         findings: &mut Vec<Finding>,
     ) -> Result<()> {
-        for (start, _) in text.text.match_indices(&self.key) {
+        let first = self.key.chars().next().map_or(1, char::len_utf8);
+        let mut from = 0;
+        while let Some(at) = text.text[from..].find(&self.key) {
+            let start = from + at;
             let spans = &text.positions[start..start + self.key.len()];
-            findings.push(finding(
-                input,
-                spans
-                    .iter()
-                    .map(|span| span.start)
-                    .min()
-                    .context("normalized match has no source")?,
-                spans
+            let source = spans
+                .iter()
+                .map(|span| span.start)
+                .min()
+                .context("normalized match has no source")?
+                ..spans
                     .iter()
                     .map(|span| span.end)
                     .max()
-                    .context("normalized match has no source")?,
-                label,
-                plugin,
-                1.0,
-            ));
+                    .context("normalized match has no source")?;
+            if self.placement == Placement::WholeWords && !text.stands_alone(&input.text, &source) {
+                // The next occurrence may start within this one.
+                from = start + first;
+                continue;
+            }
+            from = start + self.key.len();
+            findings.push(finding(input, source.start, source.end, label, plugin, 1.0));
         }
         for variant in &self.variants {
-            findings.extend(regex_hits(input, variant, label, plugin));
+            match self.placement {
+                Placement::Anywhere => findings.extend(regex_hits(input, variant, label, plugin)),
+                Placement::WholeWords => {
+                    let alone = words::standing_alone(variant, &input.text);
+                    findings.extend(
+                        alone
+                            .into_iter()
+                            .map(|found| finding_at(input, found, label, plugin)),
+                    );
+                }
+            }
         }
         for part in &self.parts {
             part.collect(input, text, label, plugin, findings)?;
@@ -282,7 +325,12 @@ pub(crate) fn normalized_value_hits(
     label: &Label,
     plugin: &PluginName,
 ) -> Result<Vec<Finding>> {
-    ValueMatcher::new(value)?.hits(input, &NormalizedText::of(&input.text), label, plugin)
+    ValueMatcher::new(value, Placement::Anywhere)?.hits(
+        input,
+        &NormalizedText::of(&input.text),
+        label,
+        plugin,
+    )
 }
 
 #[derive(Deserialize)]
