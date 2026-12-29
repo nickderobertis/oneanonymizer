@@ -4500,6 +4500,30 @@ fn replacements_are_listed_only_when_asked_for() {
         assert!(validator.is_valid(&record["replacement"]), "{record}");
     }
 
+    // Values of one plain YAML scalar, which its new text makes a quoted one, are each listed
+    // as written before escaping, though the summary counts the scalar as one place.
+    let workflow = repo
+        .read("workflow.yaml")
+        .replace("Bluebell", "Harebell")
+        .replace("Foxglove", r#"Fox: \"glove\""#);
+    repo.write("workflow.yaml", &workflow);
+    repo.write("quoted.yaml", "at: Harebell by Odile\n");
+    let out = run_json(&repo, "replace", &asked, &["quoted.yaml"]);
+    assert_exit(&out, 0);
+    assert_eq!(
+        repo.read("quoted.yaml"),
+        format!("at: \"Fox: \\\"glove\\\" by {odile}\"\n")
+    );
+    let printed = printed(&out);
+    let of = |row: &Value| {
+        let record = &row["replacement"];
+        json!([record["line"], record["original"], record["fake"]])
+    };
+    assert_eq!(printed.len(), 3, "{printed:?}");
+    assert_eq!(of(&printed[0]), json!([1, "Harebell", "Fox: \"glove\""]));
+    assert_eq!(of(&printed[1]), json!([1, "Odile", odile]));
+    assert_eq!(printed[2]["summary"]["replaced"], 1);
+
     // Text output is for people, so the list is refused beside it before anything is written.
     write();
     let before = repo.snapshot(&paths);

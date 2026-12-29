@@ -289,6 +289,7 @@ fn pieces_of_words_are_found_and_replaced_as_whole_words() {
     );
 }
 
+// llmlint: ignore-block[e2e_not_mocked] Aligning is judged on exact findings a model gives only by chance, so a real plugin process reports them; e2e/stanford drives the real model over the same texts.
 #[test]
 fn a_word_finding_is_one_finding_a_line_without_its_outer_punctuation() {
     let repo = Repo::new();
@@ -378,6 +379,7 @@ fn pieces_of_a_dotted_number_are_one_finding_on_all_of_it() {
     repo.workflow(&json!([piece("DATE", "0\\.(?P<piece>80)")]), json!({}));
     assert_eq!(repo.scan("note.txt"), pairs(&[("DATE", "80")]));
 }
+// llmlint: ignore-end[e2e_not_mocked]
 
 #[test]
 fn joined_pieces_take_the_surer_label_and_stop_at_a_line_or_another_word() {
