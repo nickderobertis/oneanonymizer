@@ -99,12 +99,14 @@ known value's finding has the label `KNOWN_VALUE` and the plugin `known-values`.
 `known: true`, no entry silences a value from `--known-values`, a `known-values` step or a
 replacement map. Beside a `pattern` it is refused, with an error that names the entry.
 
-- The value is silenced in every form it is found in, such as `f a y e`, and a word or part of
-  it is silenced where it stands inside the whole value: with `Faye Cresswell` exempted, `Faye`
-  is still found on its own.
+- Exactly that value is silenced, in every form it is found in, such as `f a y e`. Another
+  known value that stands inside it is not: with only `Faye Cresswell` exempted, a known `Faye`
+  is still found and replaced there. An earlier run that replaced the name left a pair for each
+  of its words in the map, so exempt those words too to leave the whole name as written.
 - A longer value that contains it is still found and replaced whole.
-- `replace` leaves the value as written and records no pair for it, not even as a word of a
-  longer name. A pair the map already holds stays in the map and rewrites nothing.
+- `replace` leaves the value as written and records no pair for it. Replacing a longer name
+  that holds it records none for the words the two share. A pair the map already holds for the
+  value stays in the map and rewrites nothing.
 - Where a `pattern` rule replaces only its `match` group, a detector's finding is also silenced
   when that group is the value.
 

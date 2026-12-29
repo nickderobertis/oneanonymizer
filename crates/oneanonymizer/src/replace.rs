@@ -2097,7 +2097,7 @@ pub fn replace(
     let documents = read_documents(root, options)?;
     let known: Vec<&KnownValue> = given.iter().chain(workflow.listed()).collect();
     let inputs: Vec<Input> = documents.iter().map(|d| d.input(&d.text)).collect();
-    let exemptions = Exemptions::new(&ignores, &inputs)?;
+    let exemptions = Exemptions::new(&ignores);
     book.exempt = exemptions.everywhere(&inputs)?;
     record_known(&mut book, &documents, &exemptions, &known)?;
     book.settle()?;

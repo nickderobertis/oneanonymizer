@@ -1027,7 +1027,7 @@ pub(crate) fn execute(
     known: &[KnownValue],
     mode: Mode,
 ) -> Result<Vec<Detected>> {
-    let exemptions = &Exemptions::new(ignores, inputs)?;
+    let exemptions = &Exemptions::new(ignores);
     let mut completed: BTreeMap<StepId, StepFindings> = BTreeMap::new();
     let mut ancestors: BTreeMap<StepId, BTreeSet<StepId>> = BTreeMap::new();
     for layer in layers(workflow)? {

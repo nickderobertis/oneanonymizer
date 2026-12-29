@@ -4183,36 +4183,63 @@ fn an_entry_silences_a_known_value_only_when_it_says_known() {
 }
 
 #[test]
-fn an_exempted_name_is_left_whole_though_the_map_holds_its_words() {
+fn an_exempted_name_silences_no_other_known_value_inside_it() {
     let repo = Repo::new();
-    let map = [
+    let values = [
         ("Faye", "Juno"),
-        ("Cresswell", "Upton"),
         ("Faye Cresswell", "Juno Upton"),
-        ("12 Elm Street, Northfold", "[removed]"),
+        ("Faye Cresswell Ovw", "Juno Upton Ellery"),
     ];
-    let flags = Held::Map.write(&repo, &map);
-    ignore_value(&repo, "Faye Cresswell", json!({"known": true}));
-    repo.write(
-        "note.md",
-        "Faye Cresswell and Cresswell, Faye. Faye Ovw, f a y e.\n",
-    );
-    let out = Held::Map.scan(&repo, flags, &["note.md"]);
-    assert_eq!(values_in(&out), ["Faye"]);
-    assert_exit(&run_json(&repo, "replace", &MAP_FLAGS, &["note.md"]), 0);
-    assert_eq!(
-        repo.read("note.md"),
-        "Faye Cresswell and Cresswell, Faye. Juno Ovw, j u n o.\n"
-    );
-    assert_eq!(repo.map(), map_of(&map));
+    let note = "Faye Cresswell met Faye Cresswell Ovw.\n";
+    for held in [Held::KnownValues, Held::StepList, Held::Map] {
+        let flags = held.write(&repo, &values);
+        ignore_value(&repo, "Faye Cresswell", json!({"known": true}));
+        repo.write("note.md", note);
+        let out = held.scan(&repo, flags, &["note.md"]);
+        let mut found = values_in(&out);
+        found.sort();
+        // `Faye` stands in both names; the exempted one is nowhere, even in the longer one.
+        assert_eq!(found, ["Faye", "Faye", "Faye Cresswell Ovw"], "{held:?}");
 
-    // A part a scan finds of an exempted value is silenced with it.
+        let flags = [flags, &MAP_FLAGS].concat();
+        assert_exit(&run_json(&repo, "replace", &flags, &["note.md"]), 0);
+        let map = repo.map();
+        let kept = matches!(held, Held::Map);
+        assert_eq!(map.contains_key("Faye Cresswell"), kept, "{held:?}");
+        assert!(!map.contains_key("Cresswell"), "{held:?}: {map:?}");
+        let expected = format!(
+            "{} Cresswell met {}.\n",
+            map["Faye"], map["Faye Cresswell Ovw"]
+        );
+        assert_eq!(repo.read("note.md"), expected, "{held:?}");
+        assert_exit(&run_json(&repo, "scan", &flags, &["note.md"]), 0);
+    }
+
+    // Where no word of it is known, the exempted name is left as written beside the longer one,
+    // whose replacement records no pair for the words the two share.
+    let flags = [Held::KnownValues.write(&repo, &values[1..]), &MAP_FLAGS].concat();
+    repo.write("note.md", note);
+    assert_exit(&run_json(&repo, "replace", &flags, &["note.md"]), 0);
+    let map = repo.map();
+    assert_eq!(
+        map.keys().collect::<Vec<_>>(),
+        ["Faye Cresswell Ovw", "Ovw"]
+    );
+    let expected = format!("Faye Cresswell met {}.\n", map["Faye Cresswell Ovw"]);
+    assert_eq!(repo.read("note.md"), expected);
+    assert_exit(&run_json(&repo, "scan", &flags, &["note.md"]), 0);
+}
+
+#[test]
+fn a_part_found_of_an_exempted_address_is_silenced_with_it() {
+    let repo = Repo::new();
+    let flags = Held::KnownValues.write(&repo, &[("12 Elm Street, Northfold", "")]);
     ignore_value(&repo, "12 Elm Street, Northfold", json!({"known": true}));
     repo.write(
         "note.md",
         "At 12 Elm Street, Northfold, or 12 Elm Street.\n",
     );
-    assert_exit(&Held::Map.scan(&repo, flags, &["note.md"]), 0);
+    assert_exit(&Held::KnownValues.scan(&repo, flags, &["note.md"]), 0);
 }
 
 #[test]

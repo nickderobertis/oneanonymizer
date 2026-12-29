@@ -1,83 +1,65 @@
 //! Values a reviewer exempted with `known: true`, silenced even where they are known as real.
 use crate::{
-    Finding, Ignore, IgnoreFile, IgnoreMatcher, Input,
-    forms::{self, Form, Identity},
+    Ignore, IgnoreFile, IgnoreMatcher, Input,
+    forms::{self, Identity},
     matching::normalized,
+    replace,
     workflow::{self, Detected},
 };
 use anyhow::Result;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
-};
+use std::collections::BTreeSet;
 
-/// One `known: true` entry, and where each input it was read for writes its value.
+/// One `known: true` entry and the value it names.
 struct Exemption<'a> {
     entry: &'a Ignore,
     text: String,
     identity: Identity,
-    /// The characters each place covers, by source and line.
-    places: BTreeMap<(String, Option<usize>), Vec<Range<usize>>>,
+    /// The words of the value, normalized, when it is a name.
+    words: Vec<String>,
 }
 impl Exemption<'_> {
     fn is(&self, value: &str) -> bool {
         normalized(value) == self.text || forms::primary_identity(value) == self.identity
     }
-    /// Whether `finding` lies within a place that writes the value: a word of an exempted name
-    /// may be a known value itself, and rewriting it there would change the name.
-    fn holds(&self, finding: &Finding) -> bool {
-        self.places
-            .get(&(finding.source.clone(), finding.line))
-            .is_some_and(|places| {
-                places
-                    .iter()
-                    .any(|place| place.start <= finding.start && finding.end <= place.end)
-            })
+    /// Whether `words`, a name's, hold this value's as part of a longer name.
+    fn within(&self, words: &[String]) -> bool {
+        !self.words.is_empty()
+            && self.words.len() < words.len()
+            && words
+                .windows(self.words.len())
+                .any(|part| *part == self.words)
     }
 }
 
-/// The `known: true` entries of an ignore file, read for the inputs of one scan.
+/// The `known: true` entries of an ignore file.
 pub(crate) struct Exemptions<'a>(Vec<Exemption<'a>>);
 impl<'a> Exemptions<'a> {
-    pub(crate) fn new(ignores: &'a IgnoreFile, inputs: &[Input]) -> Result<Self> {
-        let mut exemptions = Vec::new();
-        for entry in &ignores.ignores {
+    pub(crate) fn new(ignores: &'a IgnoreFile) -> Self {
+        let exemptions = ignores.ignores.iter().filter_map(|entry| {
             let IgnoreMatcher::Value { value, known: true } = &entry.matcher else {
-                continue;
+                return None;
             };
-            let matcher = forms::Matcher::new(value, None)?;
-            let mut places = BTreeMap::new();
-            for input in inputs {
-                let count = |end: usize| input.text[..end].chars().count();
-                let hits = matcher.hits(&input.text, &forms::fold(&input.text))?;
-                // One word of a name spelled out is not the name.
-                let whole = hits
-                    .iter()
-                    .filter(|hit| !matches!(hit.form, Form::SpelledWord(_)));
-                places.insert(
-                    (input.source.as_str().into_owned(), input.line),
-                    whole.map(|hit| count(hit.start)..count(hit.end)).collect(),
-                );
-            }
-            exemptions.push(Exemption {
+            Some(Exemption {
                 entry,
                 text: normalized(value),
                 identity: forms::primary_identity(value),
-                places,
-            });
-        }
-        Ok(Self(exemptions))
+                words: replace::name_words(value)
+                    .iter()
+                    .map(|word| normalized(word))
+                    .collect(),
+            })
+        });
+        Self(exemptions.collect())
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
     /// Whether an entry whose selectors cover `d` exempts it: `d` is the entry's value in any
-    /// form, was found as that value, or lies within it.
+    /// form, or was found as that value. Another value that stands inside it is not.
     pub(crate) fn silence(&self, d: &Detected) -> Result<bool> {
         for exemption in &self.0 {
             let exempted = d.known.as_ref().is_some_and(|real| exemption.is(real))
-                || exemption.is(&d.finding.value)
-                || exemption.holds(&d.finding);
+                || exemption.is(&d.finding.value);
             if exempted && workflow::covers(exemption.entry, &d.finding)? {
                 return Ok(true);
             }
@@ -99,10 +81,13 @@ impl<'a> Exemptions<'a> {
         }
         Ok(exempt)
     }
-    /// Whether an entry exempts `value` itself wherever `d` was found, as a finding like `d` or
-    /// as a known value.
-    fn exempt_beside(&self, value: &str, d: &Detected) -> Result<bool> {
-        for exemption in self.0.iter().filter(|exemption| exemption.is(value)) {
+    /// Whether an entry exempts `word`, one of the `name` that `d` is, or a shorter name in
+    /// `name` that holds it, wherever `d` was found, as a finding like `d` or as a known value.
+    fn exempt_beside(&self, word: &str, name: &[String], d: &Detected) -> Result<bool> {
+        for exemption in self.0.iter().filter(|exemption| {
+            exemption.is(word)
+                || (exemption.within(name) && exemption.words.contains(&normalized(word)))
+        }) {
             let known = workflow::as_known(d.finding.clone());
             if workflow::covers(exemption.entry, &d.finding)?
                 || workflow::covers(exemption.entry, &known)?
@@ -113,7 +98,8 @@ impl<'a> Exemptions<'a> {
         Ok(false)
     }
     /// The words of the names `found` that an entry exempts beside every one that holds them.
-    /// The map records each word of a name it replaces as a real value; these it must not.
+    /// The map records each word of a name it replaces as a real value; these it must not, or
+    /// their pairs would rewrite the exempted value.
     pub(crate) fn exempt_words<'d>(
         &self,
         found: impl Iterator<Item = &'d Detected>,
@@ -125,9 +111,11 @@ impl<'a> Exemptions<'a> {
         }
         let mut recorded = BTreeSet::new();
         for d in found {
-            for word in words(d) {
-                let identity = forms::primary_identity(&word);
-                if self.exempt_beside(&word, d)? {
+            let name = words(d);
+            let folded: Vec<String> = name.iter().map(|word| normalized(word)).collect();
+            for word in &name {
+                let identity = forms::primary_identity(word);
+                if self.exempt_beside(word, &folded, d)? {
                     exempt.insert(identity);
                 } else {
                     recorded.insert(identity);
