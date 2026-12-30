@@ -42,6 +42,7 @@
         }
       ],
       "cache": true,
+      "$comment-inputs": "llmlint: ignore-block[binary_e2e_is_its_own_crate] The figures are of the review sources, so a change of those alone must measure again, and no other change of the library pays for 300 MB of history. The platform is there because Linux alone records.",
       "inputs": [
         "default",
         "{workspaceRoot}/crates/oneanonymizer/src/review.rs",
@@ -52,11 +53,11 @@
           "runtime": "node -p process.platform"
         }
       ],
+      "$comment-inputs-end": "llmlint: ignore-end[binary_e2e_is_its_own_crate]",
       "outputs": [
         "{workspaceRoot}/dist/telemetry/review-scale.json"
       ],
-      "$comment-end": "llmlint: ignore-end[coverage_combined_across_crates]",
-      "$comment-inputs": "Only what the figures are of, so no other change of the library pays for 300 MB of history. The platform is there because Linux alone records."
+      "$comment-end": "llmlint: ignore-end[coverage_combined_across_crates]"
     },
     "budgets-host": {
       "command": "node budgets/check-host.mjs",

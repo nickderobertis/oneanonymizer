@@ -9,9 +9,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The full id of a Git object.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub(super) struct Oid(Box<str>);
+pub struct Oid(Box<str>);
+impl std::fmt::Display for Oid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 impl TryFrom<String> for Oid {
     type Error = anyhow::Error;
     fn try_from(value: String) -> Result<Self> {

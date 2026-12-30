@@ -139,7 +139,15 @@ impl Record {
         }
     }
 
+    /// The record with every portion compared with its id.
     pub(super) fn load(path: &Path) -> Result<Self> {
+        let record = Self::load_to_read(path)?;
+        record.are_unchanged(record.portions())?;
+        Ok(record)
+    }
+
+    /// The record for a command that is about one portion, and compares that one alone.
+    pub(super) fn load_to_read(path: &Path) -> Result<Self> {
         let mut file = File::open(path).with_context(|| {
             format!(
                 "reading the record {}. Next: make it with `oneanonymizer review start`",
@@ -202,22 +210,26 @@ impl Record {
                     .all(|piece| piece.text < extension.texts.len())
         });
         ensure!(numbered && placed, "it names a path, text or part it lacks");
-        let paths: Vec<Digest> = self
-            .paths()
-            .into_iter()
-            .chain(extension.paths.clone())
-            .collect();
-        // An id is of every object, line and byte the portion names, so one that still
-        // matches names only what its texts have.
-        for portion in &extension.portions {
-            let id = portion_id(&portion.pieces, portion.words, &extension.texts, &paths)?;
+        self.extensions.push(extension);
+        Ok(())
+    }
+
+    /// Refuses portions that hold other than what they were made with. An id is of every
+    /// object, line and byte its portion names.
+    pub(super) fn are_unchanged<'a>(
+        &self,
+        portions: impl IntoIterator<Item = (&'a Extension, &'a Portion)>,
+    ) -> Result<()> {
+        let paths = self.paths();
+        for (added, portion) in portions {
+            let counts = (portion.words, portion.characters);
             ensure!(
-                id == portion.id,
-                "it changed what portion {} holds",
+                portion_id(&portion.pieces, counts, &added.texts, &paths)? == portion.id,
+                "{} changed what portion {} holds. Next: restore it, or start a new one",
+                self.path.display(),
                 portion.id
             );
         }
-        self.extensions.push(extension);
         Ok(())
     }
 
@@ -307,6 +319,8 @@ impl Record {
                 self.path.display()
             );
             current.append(&mut file, &Event::Extension(extension.clone()))?;
+            // Portions may have been marked read since this one was loaded.
+            self = current;
         }
         self.extend(extension)?;
         Ok(self)
@@ -331,9 +345,10 @@ impl Record {
         findings: Vec<ReviewFinding>,
     ) -> Result<()> {
         let (mut file, record) = Self::open_to_add(path)?;
-        let Some((_, found)) = record.portions().find(|(_, held)| held.id == *portion) else {
+        let Some((added, found)) = record.portions().find(|(_, held)| held.id == *portion) else {
             bail!("{} has no portion {portion}", path.display());
         };
+        record.are_unchanged([(added, found)])?;
         ensure!(
             words
                 .split_whitespace()
@@ -374,14 +389,14 @@ impl Record {
     }
 }
 
-/// The id of a portion with these pieces and this many check words.
+/// The id of a portion with these pieces, and this many check words and characters.
 pub(super) fn portion_id(
     pieces: &[Piece],
-    words: usize,
+    counts: (usize, usize),
     texts: &[Text],
     paths: &[Digest],
 ) -> Result<PortionId> {
-    let mut named = serde_json::to_vec(&words)?;
+    let mut named = serde_json::to_vec(&counts)?;
     for piece in pieces {
         let text = texts.get(piece.text).context("a piece without its text")?;
         let path = match text {

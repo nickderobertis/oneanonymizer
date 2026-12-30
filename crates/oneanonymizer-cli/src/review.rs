@@ -1,5 +1,5 @@
 //! The `review` commands: what they take, print and exit with.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use oneanonymizer as sdk;
 use std::{
@@ -74,27 +74,16 @@ pub struct Check {
 fn findings(path: &Path) -> Result<Vec<sdk::ReviewFinding>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let findings = text
-        .lines()
+    text.lines()
         .filter(|line| !line.trim().is_empty())
         .map(serde_json::from_str)
-        .collect::<std::result::Result<Vec<sdk::ReviewFinding>, _>>()
+        .collect::<std::result::Result<_, _>>()
         .with_context(|| {
             format!(
                 "{} is not JSON objects, one a line, each with a value, label and place",
                 path.display()
             )
-        })?;
-    ensure!(
-        findings
-            .iter()
-            .all(|found| ![&found.value, &found.label, &found.place]
-                .iter()
-                .any(|field| field.trim().is_empty())),
-        "{} has a finding without a value, a label or a place",
-        path.display()
-    );
-    Ok(findings)
+        })
 }
 
 fn describe(place: &sdk::ReviewPlace) -> String {

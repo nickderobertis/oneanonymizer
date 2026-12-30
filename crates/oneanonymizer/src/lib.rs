@@ -30,7 +30,7 @@ pub use replace::{
     replace,
 };
 pub use review::{
-    GitRange, PortionId, PortionSize, ReviewCheck, ReviewFinding, ReviewPart, ReviewPlace,
+    GitRange, Oid, PortionId, PortionSize, ReviewCheck, ReviewFinding, ReviewPart, ReviewPlace,
     ReviewStart, ReviewStarted, ReviewText, ReviewVerdict, review_check, review_done,
     review_findings, review_next, review_start,
 };

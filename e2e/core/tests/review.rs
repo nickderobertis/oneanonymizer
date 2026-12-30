@@ -1133,6 +1133,11 @@ fn no_text_prints_more_than_a_portion_and_no_value_is_cut() {
         &[&start[..], &["--portion-size", "1499"]].concat(),
         "too small to repeat 1000",
     );
+    let huge = usize::MAX.to_string();
+    h.refuse(
+        &[&start[..], &["--portion-size", &huge]].concat(),
+        "is too large",
+    );
     assert!(!h.root().join("tiny").exists());
 }
 
@@ -1433,8 +1438,18 @@ fn processes_on_two_parts_of_one_record_lose_nothing() {
         .args(["--words", &first.words.join(" ")])
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    assert!(waiting.try_wait().unwrap().is_none());
+    #[cfg(target_os = "linux")]
+    loop {
+        // The kernel lists a process that waits for a lock behind an arrow.
+        let locks = std::fs::read_to_string("/proc/locks").unwrap();
+        let pid = waiting.id().to_string();
+        let waits = |line: &str| line.contains("->") && line.split(' ').any(|word| word == pid);
+        if locks.lines().any(waits) {
+            break;
+        }
+        assert!(waiting.try_wait().unwrap().is_none(), "it did not wait");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert_eq!(h.bytes("record"), before);
     drop(held);
     assert!(waiting.wait().unwrap().success());
@@ -1527,6 +1542,18 @@ fn a_range_or_record_that_cannot_be_read_is_refused() {
         changed,
     );
     damage(&|lines| portion(lines, "words", 0.into()), &check, changed);
+    damage(
+        &|lines| portion(lines, "characters", 1.into()),
+        &next,
+        changed,
+    );
+    let blank = serde_json::json!({"done": {"portion": "0123456789abcdef",
+        "findings": [{"value": "x", "label": "", "place": "y"}]}});
+    damage(
+        &|lines| lines.push(blank.clone()),
+        &["findings", "--record", "record"],
+        "without a value, a label or a place",
+    );
     let unknown = serde_json::json!({"done": {"portion": "0123456789abcdef"}});
     damage(
         &|lines| lines.push(unknown.clone()),
@@ -1555,6 +1582,7 @@ fn a_replaced_object_hides_no_text() {
     );
 }
 
+// llmlint: ignore-block[e2e_not_mocked] The wrapper only delays the real git, which then runs with the same arguments: two commands must overlap at a known point, and nothing else can hold one there.
 /// `start` with a `git` that waits, once it is asked for the range's commits, until `go`
 /// exists, and then does all the real one does. Gives the process once it waits.
 #[cfg(unix)]
@@ -1586,6 +1614,7 @@ fn held_start(h: &History, range: &str) -> std::process::Child {
     }
     child
 }
+// llmlint: ignore-end[e2e_not_mocked]
 
 #[cfg(unix)]
 #[test]
@@ -1619,6 +1648,70 @@ fn of_two_starts_at_once_the_later_to_finish_changes_nothing() {
     assert!(left.is_empty(), "{left:?}");
     h.read("record", None);
     h.check(0, &["--record", "record"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_portion_done_while_start_adds_to_the_record_stays_done() {
+    let h = History::new();
+    let base = h.commit(&[], "base", &[(b"seed", file(""))]);
+    let one = h.commit(&[&base], "one", &[(b"a.txt", file("text a\n"))]);
+    let two = h.commit(&[&one], "two", &[(b"b.txt", file("text b\n"))]);
+    h.start("record", &base, &one, &[]);
+    let child = held_start(&h, &format!("{base}..{two}"));
+    let first = h.next("record", None).unwrap();
+    let found = r#"{"value":"Wren Halloway","label":"PATIENT","place":"a.txt"}"#;
+    std::fs::write(h.root().join("found"), found).unwrap();
+    let done = ["done", "--record", "record", "--portion", &first.id];
+    let words = first.words.join(" ");
+    h.succeed(&[&done[..], &["--words", &words, "--findings", "found"]].concat());
+    std::fs::write(h.root().join("go"), "").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let summary = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        summary.starts_with("part 1: 2 portion(s), 1 unread"),
+        "{summary}"
+    );
+    assert_eq!(
+        h.succeed(&["findings", "--record", "record"]),
+        format!("{found}\n")
+    );
+    h.read("record", None);
+    h.check(0, &["--record", "record"]);
+}
+
+#[test]
+fn the_sdk_refuses_what_the_command_cannot_ask() {
+    use oneanonymizer as sdk;
+    let h = History::new();
+    let base = h.commit(&[], "base", &[(b"seed", file(""))]);
+    let head = h.commit(&[&base], "one", &[(b"a.txt", file("text\n"))]);
+    let check = sdk::ReviewCheck {
+        records: Vec::new(),
+        part: None,
+        git_range: Some(format!("{base}..{head}").parse().unwrap()),
+    };
+    let error = sdk::review_check(h.root(), &check).unwrap_err();
+    assert!(error.to_string().contains("needs a record"), "{error}");
+
+    h.start("record", &base, &head, &[]);
+    let before = h.bytes("record");
+    let portion = h.next("record", None).unwrap();
+    let blank = sdk::ReviewFinding {
+        value: "x".into(),
+        label: String::new(),
+        place: "y".into(),
+    };
+    let error = sdk::review_done(
+        &h.root().join("record"),
+        &portion.id.parse().unwrap(),
+        &portion.words.join(" "),
+        vec![blank],
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("without a value"), "{error}");
+    assert_eq!(h.bytes("record"), before);
 }
 
 #[test]

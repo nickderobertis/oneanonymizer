@@ -10,7 +10,8 @@ mod record;
 mod text;
 
 use anyhow::{Context, Result, anyhow, ensure};
-use git::{Objects, Oid, Repository};
+pub use git::Oid;
+use git::{Objects, Repository};
 use layout::{Draft, LEAST_PORTION, Packer, Passage, path_label, print_portion};
 use range::{Counted, Holdings, Place, Range, Visit, walk};
 use record::{Division, Extension, Piece, Portion, Record, Text, portion_id, seal};
@@ -129,9 +130,22 @@ impl std::fmt::Display for PortionId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewFinding {
+    #[serde(deserialize_with = "stated")]
     pub value: String,
+    #[serde(deserialize_with = "stated")]
     pub label: String,
+    #[serde(deserialize_with = "stated")]
     pub place: String,
+}
+
+const UNSTATED: &str = "a finding is without a value, a label or a place";
+
+fn stated<'de, D: serde::Deserializer<'de>>(from: D) -> std::result::Result<String, D::Error> {
+    let field = String::deserialize(from)?;
+    if field.trim().is_empty() {
+        return Err(serde::de::Error::custom(UNSTATED));
+    }
+    Ok(field)
 }
 
 #[derive(Debug, Clone)]
@@ -184,7 +198,7 @@ pub enum ReviewText {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ReviewPlace {
     pub text: ReviewText,
-    pub commit: String,
+    pub commit: Oid,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -194,7 +208,7 @@ pub struct ReviewVerdict {
     /// Text that no given record holds.
     pub not_covered: Vec<ReviewPlace>,
     /// The path of each file that is not text, with the first commit that shows it so.
-    pub not_text: BTreeMap<String, String>,
+    pub not_text: BTreeMap<String, Oid>,
 }
 impl ReviewVerdict {
     /// 0 when everything is read, 4 when a record lacks some of the text, and otherwise 3.
@@ -461,7 +475,12 @@ impl<'a> Adding<'a> {
                 .map(|(text, span)| Piece { text, span })
                 .collect();
             portions.push(Portion {
-                id: portion_id(&pieces, draft.words, &self.texts, &self.paths)?,
+                id: portion_id(
+                    &pieces,
+                    (draft.words, draft.characters),
+                    &self.texts,
+                    &self.paths,
+                )?,
                 part,
                 characters: draft.characters,
                 words: draft.words,
@@ -531,7 +550,7 @@ pub fn review_next(
     record: &Path,
     part: Option<NonZeroUsize>,
 ) -> Result<Option<String>> {
-    let record = Record::load(record)?;
+    let record = Record::load_to_read(record)?;
     if let Some(part) = part {
         record.has_part(part.get())?;
     }
@@ -540,6 +559,7 @@ pub fn review_next(
     }) else {
         return Ok(None);
     };
+    record.are_unchanged([(added, portion)])?;
     let repository = Repository::at(root);
     let mut commits: Vec<Oid> = portion
         .pieces
@@ -588,12 +608,19 @@ pub fn review_done(
     words: &str,
     findings: Vec<ReviewFinding>,
 ) -> Result<()> {
+    ensure!(
+        findings
+            .iter()
+            .flat_map(|found| [&found.value, &found.label, &found.place])
+            .all(|field| !field.trim().is_empty()),
+        UNSTATED
+    );
     Record::finish(record, portion, words, findings)
 }
 
 /// The findings of a record, in the order they were stored.
 pub fn review_findings(record: &Path) -> Result<Vec<ReviewFinding>> {
-    Ok(Record::load(record)?.findings())
+    Ok(Record::load_to_read(record)?.findings())
 }
 
 /// The ranges to check, without one that another holds whole.
@@ -671,9 +698,7 @@ pub fn review_check(root: &Path, options: &ReviewCheck) -> Result<ReviewVerdict>
                 }
                 Ok(())
             },
-            |path, version| {
-                not_text.push((shown(&path.path), String::from(version.commit.clone())))
-            },
+            |path, version| not_text.push((shown(&path.path), version.commit.clone())),
         )?;
         for (path, commit) in not_text {
             verdict.not_text.entry(path).or_insert(commit);
@@ -738,6 +763,6 @@ fn place_of(range: &Range, visit: &Visit, lines: Vec<usize>) -> Option<ReviewPla
     };
     Some(ReviewPlace {
         text,
-        commit: commit.clone().into(),
+        commit: commit.clone(),
     })
 }
