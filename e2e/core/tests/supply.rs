@@ -309,7 +309,7 @@ fn no_name_the_map_knows_as_real_is_drawn() {
 #[test]
 fn a_map_release_0_5_0_wrote_keeps_its_safe_pairs() {
     // As that release wrote it for `Marla Tovey`, `Marla T.`, `M. Tovey`, `Jorin K.`,
-    // `B. Pellow` and `Sable Ruck`.
+    // `B. Pellow`, `Orla Quen` and `Sable Ruck`.
     let before: BTreeMap<String, String> = [
         ("B.", "Cleo"),
         ("B. Pellow", "Cleo. Ivesdale"),
@@ -321,7 +321,10 @@ fn a_map_release_0_5_0_wrote_keeps_its_safe_pairs() {
         ("Marla", "Tamsin"),
         ("Marla T.", "Tamsin Kestrel."),
         ("Marla Tovey", "Tamsin Dunmore"),
+        ("Orla", "Nadia"),
+        ("Orla Quen", "Nadia Thistlewood"),
         ("Pellow", "Ivesdale"),
+        ("Quen", "Thistlewood"),
         ("Ruck", "Gallant"),
         ("Sable", "Opal"),
         ("Sable Ruck", "Opal Gallant"),
@@ -332,11 +335,12 @@ fn a_map_release_0_5_0_wrote_keeps_its_safe_pairs() {
     .into();
     let repo = Repo::new("name");
     repo.write_map(&before);
-    // `Gallant` is a person now, and `Zubin Kvam` and `Marla K.` are new.
+    // `Gallant` is a person now, and `Zubin Kvam`, `Marla K.` and `Orla Q.` are new, the last
+    // with a fake that holds `T.`, which the map has as real.
     std::fs::write(repo.root().join("known.txt"), "Gallant\n").unwrap();
     let text = repo.replace_all(
         "Marla Tovey, Marla T., M. Tovey, Jorin K., B. Pellow and Sable Ruck.\n\
-         <Gallant> <Zubin Kvam> <Marla K.>\n",
+         <Gallant> <Zubin Kvam> <Marla K.> <Orla Q.>\n",
     );
     let map = repo.map();
     for (real, fake) in &before {
@@ -361,7 +365,7 @@ fn a_map_release_0_5_0_wrote_keeps_its_safe_pairs() {
         text,
         format!(
             "Tamsin Dunmore, Tamsin Kestrel., Soren. Dunmore, Milo Bellamy., Cleo. Ivesdale and \
-             Opal {ruck}.\n<{gallant}> <{zubin} {kvam}> <{marla_k}>\n"
+             Opal {ruck}.\n<{gallant}> <{zubin} {kvam}> <{marla_k}> <Nadia T.>\n"
         )
     );
     repo.assert_settled();
