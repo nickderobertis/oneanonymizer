@@ -396,6 +396,38 @@ fn the_budget_runner_reports_a_recorded_figure_and_fails_without_one() {
         std::fs::write(&recording, unreadable).unwrap();
         assert_eq!(check().0, 3, "{unreadable}");
     }
+    // From the root and given no recording, a figure is read from where the suite records it.
+    let measure = |more: &[&str]| {
+        Command::new("node")
+            .arg("e2e/review-scale/budgets/measure.mjs")
+            .args(more)
+            .current_dir(temp.path())
+            .output()
+            .unwrap()
+    };
+    std::fs::remove_file(&recording).unwrap();
+    let without = measure(&["start-time"]);
+    assert_eq!(without.status.code(), Some(1), "{without:?}");
+    assert!(String::from_utf8_lossy(&without.stderr).contains("test target, which records it"));
+    record(2.0, 100.0);
+    for (figure, value) in [
+        ("start-time", "2.00"),
+        ("peak-memory", "100.00"),
+        ("next-time", "1.00"),
+    ] {
+        let out = measure(&[figure]);
+        assert!(out.status.success(), "{out:?}");
+        let printed = String::from_utf8(out.stdout).unwrap();
+        let line = format!("{figure}: {value}; made up");
+        assert!(printed.lines().any(|printed| printed == line), "{printed}");
+    }
+    // One that is named is read in its place.
+    assert_eq!(
+        measure(&["start-time", "elsewhere.json"]).status.code(),
+        Some(1)
+    );
+    assert_eq!(measure(&[]).status.code(), Some(2));
+
     // Over its threshold a time only warns, and memory fails.
     record(1.0, 100.0);
     let within = check();

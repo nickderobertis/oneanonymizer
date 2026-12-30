@@ -1,12 +1,15 @@
-// Reports one figure the suite's run recorded: `measure.mjs <figure> <recording>`. It
-// measures nothing, and a missing or unreadable recording is an error, never a figure.
+// Reports one figure the suite's run recorded: `measure.mjs <figure> [recording]`, by
+// default the one that run leaves in this checkout. It measures nothing, and a missing or
+// unreadable recording is an error, never a figure.
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { report } from "@onebudgetspec/sdk";
 
-const [figure, recording] = process.argv.slice(2);
+const recordedHere = fileURLToPath(new URL("../../../dist/telemetry/review-scale.json", import.meta.url));
+const [figure, recording = recordedHere] = process.argv.slice(2);
 const rerun = "run the review-scale-e2e project's test target, which records it";
 if (!figure || !recording) {
-  console.error("measure: usage: measure.mjs <figure> <recording>");
+  console.error("measure: usage: measure.mjs <figure> [recording]");
   process.exit(2);
 }
 let recorded;
