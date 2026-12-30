@@ -1,5 +1,6 @@
 {
   "name": "review-scale-e2e",
+  "$comment": "llmlint: ignore[new_command_or_client_gets_its_own_project] `review` is a group of subcommands of the one oneanonymizer CLI and SDK the cli and sdk projects own; this project holds the part of its tests that is expensive.",
   "tags": [
     "domain:review-scale-e2e"
   ],

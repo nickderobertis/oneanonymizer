@@ -16,7 +16,7 @@ use range::{Counted, Holdings, Place, Range, Visit, walk};
 use record::{Division, Extension, Piece, Portion, Record, Text, portion_id, seal};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     num::NonZeroUsize,
     path::{Path, PathBuf},
     str::FromStr,
@@ -91,6 +91,40 @@ impl FromStr for PortionSize {
     }
 }
 
+/// A portion's id, a digest of what it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PortionId(String);
+impl FromStr for PortionId {
+    type Err = anyhow::Error;
+    fn from_str(value: &str) -> Result<Self> {
+        ensure!(
+            value.len() == 16
+                && value
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "a portion's id is 16 hexadecimal digits"
+        );
+        Ok(Self(value.into()))
+    }
+}
+impl TryFrom<String> for PortionId {
+    type Error = anyhow::Error;
+    fn try_from(value: String) -> Result<Self> {
+        value.parse()
+    }
+}
+impl From<PortionId> for String {
+    fn from(id: PortionId) -> Self {
+        id.0
+    }
+}
+impl std::fmt::Display for PortionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// What a reader found: a value, its label and its place, in the reader's own words.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -137,7 +171,7 @@ pub struct ReviewCheck {
     pub git_range: Option<GitRange>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ReviewText {
     Message,
     /// The path itself.
@@ -147,7 +181,7 @@ pub enum ReviewText {
 }
 
 /// Text that `review check` found unread, and the first commit of the range that holds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ReviewPlace {
     pub text: ReviewText,
     pub commit: String,
@@ -427,7 +461,7 @@ impl<'a> Adding<'a> {
                 .map(|(text, span)| Piece { text, span })
                 .collect();
             portions.push(Portion {
-                id: portion_id(&pieces, &self.texts, &self.paths)?,
+                id: portion_id(&pieces, draft.words, &self.texts, &self.paths)?,
                 part,
                 characters: draft.characters,
                 words: draft.words,
@@ -532,13 +566,7 @@ pub fn review_next(
             Text::Path { path, .. } | Text::File { path, .. } => names.get(&paths[path - 1]),
         };
         with_text(text, path.map(Vec::as_slice), &mut objects, |passage| {
-            for piece in pieces {
-                ensure!(
-                    piece.span.fits(passage.lines),
-                    "the record names lines its text lacks. Next: restore it, or start a new one"
-                );
-                printed.push(passage.print(&piece.span));
-            }
+            printed.extend(pieces.iter().map(|piece| passage.print(&piece.span)));
             Ok(())
         })?;
     }
@@ -553,7 +581,7 @@ pub fn review_next(
 /// Marks a portion read and stores what the reader found in it.
 pub fn review_done(
     record: &Path,
-    portion: &str,
+    portion: &PortionId,
     words: &str,
     findings: Vec<ReviewFinding>,
 ) -> Result<()> {
@@ -636,11 +664,7 @@ pub fn review_check(root: &Path, options: &ReviewCheck) -> Result<ReviewVerdict>
                     (&mut unread, &mut verdict.unread),
                     (&mut not_covered, &mut verdict.not_covered),
                 ] {
-                    if let Some(place) = place_of(&range, &visit, std::mem::take(lines))
-                        && !places.contains(&place)
-                    {
-                        places.push(place);
-                    }
+                    places.extend(place_of(&range, &visit, std::mem::take(lines)));
                 }
                 Ok(())
             },
@@ -651,6 +675,11 @@ pub fn review_check(root: &Path, options: &ReviewCheck) -> Result<ReviewVerdict>
         for (path, commit) in not_text {
             verdict.not_text.entry(path).or_insert(commit);
         }
+    }
+    // Ranges that share commits name the same place.
+    for places in [&mut verdict.unread, &mut verdict.not_covered] {
+        let mut seen = HashSet::new();
+        places.retain(|place| seen.insert(place.clone()));
     }
     Ok(verdict)
 }

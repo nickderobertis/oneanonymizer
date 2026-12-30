@@ -1,7 +1,7 @@
 //! The record file: one JSON object a line, only ever added to, so that a stopped or a
 //! concurrent command loses nothing another one stored.
 use super::{
-    PortionSize, ReviewFinding,
+    PortionId, PortionSize, ReviewFinding,
     git::Oid,
     layout::{Span, check_words},
     text::{Key, digest},
@@ -72,7 +72,7 @@ pub(super) struct Piece {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Portion {
-    pub(super) id: String,
+    pub(super) id: PortionId,
     pub(super) part: usize,
     pub(super) characters: usize,
     pub(super) words: usize,
@@ -104,7 +104,7 @@ pub(super) fn seal(portions: &[Portion]) -> Digest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Done {
-    portion: String,
+    portion: PortionId,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     findings: Vec<ReviewFinding>,
 }
@@ -121,7 +121,7 @@ pub(super) struct Record {
     path: PathBuf,
     pub(super) division: Division,
     pub(super) extensions: Vec<Extension>,
-    pub(super) read: HashSet<String>,
+    pub(super) read: HashSet<PortionId>,
     done: Vec<Done>,
     /// How much of the file is whole lines; a command that was stopped can leave more.
     whole: u64,
@@ -180,6 +180,11 @@ impl Record {
                 Event::Done(done) => record.mark(done),
             }
         }
+        let held: HashSet<_> = record.portions().map(|(_, portion)| &portion.id).collect();
+        ensure!(
+            record.read.iter().all(|portion| held.contains(portion)),
+            "it marks a portion read that it lacks"
+        );
         Ok(record)
     }
 
@@ -191,13 +196,27 @@ impl Record {
         });
         let placed = extension.portions.iter().all(|portion| {
             (1..=self.division.parts.get()).contains(&portion.part)
-                && portion.words <= portion.pieces.len()
                 && portion
                     .pieces
                     .iter()
                     .all(|piece| piece.text < extension.texts.len())
         });
         ensure!(numbered && placed, "it names a path, text or part it lacks");
+        let paths: Vec<Digest> = self
+            .paths()
+            .into_iter()
+            .chain(extension.paths.clone())
+            .collect();
+        // An id is of every object, line and byte the portion names, so one that still
+        // matches names only what its texts have.
+        for portion in &extension.portions {
+            let id = portion_id(&portion.pieces, portion.words, &extension.texts, &paths)?;
+            ensure!(
+                id == portion.id,
+                "it changed what portion {} holds",
+                portion.id
+            );
+        }
         self.extensions.push(extension);
         Ok(())
     }
@@ -269,7 +288,11 @@ impl Record {
             let mut file = tempfile::NamedTempFile::new_in(directory)
                 .with_context(|| format!("writing in {}", directory.display()))?;
             file.write_all(&content)?;
-            file.persist_noclobber(&self.path).with_context(|| {
+            // The error would otherwise keep the temporary file, and it past the exit.
+            let stored = file
+                .persist_noclobber(&self.path)
+                .map_err(|failed| failed.error);
+            stored.with_context(|| {
                 format!(
                     "writing the record {}. Next: run the command again if another one just \
                      made it",
@@ -303,12 +326,12 @@ impl Record {
 
     pub(super) fn finish(
         path: &Path,
-        portion: &str,
+        portion: &PortionId,
         words: &str,
         findings: Vec<ReviewFinding>,
     ) -> Result<()> {
         let (mut file, record) = Self::open_to_add(path)?;
-        let Some((_, found)) = record.portions().find(|(_, held)| held.id == portion) else {
+        let Some((_, found)) = record.portions().find(|(_, held)| held.id == *portion) else {
             bail!("{} has no portion {portion}", path.display());
         };
         ensure!(
@@ -322,7 +345,7 @@ impl Record {
         let stored: Vec<_> = record
             .done
             .iter()
-            .filter(|done| done.portion == portion)
+            .filter(|done| done.portion == *portion)
             .flat_map(|done| &done.findings)
             .collect();
         let findings: Vec<_> = findings
@@ -335,7 +358,7 @@ impl Record {
         record.append(
             &mut file,
             &Event::Done(Done {
-                portion: portion.into(),
+                portion: portion.clone(),
                 findings,
             }),
         )
@@ -351,9 +374,14 @@ impl Record {
     }
 }
 
-/// A portion's id: a digest of the very text its pieces hold.
-pub(super) fn portion_id(pieces: &[Piece], texts: &[Text], paths: &[Digest]) -> Result<String> {
-    let mut named = Vec::new();
+/// The id of a portion with these pieces and this many check words.
+pub(super) fn portion_id(
+    pieces: &[Piece],
+    words: usize,
+    texts: &[Text],
+    paths: &[Digest],
+) -> Result<PortionId> {
+    let mut named = serde_json::to_vec(&words)?;
     for piece in pieces {
         let text = texts.get(piece.text).context("a piece without its text")?;
         let path = match text {
@@ -362,6 +390,5 @@ pub(super) fn portion_id(pieces: &[Piece], texts: &[Text], paths: &[Digest]) -> 
         };
         serde_json::to_writer(&mut named, &(text, path, &piece.span))?;
     }
-    let id = String::from(Digest(digest(&[&named])));
-    Ok(id[..16].into())
+    String::from(Digest(digest(&[&named])))[..16].parse()
 }

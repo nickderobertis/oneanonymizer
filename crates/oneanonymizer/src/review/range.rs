@@ -5,7 +5,7 @@ use super::{
     record::{Digest, Record, Text},
     text::{Key, KeyHash, KeySet, Lines, digest, is_text, neighbor_keys},
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use std::collections::{BTreeMap, HashMap, HashSet, hash_map};
 
 pub(super) struct Version {
@@ -198,22 +198,13 @@ impl<'a> Holdings<'a> {
             if let Some(content) = objects.find(blob)? {
                 let lines = Lines::of(&content);
                 let keys = neighbor_keys(&lines);
-                add_all(&mut cover, spans, &lines, &keys)?;
+                for span in spans {
+                    cover.add(span, &keys);
+                }
             }
         }
         Ok(cover)
     }
-}
-
-fn add_all(cover: &mut Cover, spans: &[&Span], lines: &Lines, keys: &[Key]) -> Result<()> {
-    for span in spans {
-        ensure!(
-            span.fits(lines),
-            "a record names lines its text lacks. Next: restore it, or start a new one"
-        );
-        cover.add(span, keys);
-    }
-    Ok(())
 }
 
 /// Lines known by their place: a message or a path is one text wherever it stands.
@@ -221,15 +212,12 @@ fn places(lines: &Lines) -> Vec<Key> {
     (0..lines.len()).map(|line| line as Key).collect()
 }
 
-fn cover_plain(spans: Option<&Vec<&Span>>, lines: &Lines) -> Result<Cover> {
+fn cover_plain(spans: Option<&Vec<&Span>>, lines: &Lines) -> Cover {
     let mut cover = Cover::default();
-    add_all(
-        &mut cover,
-        spans.map_or(&[], Vec::as_slice),
-        lines,
-        &places(lines),
-    )?;
-    Ok(cover)
+    for span in spans.into_iter().flatten() {
+        cover.add(span, &places(lines));
+    }
+    cover
 }
 
 /// Where a text of the range stands.
@@ -272,14 +260,14 @@ pub(super) fn walk(
         let message = Digest(digest(&[&content]));
         if messages.insert(message) {
             let lines = Lines::of(&content);
-            let covers: Result<Vec<_>> = holdings
+            let covers: Vec<_> = holdings
                 .iter()
                 .map(|held| cover_plain(held.messages.get(&message), &lines))
                 .collect();
             visit_plain(
                 Place::Message { commit, message },
                 &lines,
-                &covers?,
+                &covers,
                 &mut visit,
             )?;
         }
@@ -287,11 +275,11 @@ pub(super) fn walk(
     for (number, path) in range.paths.iter().enumerate() {
         if path.base.is_none() {
             let lines = Lines::single(&path.path);
-            let covers: Result<Vec<_>> = holdings
+            let covers: Vec<_> = holdings
                 .iter()
                 .map(|held| cover_plain(held.paths.get(&path.digest), &lines))
                 .collect();
-            visit_plain(Place::Path(number), &lines, &covers?, &mut visit)?;
+            visit_plain(Place::Path(number), &lines, &covers, &mut visit)?;
         }
         let covers: Result<Vec<_>> = holdings
             .iter()

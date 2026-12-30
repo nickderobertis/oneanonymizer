@@ -205,6 +205,7 @@ fn measure(binary: PathBuf, workload: &Workload) -> Value {
     let start = reviewer.run(&["start", "--git-range", &range, "--parts", "4", "--timings"]);
     assert_eq!(start.out.lines().count(), 5, "{}", start.out);
 
+    // llmlint: ignore[tests_mirror_real_usage] `done` and its check words are driven for every timed portion here and throughout core-e2e; thousands more calls would only add minutes.
     // All portions but those timed are marked read in the record itself: reading them here
     // would take thousands of calls that show nothing the timed ones do not.
     let record = temp.path().join("record");

@@ -1,4 +1,5 @@
 //! `oneanonymizer review` over git repositories each test makes for itself.
+// llmlint: ignore-block[binary_e2e_is_its_own_crate] The task that added these commands keeps the tests of their behavior in this fixture suite, which SDK changes select by design.
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -534,12 +535,45 @@ fn records_of_other_ranges_and_divisions_count_for_the_text_they_share() {
 }
 
 #[test]
+fn a_split_line_counts_across_divisions_only_where_the_parts_read_meet() {
+    let h = History::new();
+    let base = h.commit(&[], "base", &[(b"long.txt", file(""))]);
+    let line: String = (0..15_000).map(|word| format!("w{word} ")).collect();
+    let head = h.commit(&[&base], "", &[(b"long.txt", file(line))]);
+    h.start("thirds", &base, &head, &["--parts", "3"]);
+    h.start(
+        "halves",
+        &base,
+        &head,
+        &["--parts", "2", "--portion-size", SMALL],
+    );
+    let both = ["--record", "thirds", "--record", "halves"];
+    // The first third and the second half leave a sixth of the line unread.
+    h.read("thirds", Some(1));
+    h.read("halves", Some(2));
+    let out = h.check(UNREAD, &both);
+    assert!(
+        out.starts_with(&format!("unread: long.txt, commit {head}, lines 1\n")),
+        "{out}"
+    );
+    h.read("thirds", Some(2));
+    h.check(0, &both);
+    h.check(UNREAD, &["--record", "thirds"]);
+    // Two ranges that share the line name it once.
+    let more = h.commit(&[&head], "", &[(b"more.txt", file(""))]);
+    h.start("other", &head, &more, &[]);
+    h.read("other", None);
+    let out = h.check(UNREAD, &["--record", "thirds", "--record", "other"]);
+    assert!(out.contains("1 text(s) unread, 0 not covered"), "{out}");
+}
+
+#[test]
 fn check_of_a_part_holds_the_first_record_to_the_text_of_its_own_part() {
     let h = History::new();
     let (base, head) = long_history(&h);
     let start = |record: &str, parts: &str| {
         let more = ["--parts", parts, "--portion-size", SMALL];
-        h.start(record, &base, &head, &more);
+        h.start(record, &base, &head, &more)
     };
     start("three", "3");
     h.read("three", Some(2));
@@ -547,22 +581,12 @@ fn check_of_a_part_holds_the_first_record_to_the_text_of_its_own_part() {
     h.check(UNREAD, &["--record", "three", "--part", "1"]);
 
     // One portion of part 2 stays unread while parts 1 and 3 are read.
-    start("most", "3");
+    let started = start("most", "3");
     h.read("most", Some(1));
     h.read("most", Some(3));
-    let mut left = h.next("most", Some(2)).unwrap();
-    while let Some(portion) = {
-        h.done("most", &left);
-        h.next("most", Some(2))
-    } {
-        left = portion;
-        let after = std::fs::read(h.root().join("most")).unwrap();
-        h.done("most", &left);
-        let last = h.next("most", Some(2)).is_none();
-        std::fs::write(h.root().join("most"), after).unwrap();
-        if last {
-            break;
-        }
+    for _ in 1..stated(&started, 2) {
+        let portion = h.next("most", Some(2)).unwrap();
+        h.done("most", &portion);
     }
     h.check(UNREAD, &["--record", "most", "--part", "2"]);
     h.check(0, &["--record", "most", "--part", "1"]);
@@ -593,6 +617,13 @@ fn check_of_a_part_holds_the_first_record_to_the_text_of_its_own_part() {
     assert_eq!(first("none", "other", "1"), UNREAD);
 }
 
+/// How many portions `start` says a part has.
+fn stated(started: &str, part: usize) -> usize {
+    let line = started.lines().nth(part - 1).unwrap();
+    let count = line.strip_prefix(&format!("part {part}: ")).unwrap();
+    count.split(' ').next().unwrap().parse().unwrap()
+}
+
 #[test]
 fn a_part_is_read_alone_and_a_record_keeps_its_division() {
     let h = History::new();
@@ -603,11 +634,6 @@ fn a_part_is_read_alone_and_a_record_keeps_its_division() {
         &head,
         &["--parts", "3", "--portion-size", SMALL],
     );
-    let stated = |started: &str, part: usize| -> usize {
-        let line = started.lines().nth(part - 1).unwrap();
-        let count = line.strip_prefix(&format!("part {part}: ")).unwrap();
-        count.split(' ').next().unwrap().parse().unwrap()
-    };
     let mut seen = BTreeSet::new();
     for part in [2, 1, 3] {
         let portions = h.read("record", Some(part));
@@ -946,6 +972,12 @@ fn done_takes_only_every_check_word_and_findings_are_kept() {
     h.succeed(&accepted);
     assert_eq!(h.succeed(&["findings", "--record", "record"]), found);
     assert_ne!(h.next("record", None).unwrap().id, portion.id);
+    // What a reader finds in a portion later is kept with what was found first.
+    let later = r#"{"value":"Lev Upton","label":"PATIENT","place":"a.txt"}"#;
+    std::fs::write(h.root().join("found"), later).unwrap();
+    h.succeed(&accepted);
+    let kept = h.succeed(&["findings", "--record", "record"]);
+    assert_eq!(kept, format!("{found}{later}\n"));
 }
 
 #[test]
@@ -1240,8 +1272,16 @@ fn a_review_runs_with_no_network_and_never_tries_one() {
     // Whatever would connect reaches this listener: the remote a partial clone fetches
     // from, and the proxy of any other address.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
+    let connected = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = connected.clone();
+    // Each connection is counted and closed, so that one fails a command and never holds it.
+    std::thread::spawn(move || {
+        for connection in listener.incoming() {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            drop(connection);
+        }
+    });
     let remote = format!("{address}/repository.git");
     for (key, value) in [
         ("remote.origin.url", remote.as_str()),
@@ -1294,12 +1334,16 @@ fn a_review_runs_with_no_network_and_never_tries_one() {
     let out = run(&[&start[..], &["lacking"]].concat());
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert!(!h.root().join("lacking").exists());
-    let refused = listener.accept().unwrap_err();
-    assert_eq!(
-        refused.kind(),
-        std::io::ErrorKind::WouldBlock,
-        "nothing connected"
-    );
+    let connected = || connected.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(connected(), 0, "nothing connected");
+    // The listener does see Git try when nothing keeps it from it.
+    let lazy = Command::new("git")
+        .args(["cat-file", "-e", &blob])
+        .current_dir(h.root())
+        .output()
+        .unwrap();
+    assert!(!lazy.status.success());
+    assert!(connected() > 0);
 }
 
 #[test]
@@ -1450,12 +1494,111 @@ fn a_range_or_record_that_cannot_be_read_is_refused() {
         &next,
         "names a path, text or part it lacks",
     );
-    let far = |lines: &mut Vec<Value>| {
-        let pieces = &mut lines[1]["extension"]["portions"][0]["pieces"];
-        pieces[0]["span"]["lines"]["runs"][0][0] = 1000.into();
+    // Neither a portion of other text nor one that asks for fewer words passes for the first.
+    let portion = |lines: &mut Vec<Value>, field: &str, value: Value| {
+        lines[1]["extension"]["portions"][0][field] = value;
     };
-    damage(&far, &next, "names lines its text lacks");
-    damage(&far, &check, "names lines its text lacks");
+    let changed = "changed what portion";
+    let far =
+        serde_json::json!([{"text": 0, "span": {"lines": {"opening": "fresh", "runs": [[9, 1]]}}}]);
+    damage(
+        &|lines| portion(lines, "pieces", far.clone()),
+        &next,
+        changed,
+    );
+    damage(&|lines| portion(lines, "words", 0.into()), &check, changed);
+    let unknown = serde_json::json!({"done": {"portion": "0123456789abcdef"}});
+    damage(
+        &|lines| lines.push(unknown.clone()),
+        &check,
+        "marks a portion read that it lacks",
+    );
+}
+
+#[test]
+fn a_replaced_object_hides_no_text() {
+    let h = History::new();
+    let base = h.commit(&[], "base", &[(b"seed", file(""))]);
+    let head = h.commit(&[&base], "one", &[(b"a.txt", file("the real text\n"))]);
+    let other = h.commit(&[&base], "one", &[(b"a.txt", file("a stand-in\n"))]);
+    h.git(&["replace", &head, &other], b"");
+    assert_eq!(
+        h.git(&["show", &format!("{head}:a.txt")], b""),
+        "a stand-in"
+    );
+    h.start("record", &base, &head, &[]);
+    let portion = h.next("record", None).unwrap();
+    assert!(
+        portion.printed.contains("+ the real text\n"),
+        "{}",
+        portion.printed
+    );
+}
+
+/// `start` with a `git` that waits, once it is asked for the range's commits, until `go`
+/// exists, and then does all the real one does. Gives the process once it waits.
+#[cfg(unix)]
+fn held_start(h: &History, range: &str) -> std::process::Child {
+    use std::os::unix::fs::PermissionsExt;
+    let tools = h.root().join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *rev-list*) touch waiting\n\
+         while [ ! -e go ]; do sleep 0.05; done;; esac\n\
+         PATH='{path}' exec git \"$@\"\n"
+    );
+    std::fs::write(tools.join("git"), script).unwrap();
+    std::fs::set_permissions(tools.join("git"), PermissionsExt::from_mode(0o755)).unwrap();
+    for file in ["waiting", "go"] {
+        std::fs::remove_file(h.root().join(file)).ok();
+    }
+    let child = h
+        .command()
+        .args(["start", "--record", "record", "--git-range", range])
+        .env("PATH", format!("{}:{path}", tools.display()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    while !h.root().join("waiting").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child
+}
+
+#[cfg(unix)]
+#[test]
+fn of_two_starts_at_once_the_later_to_finish_changes_nothing() {
+    let h = History::new();
+    let base = h.commit(&[], "base", &[(b"seed", file(""))]);
+    let one = h.commit(&[&base], "one", &[(b"a.txt", file("text a\n"))]);
+    let two = h.commit(&[&one], "two", &[(b"b.txt", file("text b\n"))]);
+    // First both make the record, and then both add to it.
+    for (held, other, reason) in [
+        (&one, &one, "writing the record"),
+        (&two, &two, "another `review start` changed"),
+    ] {
+        let child = held_start(&h, &format!("{base}..{held}"));
+        h.start("record", &base, other, &[]);
+        let before = h.bytes("record");
+        std::fs::write(h.root().join("go"), "").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
+        assert_eq!(h.bytes("record"), before);
+    }
+    let left: Vec<_> = std::fs::read_dir(h.root())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| ![".git", "tools", "waiting", "go", "record"].contains(&name.as_str()))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    h.read("record", None);
+    h.check(0, &["--record", "record"]);
 }
 
 #[test]
@@ -1475,3 +1618,4 @@ fn text_the_repository_no_longer_has_counts_for_nothing() {
     );
     assert!(out.contains("0 text(s) unread, 1 not covered"), "{out}");
 }
+// llmlint: ignore-end[binary_e2e_is_its_own_crate]

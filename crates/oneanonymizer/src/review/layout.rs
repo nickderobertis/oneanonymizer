@@ -1,4 +1,5 @@
 //! Dividing text into portions, and printing one.
+use super::PortionId;
 use super::text::{Key, Lines, OVERLAP, digest, head, push_shown, shown_len, shown_within, tail};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -51,38 +52,6 @@ pub(super) enum Span {
         end: usize,
     },
 }
-impl Span {
-    /// Whether every line and byte it names is one the text has.
-    pub(super) fn fits(&self, lines: &Lines) -> bool {
-        match self {
-            Self::Lines { runs, .. } => {
-                let mut next = 0;
-                !runs.is_empty()
-                    && runs.iter().all(|(start, count)| {
-                        let after = start.checked_add(*count);
-                        let fits = *count > 0
-                            && *start >= next
-                            && after.is_some_and(|after| after <= lines.len());
-                        next = after.unwrap_or(usize::MAX);
-                        fits
-                    })
-            }
-            Self::Part {
-                line,
-                start,
-                fresh,
-                end,
-                ..
-            } => {
-                *line < lines.len()
-                    && start <= fresh
-                    && fresh <= end
-                    && *end <= lines.get(*line).len()
-            }
-        }
-    }
-}
-
 /// Lines `line..`, the first of them from byte `from` on.
 struct Before {
     line: usize,
@@ -553,7 +522,12 @@ impl Draft {
 }
 
 /// What a portion prints, from its pieces as printed.
-pub(super) fn print_portion(id: &str, part: usize, parts: usize, pieces: &[String]) -> String {
+pub(super) fn print_portion(
+    id: &PortionId,
+    part: usize,
+    parts: usize,
+    pieces: &[String],
+) -> String {
     let words = check_words(id, pieces.len() + 1);
     let mut words = words.iter();
     let mut out = format!(
@@ -582,13 +556,13 @@ fn push_word(word: Option<&String>, out: &mut String) {
 }
 
 /// The first `count` check words of a portion, no two alike.
-pub(super) fn check_words(id: &str, count: usize) -> Vec<String> {
+pub(super) fn check_words(id: &PortionId, count: usize) -> Vec<String> {
     const CONSONANTS: &[u8; 16] = b"bdfghjklmnprstvz";
     const VOWELS: &[u8; 4] = b"aeio";
     let mut words = Vec::with_capacity(count);
     let mut drawn: u64 = 0;
     while words.len() < count {
-        let mut bits: Key = digest(&[b"check word", id.as_bytes(), &drawn.to_be_bytes()]);
+        let mut bits: Key = digest(&[b"check word", id.0.as_bytes(), &drawn.to_be_bytes()]);
         drawn += 1;
         let mut word = String::with_capacity(6);
         for _ in 0..3 {

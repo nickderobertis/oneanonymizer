@@ -24,7 +24,7 @@ pub enum ReviewCommand {
         #[arg(long)]
         record: PathBuf,
         #[arg(long)]
-        portion: String,
+        portion: sdk::PortionId,
         /// Every check word the portion shows, in order, separated by spaces
         #[arg(long)]
         words: String,
@@ -74,8 +74,10 @@ pub struct Check {
 fn findings(path: &Path) -> Result<Vec<sdk::ReviewFinding>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let findings = serde_json::Deserializer::from_str(&text)
-        .into_iter()
+    let findings = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(serde_json::from_str)
         .collect::<std::result::Result<Vec<sdk::ReviewFinding>, _>>()
         .with_context(|| {
             format!(
