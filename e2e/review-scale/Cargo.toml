@@ -1,0 +1,14 @@
+[package]
+name = "oneanonymizer-review-scale-e2e"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"

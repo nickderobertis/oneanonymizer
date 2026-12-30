@@ -1,0 +1,72 @@
+{
+  "name": "review-scale-e2e",
+  "$comment": "llmlint: ignore[new_command_or_client_gets_its_own_project] `review` is a group of subcommands of the one oneanonymizer CLI and SDK the cli and sdk projects own; this project holds the part of its tests that is expensive.",
+  "tags": [
+    "domain:review-scale-e2e"
+  ],
+  "$comment-edge": "llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The suite drives the built CLI, so the edge is real and a change of `review` must select it. The inputs of `test` name the review sources alone, so any other change replays the cached run; e2e/tooling asserts that.",
+  "implicitDependencies": [
+    "cli"
+  ],
+  "targets": {
+    "e2e": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test"
+      ]
+    },
+    "format": {
+      "command": "cargo fmt -p oneanonymizer-review-scale-e2e --check"
+    },
+    "lint": {
+      "command": "cargo clippy -p oneanonymizer-review-scale-e2e --all-targets --locked -- -D warnings"
+    },
+    "typecheck": {
+      "command": "cargo check -p oneanonymizer-review-scale-e2e --all-targets --locked"
+    },
+    "build": {
+      "command": "cargo test -p oneanonymizer-review-scale-e2e --no-run --locked"
+    },
+    "test-compile": {
+      "command": "cargo test -p oneanonymizer-review-scale-e2e --no-run --locked"
+    },
+    "test": {
+      "$comment": "llmlint: ignore-block[coverage_combined_across_crates] This suite owns no product implementation; product coverage is the SDK, CLI and core union. It remains in the ordinary test gate.",
+      "command": "cargo test -p oneanonymizer-review-scale-e2e --locked",
+      "dependsOn": [
+        {
+          "projects": [
+            "cli"
+          ],
+          "target": "build"
+        }
+      ],
+      "cache": true,
+      "$comment-inputs": "llmlint: ignore-block[binary_e2e_is_its_own_crate] The figures are of the review sources, so a change of those alone must measure again, and no other change of the library pays for 300 MB of history. The platform is there because Linux alone records.",
+      "inputs": [
+        "default",
+        "{workspaceRoot}/crates/oneanonymizer/src/review.rs",
+        "{workspaceRoot}/crates/oneanonymizer/src/review/**/*",
+        "{workspaceRoot}/crates/oneanonymizer-cli/src/review.rs",
+        "{workspaceRoot}/rust-toolchain.toml",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "$comment-inputs-end": "llmlint: ignore-end[binary_e2e_is_its_own_crate]",
+      "outputs": [
+        "{workspaceRoot}/dist/telemetry/review-scale.json"
+      ],
+      "$comment-end": "llmlint: ignore-end[coverage_combined_across_crates]"
+    },
+    "budgets-host": {
+      "command": "node budgets/check-host.mjs",
+      "options": {
+        "cwd": "{projectRoot}"
+      },
+      "dependsOn": [
+        "test"
+      ]
+    }
+  }
+}

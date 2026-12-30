@@ -21,6 +21,7 @@ fn nx_projects_enforce_the_declared_dependency_boundaries() {
         "e2e/stanford/project.json",
         "e2e/workflows/project.json",
         "e2e/wheel/project.json",
+        "e2e/review-scale/project.json",
     ];
     let projects: Vec<Value> = files
         .iter()
@@ -77,6 +78,7 @@ fn nx_projects_enforce_the_declared_dependency_boundaries() {
                 "domain:testdata",
             ],
         ),
+        ("domain:review-scale-e2e", vec!["domain:cli"]),
         (
             "domain:workspace",
             vec![
@@ -94,6 +96,7 @@ fn nx_projects_enforce_the_declared_dependency_boundaries() {
                 "domain:stanford-e2e",
                 "domain:e2e-workflows",
                 "domain:wheel-e2e",
+                "domain:review-scale-e2e",
             ],
         ),
     ]);

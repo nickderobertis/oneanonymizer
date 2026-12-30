@@ -1024,7 +1024,11 @@ fn sdk_cli_verbs_and_generated_contract_cannot_drift() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut actual = Vec::new();
     for entry in std::fs::read_dir(root.join("crates/oneanonymizer/src")).unwrap() {
-        let source = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            continue; // A module's own files, whose functions are not public.
+        }
+        let source = std::fs::read_to_string(path).unwrap();
         for line in source.lines().filter_map(|l| l.strip_prefix("pub fn ")) {
             let name = line.split('(').next().unwrap();
             if !["read_inputs", "repository_root"].contains(&name) {

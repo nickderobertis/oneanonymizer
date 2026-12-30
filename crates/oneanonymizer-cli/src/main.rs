@@ -1,3 +1,5 @@
+mod review;
+
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use oneanonymizer as sdk;
@@ -79,6 +81,11 @@ enum Command {
     Fakes {
         #[arg(long)]
         replacement_map: PathBuf,
+    },
+    /// Read all the text of a git range in portions, and prove that none was left unread
+    Review {
+        #[command(subcommand)]
+        command: review::ReviewCommand,
     },
     Workflow {
         #[command(subcommand)]
@@ -280,12 +287,17 @@ fn run_replace(
 fn run(cli: Cli) -> Result<i32> {
     let cwd = std::env::current_dir()?;
     let root = sdk::repository_root(&cwd)?;
+    if let Command::Review { command } = cli.command {
+        return review::run(&root, &cwd, command);
+    }
     let settings = sdk::config_show(
         &root,
         &serde_json::from_value(serde_json::to_value(cli.settings.values())?)?,
     )?;
     match cli.command {
         Command::Replace(replace) => return run_replace(&root, &cwd, &settings, replace),
+        // Handled above: a review reads no setting.
+        Command::Review { .. } => {}
         Command::Fakes { replacement_map } => {
             for fake in sdk::fakes(&root, &cwd.join(replacement_map))? {
                 println!("{fake}");

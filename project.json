@@ -14,7 +14,8 @@
     "presidio-e2e",
     "stanford-e2e",
     "e2e-workflows",
-    "wheel-e2e"
+    "wheel-e2e",
+    "review-scale-e2e"
   ],
   "targets": {
     "coverage": {

@@ -255,6 +255,58 @@ fn packaging_selection_tracks_release_helper_without_unrelated_tooling() {
 }
 
 #[test]
+fn the_large_review_history_runs_for_the_review_commands_and_no_other_library_change() {
+    let root = root();
+    let out = Command::new("bun")
+        .args([
+            "x",
+            "nx",
+            "show",
+            "target",
+            "inputs",
+            "review-scale-e2e:test",
+            "--json",
+        ])
+        .env("NX_DAEMON", "false")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let inputs: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let inputs: BTreeSet<&str> = inputs["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file.as_str().unwrap())
+        .collect();
+    let mut library = 0;
+    let tracked = Command::new("git")
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "crates",
+        ])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    for file in String::from_utf8(tracked.stdout).unwrap().lines() {
+        let of_review = file.starts_with("crates/oneanonymizer/src/review/")
+            || file.ends_with("/src/review.rs");
+        assert_eq!(inputs.contains(file), of_review, "{file}");
+        library += usize::from(!of_review);
+    }
+    assert!(library > 0);
+    assert!(inputs.contains("e2e/review-scale/tests/scale.rs"));
+    assert!(inputs.contains("rust-toolchain.toml"));
+}
+
+#[test]
 fn release_builder_uses_the_declared_maturin_requirement() {
     let root = root();
     let project: toml::Value =
@@ -747,6 +799,9 @@ fn the_host_budget_check_saves_its_result_where_the_budget_report_reads_it() {
                 .trim_end_matches('/')
         )
     );
+    let scale = std::fs::read_to_string(root.join("e2e/review-scale/budgets/check-host.mjs"));
+    let directory = format!("`../../{}/${{saved}}`", saved.parent().unwrap().display());
+    assert!(scale.unwrap().contains(&directory.replace('\\', "/")));
 }
 
 #[test]
