@@ -44,7 +44,9 @@ anyhow.workspace = true
 serde_json.workspace = true
 clap = { version = "4", features = ["derive"] }
 
-# Unoptimized, a test over a map of thousands of values spends minutes in the regex engine.
+# Unoptimized, each test over a map of thousands of values takes minutes in these.
+[profile.dev.package.oneanonymizer]
+opt-level = 2
 [profile.dev.package.aho-corasick]
 opt-level = 3
 [profile.dev.package.memchr]

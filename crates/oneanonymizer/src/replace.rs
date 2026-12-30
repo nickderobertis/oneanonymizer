@@ -634,7 +634,7 @@ impl<'a> Book<'a> {
     }
 
     /// A fake word for one name word, reused wherever the same word was seen before, and one that
-    /// `fits` where a few draws find it.
+    /// `fits` where one is free.
     fn name_word(
         &mut self,
         word: &str,
@@ -645,18 +645,9 @@ impl<'a> Book<'a> {
             return Some(fake.clone());
         }
         let mut rng = self.rng.clone();
-        let mut unfit = 0;
-        let fake = rng.find_name(part.names(), |name| {
-            self.free(name) && {
-                unfit += 1;
-                unfit > UNFIT_NAMES || fits(self, name)
-            }
-        });
-        // So few names are free that none of them fits.
-        let fake = match fake {
-            None if unfit > 0 => rng.find_name(part.names(), |name| self.free(name)),
-            fake => fake,
-        };
+        let fake = rng
+            .find_name(part.names(), |name| fits(self, name) && self.free(name))
+            .or_else(|| rng.find_name(part.names(), |name| self.free(name)));
         self.rng = rng;
         let fake = fake?.to_owned();
         if self.exempt.contains(&forms::primary_identity(word)) {
@@ -1327,9 +1318,6 @@ impl<'a> Book<'a> {
         Ok(affected.into_iter().collect())
     }
 }
-
-/// How many free names a draw passes over for one that fits the initials already written.
-const UNFIT_NAMES: usize = 256;
 
 /// Which list the word at `index` of a name of `count` words is drawn from, a lone one `lone`'s.
 fn part_of(index: usize, count: usize, lone: NamePart) -> NamePart {
