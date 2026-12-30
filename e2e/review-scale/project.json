@@ -4,6 +4,7 @@
   "tags": [
     "domain:review-scale-e2e"
   ],
+  "$comment-edge": "llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The suite drives the built CLI, so the edge is real and a change of `review` must select it. The inputs of `test` name the review sources alone, so any other change replays the cached run; e2e/tooling asserts that.",
   "implicitDependencies": [
     "cli"
   ],

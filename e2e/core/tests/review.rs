@@ -1419,6 +1419,26 @@ fn processes_on_two_parts_of_one_record_lose_nothing() {
         &head,
         &["--parts", "2", "--portion-size", SMALL],
     );
+    // While another process holds the record, one that adds to it waits its turn.
+    let first = h.next("record", Some(1)).unwrap();
+    let held = std::fs::File::options()
+        .append(true)
+        .open(h.root().join("record"))
+        .unwrap();
+    held.lock().unwrap();
+    let before = h.bytes("record");
+    let mut waiting = h
+        .command()
+        .args(["done", "--record", "record", "--portion", &first.id])
+        .args(["--words", &first.words.join(" ")])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(waiting.try_wait().unwrap().is_none());
+    assert_eq!(h.bytes("record"), before);
+    drop(held);
+    assert!(waiting.wait().unwrap().success());
+
     let barrier = std::sync::Barrier::new(2);
     let read = |part: usize| {
         barrier.wait();
@@ -1441,7 +1461,7 @@ fn processes_on_two_parts_of_one_record_lose_nothing() {
         let parts = [1, 2].map(|part| scope.spawn(move || read(part)));
         parts.map(|part| part.join().unwrap())
     });
-    assert!(read.iter().all(|ids| ids.len() > 3));
+    assert!(read.iter().all(|ids| ids.len() > 2));
     h.check(0, &["--record", "record"]);
     let kept: BTreeSet<String> = h
         .succeed(&["findings", "--record", "record"])
