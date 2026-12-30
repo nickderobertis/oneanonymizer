@@ -959,7 +959,15 @@ impl<'a> Book<'a> {
     }
     /// A fake of `kind` for `value`, holding no real value the map knows where one can be drawn.
     fn fake(&mut self, value: &str, kind: FakeKind<'a>) -> Result<String, Reason> {
-        match self.draw(value, kind, Avoid::Held) {
+        let mut drawn = self.draw(value, kind, Avoid::Held);
+        // Dates said in the year 2000 are drawn after those of later years, which say one word
+        // more, and find the days near them taken.
+        if matches!((&drawn, kind), (Err(Reason::NoFreeFake(_)), FakeKind::Date))
+            && let Some((_, DateStyle::Spoken { .. })) = forms::parse_date(value)
+        {
+            drawn = self.draw(value, FakeKind::DistantDate, Avoid::Held);
+        }
+        match drawn {
             Err(Reason::NoFreeFake(_)) => self.draw(value, kind, Avoid::Equal),
             drawn => drawn,
         }

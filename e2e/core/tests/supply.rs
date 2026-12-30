@@ -45,6 +45,39 @@ const UNITS: [&str; 20] = [
     "eighteen",
     "nineteen",
 ];
+const ORDINALS: [&str; 31] = [
+    "first",
+    "second",
+    "third",
+    "fourth",
+    "fifth",
+    "sixth",
+    "seventh",
+    "eighth",
+    "ninth",
+    "tenth",
+    "eleventh",
+    "twelfth",
+    "thirteenth",
+    "fourteenth",
+    "fifteenth",
+    "sixteenth",
+    "seventeenth",
+    "eighteenth",
+    "nineteenth",
+    "twentieth",
+    "twenty-first",
+    "twenty-second",
+    "twenty-third",
+    "twenty-fourth",
+    "twenty-fifth",
+    "twenty-sixth",
+    "twenty-seventh",
+    "twenty-eighth",
+    "twenty-ninth",
+    "thirtieth",
+    "thirty-first",
+];
 const TENS: [&str; 8] = [
     "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
 ];
@@ -438,6 +471,10 @@ fn date(index: usize) -> (usize, usize, usize) {
 fn said_year(year: usize) -> String {
     format!("nineteen {}", below_hundred(year % 100))
 }
+fn said_date(year: usize, month: usize, day: usize) -> String {
+    let (month, day) = (MONTHS[month - 1], ORDINALS[day - 1]);
+    format!("{month} {day}, {}", said_year(year))
+}
 /// Six, eight or nine digits. Said aloud none can be read as a date, whose day is never `oh`.
 fn digit_run(index: usize) -> String {
     let digits = format!("{}0{:04}", 6 + index % 4, spread(index, 9973));
@@ -477,41 +514,45 @@ fn one_map_replaces_two_thousand_dates_with_their_month_named() {
 }
 #[test]
 fn one_map_replaces_two_thousand_dates_said_aloud() {
-    const ORDINALS: [&str; 28] = [
-        "first",
-        "second",
-        "third",
-        "fourth",
-        "fifth",
-        "sixth",
-        "seventh",
-        "eighth",
-        "ninth",
-        "tenth",
-        "eleventh",
-        "twelfth",
-        "thirteenth",
-        "fourteenth",
-        "fifteenth",
-        "sixteenth",
-        "seventeenth",
-        "eighteenth",
-        "nineteenth",
-        "twentieth",
-        "twenty-first",
-        "twenty-second",
-        "twenty-third",
-        "twenty-fourth",
-        "twenty-fifth",
-        "twenty-sixth",
-        "twenty-seventh",
-        "twenty-eighth",
-    ];
     assert_supplied("date", |index| {
         let (year, month, day) = date(index);
-        let (month, day) = (MONTHS[month - 1], ORDINALS[day - 1]);
-        format!("{month} {day}, {}", said_year(year))
+        said_date(year, month, day)
     });
+}
+/// Consecutive days share the days around them, so the last of 2,000 finds all of those taken.
+#[test]
+fn a_date_said_aloud_has_a_fake_once_every_day_near_it_is_taken() {
+    let real = said_date(1985, 7, 9);
+    let mut taken = BTreeMap::new();
+    for year in 1980..=1990 {
+        for month in 1..=12 {
+            for day in 1..=31 {
+                let fake = said_date(year, month, day);
+                if fake != real {
+                    taken.insert(format!("Record{year}{month:02}{day:02}"), fake);
+                }
+            }
+        }
+    }
+    let repo = Repo::new("date");
+    repo.write_map(&taken);
+    let text = repo.replace_all(&marked([&real]));
+    let map = repo.map();
+    let fake = &map[&real];
+    assert_eq!(marks(&text), [fake]);
+    assert_ne!(*fake, real);
+    assert!(!taken.values().any(|other| other == fake), "{fake}");
+    // It is a date said the same way: a month, an ordinal day, then a year in words.
+    let (day, year) = fake.split_once(", ").unwrap();
+    let (month, day) = day.split_once(' ').unwrap();
+    assert!(MONTHS.contains(&month) && ORDINALS.contains(&day), "{fake}");
+    assert!(
+        ["nineteen", "twenty", "two thousand"]
+            .iter()
+            .any(|century| year.starts_with(century)),
+        "{fake}"
+    );
+    repo.assert_settled();
 }
 #[test]
 fn one_map_replaces_two_thousand_dates_said_digit_by_digit() {
