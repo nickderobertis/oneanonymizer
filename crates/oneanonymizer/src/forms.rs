@@ -4,10 +4,14 @@ use crate::{
     spoken::{self, CountryCode},
     words::{self, Placement},
 };
+use aho_corasick::AhoCorasick;
 use anyhow::Result;
 use jiff::civil::Date;
 use regex::Regex;
-use std::sync::LazyLock;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 /// What a replacement map holds for a value `remove` deleted; never written into text.
 // llmlint: ignore[invalid_states_unrepresentable] The map's documented flat real-to-fake JSON spells a deletion this way; tokens and plugin replacements equal to it are refused where they enter.
@@ -309,6 +313,9 @@ impl Form {
         )
     }
 }
+/// The most bytes a phone number's country code, `+1` and up to three marks or spaces after it,
+/// takes before its digits.
+const COUNTRY_CODE_LEAD: usize = 2 + 3 * 4;
 /// The fewest digits a value needs to be a run of digits rather than text.
 const DIGIT_RUN: usize = 4;
 
@@ -585,6 +592,19 @@ impl Identity {
     pub(crate) fn text(value: &str) -> Self {
         Self::Text(normalized(value))
     }
+}
+
+/// The letter of `word` when it writes a name's word as an initial, `T` or `T.`.
+pub(crate) fn initial(word: &str) -> Option<char> {
+    let mut letters = word.strip_suffix('.').unwrap_or(word).chars();
+    letters
+        .next()
+        .filter(|c| c.is_alphabetic() && letters.next().is_none())
+}
+/// Whether `value` is an initial with its period, which names no one by itself.
+pub(crate) fn is_abbreviation(value: &str) -> bool {
+    let value = value.trim();
+    value.ends_with('.') && initial(value).is_some()
 }
 
 fn ordinal_suffix(day: i8) -> &'static str {
@@ -1067,7 +1087,8 @@ fn parse_digits(value: &str) -> Option<(DigitRun, Form)> {
 }
 
 /// The identities a value claims, any one shared with another value making them the same
-/// value: its text, and the date, number, address or name parts it writes.
+/// value: its text, and the date, number, address or name parts it writes. An initial is no
+/// part of a name to know it by.
 pub(crate) fn identities(value: &str) -> Vec<Identity> {
     let mut keys = vec![Identity::text(value)];
     match analyze(value).0 {
@@ -1080,7 +1101,8 @@ pub(crate) fn identities(value: &str) -> Vec<Identity> {
         Kind::Spelled(letters) => keys.push(Identity::text(letters.as_str())),
         Kind::Name(name) => {
             keys.push(Identity::Name(normalized(&name.words().join(" "))));
-            keys.extend(name.words().iter().map(|w| Identity::text(w)));
+            let words = name.words().iter().filter(|w| initial(w).is_none());
+            keys.extend(words.map(|w| Identity::text(w)));
         }
         Kind::Text => {}
     }
@@ -1348,7 +1370,7 @@ pub(crate) struct Hit {
 }
 
 /// One value, with a pattern per form it can be written in, each compiled only once a text
-/// holds every literal its matches must contain.
+/// holds what its matches must contain.
 pub(crate) struct Matcher {
     patterns: Vec<Lazy>,
     /// The digits of a number found where spoken numbers say them, grouped or one by one.
@@ -1385,8 +1407,8 @@ impl SaidDigits {
 }
 struct Lazy {
     pattern: Pattern,
-    /// ASCII literals, lowercase, that every match contains.
-    needles: Vec<String>,
+    /// What every match contains, or `None` where nothing is sure to be in one.
+    needle: Option<Needle>,
     /// The compiled regex, or `None` once the pattern proves unusable for the fake.
     compiled: std::cell::OnceCell<Option<Regex>>,
 }
@@ -1424,24 +1446,276 @@ fn flexible(text: &str) -> String {
         .collect::<Vec<_>>()
         .join(r"[\s,.\-]+")
 }
-/// Each ASCII word of `text`, lowercase: literals any case-insensitive match contains.
-fn needles<'a>(words: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    words
-        .into_iter()
-        .filter(|w| !w.is_empty() && w.is_ascii())
-        .map(str::to_ascii_lowercase)
-        .collect()
+/// `c` as needles are written: ASCII lowercase, as are the two other characters a
+/// case-insensitive regex folds to an ASCII letter, KELVIN SIGN and LONG S.
+fn fold(c: char) -> char {
+    match c {
+        '\u{212A}' => 'k',
+        '\u{17F}' => 's',
+        c => c.to_ascii_lowercase(),
+    }
 }
-/// `text` as needles are sought in it: ASCII lowercased, with the two other characters a
-/// case-insensitive regex folds to an ASCII letter, KELVIN SIGN and LONG S, folded too.
-pub(crate) fn fold(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '\u{212A}' => 'k',
-            '\u{17F}' => 's',
-            c => c.to_ascii_lowercase(),
+/// Whether `c` may part two words of one value.
+fn parts_words(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ',' | '.' | '-')
+}
+
+/// A text rewritten to look for needles in, and where each byte of it came from.
+#[derive(Default)]
+struct Reading {
+    text: String,
+    from: Vec<usize>,
+}
+impl Reading {
+    fn push(&mut self, c: char, at: usize) {
+        self.text.push(c);
+        self.from.resize(self.text.len(), at);
+    }
+    /// `text` folded, whatever parts its words one space, and `zero` as `oh`, which a date said
+    /// digit by digit may say for it.
+    fn words(text: &str) -> Self {
+        let mut words = Self::default();
+        for (at, c) in text.char_indices() {
+            if !parts_words(c) {
+                words.push(fold(c), at);
+                if words.text.ends_with("zero") {
+                    let start = words.text.len() - "zero".len();
+                    let at = words.from[start];
+                    words.text.truncate(start);
+                    words.from.truncate(start);
+                    words.push('o', at);
+                    words.push('h', at);
+                }
+            } else if !words.text.ends_with(' ') {
+                words.push(' ', at);
+            }
+        }
+        words
+    }
+    /// The digits of `text`, whatever stands between them.
+    fn digits(text: &str) -> Self {
+        let mut digits = Self::default();
+        for (at, c) in text.char_indices().filter(|(_, c)| c.is_ascii_digit()) {
+            digits.push(c, at);
+        }
+        digits
+    }
+    /// `text` folded, without what may part its words.
+    fn letters(text: &str) -> Self {
+        let mut letters = Self::default();
+        for (at, c) in text.char_indices().filter(|(_, c)| !parts_words(*c)) {
+            letters.push(fold(c), at);
+        }
+        letters
+    }
+    /// The letters `text` may spell one by one: those on either side of each gap between words,
+    /// run together while a single letter stands between two gaps, each run on its own line.
+    fn spelled(text: &str) -> Self {
+        let mut spelled = Self::default();
+        let mut before: Option<&str> = None;
+        let mut start = 0;
+        for word in text.split_inclusive(parts_words) {
+            let at = start;
+            start += word.len();
+            let word = word.trim_end_matches(parts_words);
+            let Some(first) = word.chars().next() else {
+                continue;
+            };
+            if let Some(before) = before
+                && (spelled.text.is_empty() || before.chars().nth(1).is_some())
+                && let Some((last, c)) = before.char_indices().next_back()
+            {
+                spelled.push('\n', at);
+                let offset = before.as_ptr() as usize - text.as_ptr() as usize;
+                spelled.push(fold(c), offset + last);
+            }
+            if before.is_some() {
+                spelled.push(fold(first), at);
+            }
+            before = Some(word);
+        }
+        spelled
+    }
+}
+/// Which reading of a text a needle is looked for in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadAs {
+    Words,
+    Digits,
+    Letters,
+    Spelled,
+}
+/// ASCII text no match can be without.
+struct Needle {
+    read_as: ReadAs,
+    text: String,
+    /// How many bytes before the needle a match may start, or `None` where that has no limit.
+    lead: Option<usize>,
+}
+impl Needle {
+    /// The longest part of `value` that a regex ignoring case matches only in ASCII, its words
+    /// parted by any gap.
+    fn words(value: &str) -> Option<Self> {
+        let words = Reading::words(value).text;
+        let part = words
+            .split(|c: char| !c.is_ascii())
+            .map(str::trim)
+            .max_by_key(|part| part.len())
+            .filter(|part| !part.is_empty())?;
+        Some(Self {
+            read_as: ReadAs::Words,
+            lead: words.starts_with(part).then_some(0),
+            text: part.into(),
         })
-        .collect()
+    }
+    /// `digits`, `lead` bytes at most before which a match may start.
+    fn digits(digits: &str, lead: usize) -> Self {
+        Self {
+            read_as: ReadAs::Digits,
+            text: digits.into(),
+            lead: Some(lead),
+        }
+    }
+    fn spelled(letters: &str) -> Option<Self> {
+        letters.is_ascii().then(|| Self {
+            read_as: ReadAs::Spelled,
+            text: letters.into(),
+            lead: Some(0),
+        })
+    }
+    /// What the name of `address`, said aloud, starts with, up to what is said in several ways.
+    fn said_address(address: &str) -> Option<Self> {
+        let said = address
+            .split(|c: char| !(c.is_ascii_alphabetic() || matches!(c, '.' | '_')))
+            .next()?
+            .replace('.', "dot")
+            .replace('_', "underscore");
+        (!said.is_empty()).then_some(Self {
+            read_as: ReadAs::Letters,
+            text: said,
+            lead: Some(0),
+        })
+    }
+}
+/// A text, read once in each way values are looked for in it.
+pub(crate) struct Searched<'a> {
+    text: &'a str,
+    words: Reading,
+    digits: Reading,
+    letters: Reading,
+    spelled: Reading,
+    said: Vec<Vec<spoken::Group>>,
+    /// The digits each run in `said` says, a line each, by the run's position.
+    said_digits: Reading,
+}
+impl<'a> Searched<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        let said = spoken::number_runs(text);
+        let mut said_digits = Reading::default();
+        for (run, groups) in said.iter().enumerate() {
+            for digit in spoken::digits_of(groups).chars().chain(['\n']) {
+                said_digits.push(digit, run);
+            }
+        }
+        Self {
+            text,
+            words: Reading::words(text),
+            digits: Reading::digits(text),
+            letters: Reading::letters(text),
+            spelled: Reading::spelled(text),
+            said,
+            said_digits,
+        }
+    }
+}
+/// Many needles looked for in one pass over a reading, each for what it `owners` names.
+struct Sought<T> {
+    needles: AhoCorasick,
+    owners: Vec<T>,
+}
+impl<T: Copy + Ord> Sought<T> {
+    fn new<'n>(needles: impl Iterator<Item = (&'n str, T)>) -> Result<Self> {
+        let (needles, owners): (Vec<&str>, Vec<T>) = needles.unzip();
+        Ok(Self {
+            needles: AhoCorasick::new(needles)?,
+            owners,
+        })
+    }
+    /// Each needle's owner and where in the original each occurrence starts, in order.
+    fn find(&self, reading: &Reading) -> BTreeMap<T, BTreeSet<usize>> {
+        let mut found: BTreeMap<T, BTreeSet<usize>> = BTreeMap::new();
+        for hit in self.needles.find_overlapping_iter(&reading.text) {
+            let owner = self.owners[hit.pattern().as_usize()];
+            let at = reading.from[hit.start()];
+            found.entry(owner).or_default().insert(at);
+        }
+        found
+    }
+}
+/// Many matchers, each of which searches only where a text holds one of its needles, so the
+/// cost of a search follows what the text holds rather than how many values are known.
+pub(crate) struct Matchers {
+    matchers: Vec<Matcher>,
+    /// Each matcher with a pattern that has no needle.
+    always: BTreeSet<usize>,
+    /// By a matcher's position and its pattern's.
+    words: Sought<(usize, usize)>,
+    digits: Sought<(usize, usize)>,
+    letters: Sought<(usize, usize)>,
+    spelled: Sought<(usize, usize)>,
+    said: Sought<usize>,
+}
+impl Matchers {
+    pub(crate) fn new(matchers: Vec<Matcher>) -> Result<Self> {
+        let needles = |read_as: ReadAs| {
+            let patterns = matchers.iter().enumerate().flat_map(|(owner, matcher)| {
+                let patterns = matcher.patterns.iter().enumerate();
+                patterns.map(move |(pattern, lazy)| ((owner, pattern), &lazy.needle))
+            });
+            Sought::new(patterns.filter_map(move |(owner, needle)| {
+                let needle = needle.as_ref().filter(|n| n.read_as == read_as)?;
+                Some((needle.text.as_str(), owner))
+            }))
+        };
+        let numbers = matchers.iter().enumerate();
+        let numbers =
+            numbers.filter_map(|(owner, matcher)| Some((matcher.said.as_ref()?.digits(), owner)));
+        let without = |matcher: &Matcher| matcher.patterns.iter().any(|p| p.needle.is_none());
+        Ok(Self {
+            words: needles(ReadAs::Words)?,
+            digits: needles(ReadAs::Digits)?,
+            letters: needles(ReadAs::Letters)?,
+            spelled: needles(ReadAs::Spelled)?,
+            said: Sought::new(numbers)?,
+            always: (0..matchers.len())
+                .filter(|owner| without(&matchers[*owner]))
+                .collect(),
+            matchers,
+        })
+    }
+    /// Every occurrence of each value in `text`, with its matcher's position, in that order.
+    pub(crate) fn hits(&self, text: &Searched) -> Result<Vec<(usize, Hit)>> {
+        let mut places: BTreeMap<(usize, usize), BTreeSet<usize>> = BTreeMap::new();
+        for (sought, reading) in [
+            (&self.words, &text.words),
+            (&self.digits, &text.digits),
+            (&self.letters, &text.letters),
+            (&self.spelled, &text.spelled),
+        ] {
+            places.extend(sought.find(reading));
+        }
+        let said = self.said.find(&text.said_digits);
+        let mut owners = self.always.clone();
+        owners.extend(places.keys().map(|(owner, _)| owner));
+        owners.extend(said.keys());
+        let mut hits = Vec::new();
+        for owner in owners {
+            let places = |pattern: usize| places.get(&(owner, pattern));
+            let found = self.matchers[owner].hits(text, places, said.get(&owner))?;
+            hits.extend(found.into_iter().map(|hit| (owner, hit)));
+        }
+        Ok(hits)
+    }
 }
 impl Matcher {
     /// Every form of `real`; with `fake`, only those `fake` can be written in.
@@ -1465,7 +1739,7 @@ impl Matcher {
                 },
                 written: real.into(),
             },
-            needles(real.split_whitespace()),
+            Needle::words(real),
         )];
         let mut said = None;
         match &kind {
@@ -1477,12 +1751,7 @@ impl Matcher {
                             .iter()
                             .map(|(s, e)| &written[*s..*e])
                             .collect::<Vec<_>>();
-                        let literals = if numeric {
-                            vec![written.clone()]
-                        } else {
-                            // A date said digit by digit may say `zero` for `oh`.
-                            needles(words.iter().copied().filter(|w| *w != "oh"))
-                        };
+                        let needle = Needle::words(&written);
                         patterns.push((
                             Pattern {
                                 regex: if numeric {
@@ -1506,7 +1775,7 @@ impl Matcher {
                                 edge: if numeric { Edge::Digits } else { Edge::Word },
                                 written,
                             },
-                            literals,
+                            needle,
                         ));
                     }
                 }
@@ -1531,7 +1800,7 @@ impl Matcher {
                         edge: Edge::Digits,
                         written: digits.into(),
                     },
-                    Vec::new(),
+                    Some(Needle::digits(digits, COUNTRY_CODE_LEAD)),
                 ));
                 said = Some(SaidDigits::Phone(number.clone()));
             }
@@ -1548,17 +1817,13 @@ impl Matcher {
                         edge: Edge::Digits,
                         written: digits.into(),
                     },
-                    Vec::new(),
+                    Some(Needle::digits(digits, 0)),
                 ));
                 said = Some(SaidDigits::Digits(run.clone()));
             }
             Kind::Email(address) => {
                 let address = address.as_str();
                 if let Some(regex) = spoken::email_regex(address) {
-                    let mut literals = vec!["at".to_owned()];
-                    if address.contains('.') {
-                        literals.push("dot".into());
-                    }
                     patterns.push((
                         Pattern {
                             regex,
@@ -1567,14 +1832,15 @@ impl Matcher {
                             written: spoken::say_email_like(address, address)
                                 .unwrap_or_else(|| address.into()),
                         },
-                        literals,
+                        Needle::said_address(address),
                     ));
                 }
             }
             Kind::Timestamp(_) => {}
             Kind::Text => {
                 if let Some(letters) = letters_in(real).filter(|l| l.chars().count() >= 3) {
-                    patterns.push((spelled_pattern(&letters, Form::Spelled), Vec::new()));
+                    let needle = Needle::spelled(&letters);
+                    patterns.push((spelled_pattern(&letters, Form::Spelled), needle));
                 }
             }
             Kind::Spelled(letters) => {
@@ -1586,16 +1852,18 @@ impl Matcher {
                         edge: Edge::Word,
                         written: letters.into(),
                     },
-                    vec![letters.into()],
+                    Needle::words(letters),
                 ));
-                patterns.push((spelled_pattern(letters, Form::Spelled), Vec::new()));
+                patterns.push((
+                    spelled_pattern(letters, Form::Spelled),
+                    Needle::spelled(letters),
+                ));
             }
             Kind::Name(name) => {
                 let words = name.words();
                 let escaped: Vec<_> = words.iter().map(|w| regex::escape(w)).collect();
                 let (last, rest) = escaped.split_last().unwrap_or((&escaped[0], &[]));
                 let (said_last, said_rest) = words.split_last().unwrap_or((&words[0], &[]));
-                let literals = needles(words.iter().map(String::as_str));
                 patterns.push((
                     Pattern {
                         regex: format!(r"(?i){}", escaped.join(r"\s+")),
@@ -1603,7 +1871,7 @@ impl Matcher {
                         edge: Edge::Word,
                         written: words.join(" "),
                     },
-                    literals.clone(),
+                    Needle::words(&words.join(" ")),
                 ));
                 patterns.push((
                     Pattern {
@@ -1612,7 +1880,7 @@ impl Matcher {
                         edge: Edge::Word,
                         written: format!("{said_last}, {}", said_rest.join(" ")),
                     },
-                    literals,
+                    Needle::words(&format!("{said_last} {}", said_rest.join(" "))),
                 ));
                 for (index, word) in words.iter().enumerate() {
                     let part = if index + 1 == words.len() {
@@ -1623,18 +1891,18 @@ impl Matcher {
                     if let Some(letters) = letters_in(word).filter(|l| l.chars().count() >= 3) {
                         patterns.push((
                             spelled_pattern(&letters, Form::SpelledWord(part)),
-                            Vec::new(),
+                            Needle::spelled(&letters),
                         ));
                     }
                 }
             }
         }
         let mut lazy: Vec<Lazy> = Vec::new();
-        for (pattern, needles) in patterns {
+        for (pattern, needle) in patterns {
             if !lazy.iter().any(|l| l.pattern.regex == pattern.regex) {
                 lazy.push(Lazy {
                     pattern,
-                    needles,
+                    needle,
                     compiled: std::cell::OnceCell::new(),
                 });
             }
@@ -1656,47 +1924,65 @@ impl Matcher {
         Self { placement, ..self }
     }
 
-    /// The regexes `folded` could hold a match of, compiled on first use.
-    fn candidates<'a>(&'a self, folded: &str) -> Result<Vec<(&'a Regex, Form, Edge)>> {
-        let mut usable = Vec::new();
-        for lazy in &self.patterns {
-            if !lazy.needles.iter().all(|n| folded.contains(n.as_str())) {
-                continue;
-            }
+    /// The regex of `lazy`, compiled on first use, or `None` when it can write no fake.
+    fn regex<'a>(&self, lazy: &'a Lazy) -> Result<Option<&'a Regex>> {
+        if lazy.compiled.get().is_none() {
             let pattern = &lazy.pattern;
-            if lazy.compiled.get().is_none() {
-                let writable = self
-                    .fake
-                    .as_deref()
-                    .is_none_or(|fake| render(fake, pattern.form, &pattern.written).is_some());
-                let regex = if writable {
-                    Some(Regex::new(&pattern.regex)?)
-                } else {
-                    None
-                };
-                let _ = lazy.compiled.set(regex);
-            }
-            if let Some(Some(regex)) = lazy.compiled.get() {
-                usable.push((regex, pattern.form, pattern.edge));
-            }
+            let writable = self
+                .fake
+                .as_deref()
+                .is_none_or(|fake| render(fake, pattern.form, &pattern.written).is_some());
+            let regex = if writable {
+                Some(Regex::new(&pattern.regex)?)
+            } else {
+                None
+            };
+            let _ = lazy.compiled.set(regex);
         }
-        Ok(usable)
+        Ok(lazy.compiled.get().and_then(Option::as_ref))
     }
 
-    /// Every occurrence in `text`, earlier forms first where two cover the same place.
-    /// `folded` is `text` through [`fold`], made once per text for every matcher.
-    pub(crate) fn hits(&self, text: &str, folded: &str) -> Result<Vec<Hit>> {
+    /// Every occurrence in `searched`, earlier forms first where two cover the same place.
+    /// `places` gives where the text holds the needle of the pattern at a position, and `said`
+    /// the runs of spoken numbers that say this one's digits.
+    fn hits<'p>(
+        &self,
+        searched: &Searched,
+        places: impl Fn(usize) -> Option<&'p BTreeSet<usize>>,
+        said: Option<&BTreeSet<usize>>,
+    ) -> Result<Vec<Hit>> {
+        let text = searched.text;
         let mut hits: Vec<Hit> = Vec::new();
-        for (pattern, form, edge) in self.candidates(folded)? {
+        for (position, lazy) in self.patterns.iter().enumerate() {
+            let places = places(position);
+            if lazy.needle.is_some() && places.is_none() {
+                continue;
+            }
+            let Some(regex) = self.regex(lazy)? else {
+                continue;
+            };
+            let (form, edge) = (lazy.pattern.form, lazy.pattern.edge);
+            // The first match from `from` on, sought no earlier than its needle allows.
+            let find = |from: usize| {
+                let from = match (places, lazy.needle.as_ref().and_then(|n| n.lead)) {
+                    (Some(places), Some(lead)) => {
+                        let place = places.range(from..).next()?;
+                        let first = place.saturating_sub(lead).max(from);
+                        (first..=*place).find(|at| text.is_char_boundary(*at))?
+                    }
+                    _ => from,
+                };
+                regex.find_at(text, from).map(|found| found.range())
+            };
             let (matches, edge) = match self.placement {
-                Placement::Anywhere => (
-                    pattern.find_iter(text).map(|m| m.range()).collect(),
-                    Some(edge),
-                ),
+                Placement::Anywhere => {
+                    let next = |found: &std::ops::Range<usize>| find(found.end);
+                    (std::iter::successors(find(0), next).collect(), Some(edge))
+                }
                 // An address's edge is wider than a word's; a word's own would take the letter
                 // of an escape before it for part of it.
                 Placement::WholeWords => (
-                    words::standing_alone(pattern, text),
+                    words::standing_alone(text, find),
                     matches!(edge, Edge::Email).then_some(edge),
                 ),
             };
@@ -1725,9 +2011,9 @@ impl Matcher {
                 });
             }
         }
-        if let Some(said) = &self.said {
-            let runs = spoken::number_runs(text);
-            for (start, end) in spoken::digit_hits(&runs, said.digits(), said.country_code()) {
+        if let (Some(said), Some(runs)) = (&self.said, said) {
+            let runs = runs.iter().map(|run| &searched.said[*run]);
+            for (start, end) in spoken::digit_hits(runs, said.digits(), said.country_code()) {
                 let counts = self.placement == Placement::Anywhere
                     || words::stands_alone(text, &(start..end));
                 if counts && !hits.iter().any(|h| h.start < end && start < h.end) {

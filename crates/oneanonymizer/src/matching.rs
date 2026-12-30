@@ -288,7 +288,11 @@ impl ValueMatcher {
             match self.placement {
                 Placement::Anywhere => findings.extend(regex_hits(input, variant, label, plugin)),
                 Placement::WholeWords => {
-                    let alone = words::standing_alone(variant, &input.text);
+                    let alone = words::standing_alone(&input.text, |from| {
+                        variant
+                            .find_at(&input.text, from)
+                            .map(|found| found.range())
+                    });
                     findings.extend(
                         alone
                             .into_iter()

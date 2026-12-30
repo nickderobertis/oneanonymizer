@@ -121,6 +121,15 @@ the workflow's top-level `replace:` map, then scans the rewritten text with the 
   fake's matching parts. A word spelled out letter by letter gets one fake word spelled out.
   A title before the name stays as written: `Dr. Vance` becomes `Dr. Fenwick`. A name written
   in lowercase gets a lowercase fake, which the map holds capitalized.
+  Fakes are drawn from 8,000 given names and 8,000 family names, each used for one real name,
+  so one map can replace that many different first and last names. Names the map holds as real
+  leave fewer, as no fake holds one, and a name with no fake left is reported.
+  An initial stays one: beside `Marla Tovey`, whose fake is `Blair Stanmore`, `Marla T.` becomes
+  `Blair S.` and `M. Tovey` becomes `B. Stanmore`. Where the map knows no fuller name, the
+  initial is drawn, and a whole name learned later is given a fake that starts with it where one
+  is free. Two people whose fakes are the same once shortened share the short one. An initial
+  alone gets no pair in the map, and one an earlier release recorded, such as `T.`, is not found
+  inside a fake.
 - `date`, `phone`, `email`: another date, a `555-01xx` number, or an address at
   `example.com`. An ISO 8601 timestamp becomes another of the same format: its date and time
   change, and its precision and zone designator stay.

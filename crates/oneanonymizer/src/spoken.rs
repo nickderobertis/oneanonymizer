@@ -187,7 +187,7 @@ fn read(words: &[Word]) -> Option<Vec<Group>> {
     }
     Some(groups)
 }
-fn digits_of(groups: &[Group]) -> String {
+pub(crate) fn digits_of(groups: &[Group]) -> String {
     groups.iter().map(|g| g.saying.digits()).collect()
 }
 /// The digits `text` says when every word of it is a spoken digit or number.
@@ -235,8 +235,8 @@ pub(crate) enum CountryCode {
     None,
 }
 /// The byte ranges where `runs` say `digits`, each starting and ending on whole groups.
-pub(crate) fn digit_hits(
-    runs: &[Vec<Group>],
+pub(crate) fn digit_hits<'a>(
+    runs: impl Iterator<Item = &'a Vec<Group>>,
     digits: &str,
     country_code: CountryCode,
 ) -> Vec<(usize, usize)> {

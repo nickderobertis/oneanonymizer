@@ -7,6 +7,7 @@ mod forms;
 mod generate;
 mod inputs;
 mod matching;
+mod names;
 mod plugins;
 mod real_texts;
 mod replace;

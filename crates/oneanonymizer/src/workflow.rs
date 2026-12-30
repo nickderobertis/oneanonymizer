@@ -796,14 +796,16 @@ fn known_form_hits(inputs: &[Input], known: &[KnownValue]) -> Result<Vec<Detecte
     }
     let matchers = known
         .iter()
-        .map(|value| Ok((value, value.matcher()?)))
+        .map(KnownValue::matcher)
         .collect::<Result<Vec<_>>>()?;
+    let matchers = forms::Matchers::new(matchers)?;
     for input in inputs {
-        let folded = forms::fold(&input.text);
-        for (value, matcher) in &matchers {
-            for hit in matcher.hits(&input.text, &folded)? {
-                findings.push(known_detected(input, hit.start..hit.end, value.real())?);
-            }
+        for (value, hit) in matchers.hits(&forms::Searched::new(&input.text))? {
+            findings.push(known_detected(
+                input,
+                hit.start..hit.end,
+                known[value].real(),
+            )?);
         }
     }
     Ok(findings)

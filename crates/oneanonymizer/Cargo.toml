@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Detect identifying values through declared, isolated plugin workflows"
 
 [dependencies]
+aho-corasick = "1"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
