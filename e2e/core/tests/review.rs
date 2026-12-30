@@ -839,8 +839,7 @@ fn a_portion_taken_out_of_a_record_is_missed() {
     }
     let taken = h.next("record", None).unwrap();
     edit_record(&h, "record", |lines| {
-        let held = lines[1]["extension"]["portions"].as_array_mut().unwrap();
-        held.retain(|portion| portion["id"] != taken.id.as_str());
+        lines.retain(|line| line["portion"]["id"] != taken.id.as_str());
     });
     h.read("record", None);
     let out = h.check(NOT_COVERED, &["--record", "record"]);
@@ -997,7 +996,27 @@ fn a_stopped_review_goes_on_with_a_longer_range() {
     std::fs::write(h.root().join("record"), stopped).unwrap();
 
     let three = h.commit(&[&two], "three", &[(b"c.txt", file(numbered("c", 0..300)))]);
+    let before = h.bytes("record").len() - br#"{"done":{"port"#.len();
     h.start("record", &base, &three, &[]);
+    // So does a `start` that was stopped with some of its portions written, or all but the
+    // last line: `next` prints none of them, and the next `start` adds them again.
+    let whole = h.bytes("record");
+    let last = whole.len()
+        - whole
+            .split_inclusive(|b| *b == b'\n')
+            .next_back()
+            .unwrap()
+            .len();
+    let first = before + whole[before..].iter().position(|b| *b == b'\n').unwrap() + 1;
+    for cut in [first, last - 9, last] {
+        std::fs::write(h.root().join("record"), &whole[..cut]).unwrap();
+        let printed = h.succeed(&["next", "--record", "record"]);
+        assert!(!printed.contains("c.txt"), "{printed}");
+        let range = format!("{base}..{three}");
+        h.check(NOT_COVERED, &["--record", "record", "--git-range", &range]);
+        h.start("record", &base, &three, &[]);
+        assert_eq!(h.bytes("record"), whole);
+    }
     let mut texts = Vec::new();
     while let Some(portion) = h.next("record", None) {
         h.check(UNREAD, &["--record", "record"]);
@@ -1527,11 +1546,31 @@ fn a_range_or_record_that_cannot_be_read_is_refused() {
     damage(
         &|lines| lines[1]["extension"]["paths"] = Value::Array(Vec::new()),
         &next,
-        "names a path, text or part it lacks",
+        "changed what portion",
+    );
+    damage(
+        &|lines| lines[2]["portion"]["part"] = 2.into(),
+        &next,
+        "names a part it lacks",
+    );
+    damage(
+        &|lines| {
+            lines.remove(1);
+        },
+        &next,
+        "a portion of no range",
+    );
+    damage(
+        &|lines| {
+            let twice = lines[1].clone();
+            lines.insert(3, twice);
+        },
+        &next,
+        "its lines are out of order",
     );
     // Neither a portion of other text nor one that asks for fewer words passes for the first.
     let portion = |lines: &mut Vec<Value>, field: &str, value: Value| {
-        lines[1]["extension"]["portions"][0][field] = value;
+        lines[2]["portion"][field] = value;
     };
     let changed = "changed what portion";
     let far =

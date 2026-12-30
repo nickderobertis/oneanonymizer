@@ -2,7 +2,7 @@
 use super::{
     git::{Entry, Objects, Oid, Repository},
     layout::Span,
-    record::{Digest, Record, Text},
+    record::{Digest, Text, Whole},
     text::{Key, KeyHash, KeySet, Lines, digest, is_text, neighbor_keys},
 };
 use anyhow::Result;
@@ -156,21 +156,25 @@ pub(super) struct Holdings<'a> {
     files: HashMap<Digest, BTreeMap<&'a Oid, Vec<&'a Span>>>,
 }
 impl<'a> Holdings<'a> {
-    pub(super) fn of(records: impl IntoIterator<Item = &'a Record>, counted: Counted) -> Self {
+    pub(super) fn of(records: impl IntoIterator<Item = &'a Whole<'a>>, counted: Counted) -> Self {
         let mut found = Self::default();
-        for record in records {
-            let paths = record.paths();
-            for (added, portion) in record.portions() {
+        for Whole {
+            record,
+            paths,
+            portions,
+        } in records
+        {
+            for portion in portions {
                 let counts = match counted {
                     Counted::Held => true,
-                    Counted::Read => record.is_read(portion),
+                    Counted::Read => record.is_read(&portion.id),
                     Counted::Part(part) => portion.part == part,
                 };
                 if !counts {
                     continue;
                 }
                 for piece in &portion.pieces {
-                    match &added.texts[piece.text] {
+                    match &portion.texts[piece.text] {
                         Text::Message { message, .. } => found.messages.entry(*message),
                         Text::Path { path, .. } => found.paths.entry(paths[path - 1]),
                         Text::File { path, blob, .. } => {

@@ -213,7 +213,7 @@ fn measure(binary: PathBuf, workload: &Workload) -> Value {
     // Parsed whole, it would make this process large, and Linux counts that as the peak of
     // each command it starts.
     let ids: Vec<_> = text
-        .split("{\"id\":\"")
+        .split("{\"portion\":{\"id\":\"")
         .skip(1)
         .map(|rest| rest.split('"').next().unwrap().to_owned())
         .collect();

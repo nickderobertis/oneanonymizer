@@ -1,5 +1,6 @@
 //! The record file: one JSON object a line, only ever added to, so that a stopped or a
-//! concurrent command loses nothing another one stored.
+//! concurrent command loses nothing another one stored. Each portion has a line of its own,
+//! which a command that is about one portion need not read in the others.
 use super::{
     PortionId, PortionSize, ReviewFinding,
     git::Oid,
@@ -13,6 +14,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     num::NonZeroUsize,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -64,7 +66,7 @@ pub(super) enum Text {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Piece {
-    /// The text's place in its extension's `texts`.
+    /// The text's place in its portion's `texts`.
     pub(super) text: usize,
     pub(super) span: Span,
 }
@@ -75,28 +77,112 @@ pub(super) struct Portion {
     pub(super) id: PortionId,
     pub(super) part: usize,
     pub(super) characters: usize,
+    // `Heading` is all that stands before this.
     pub(super) words: usize,
+    pub(super) texts: Vec<Text>,
     pub(super) pieces: Vec<Piece>,
 }
-
-/// What one `start` added: the range it was given and the portions that were new in it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Extension {
-    pub(super) base: Oid,
-    pub(super) head: Oid,
-    /// The paths it gave a number, by the digests of their bytes.
-    pub(super) paths: Vec<Digest>,
-    pub(super) texts: Vec<Text>,
-    pub(super) portions: Vec<Portion>,
-    /// Of every portion's id and part, which shows a portion taken out afterwards.
-    pub(super) seal: Digest,
+impl Portion {
+    pub(super) fn new(
+        part: usize,
+        characters: usize,
+        words: usize,
+        texts: Vec<Text>,
+        pieces: Vec<Piece>,
+        paths: &[Digest],
+    ) -> Result<Self> {
+        Ok(Self {
+            id: portion_id((words, characters), &texts, &pieces, paths)?,
+            part,
+            characters,
+            words,
+            texts,
+            pieces,
+        })
+    }
 }
 
-pub(super) fn seal(portions: &[Portion]) -> Digest {
+/// A digest of every object, line and byte a portion names, and of its counts.
+fn portion_id(
+    counts: (usize, usize),
+    texts: &[Text],
+    pieces: &[Piece],
+    paths: &[Digest],
+) -> Result<PortionId> {
+    let mut named = serde_json::to_vec(&counts)?;
+    for piece in pieces {
+        let text = texts.get(piece.text).context("a piece without its text")?;
+        let path = match text {
+            Text::Message { .. } => None,
+            Text::Path { path, .. } | Text::File { path, .. } => Some(
+                path.checked_sub(1)
+                    .and_then(|place| paths.get(place))
+                    .context("a text without its path")?,
+            ),
+        };
+        serde_json::to_writer(&mut named, &(text, path, &piece.span))?;
+    }
+    String::from(Digest(digest(&[&named])))[..16].parse()
+}
+
+/// What a command reads of each portion it is not about.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Heading {
+    id: PortionId,
+    part: usize,
+    characters: usize,
+}
+impl Heading {
+    const LINE: &[u8] = b"{\"portion\":";
+
+    fn of(line: &[u8]) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Line {
+            portion: Heading,
+        }
+        // As this program writes a line, its heading stands first. One written in another
+        // order is read whole.
+        if let Some(end) = memchr::memmem::find(line, b",\"words\":")
+            && let Ok(Line { portion }) = serde_json::from_slice(&[&line[..end], b"}}"].concat())
+        {
+            return Ok(portion);
+        }
+        Ok(serde_json::from_slice::<Line>(line)?.portion)
+    }
+}
+
+/// A portion's heading, and where its line stands in the record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Listed {
+    pub(super) id: PortionId,
+    pub(super) part: usize,
+    pub(super) characters: usize,
+    line: Range<usize>,
+}
+
+/// The range one `start` was given, and the paths it gave a number, by the digests of their
+/// bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Added {
+    pub(super) base: Oid,
+    pub(super) head: Oid,
+    pub(super) paths: Vec<Digest>,
+}
+
+/// What one `start` added, as the record holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Extension {
+    pub(super) added: Added,
+    pub(super) portions: Vec<Listed>,
+    seal: Digest,
+}
+
+/// Of every portion's id and part, which shows a portion taken out afterwards.
+fn seal<'a>(portions: impl IntoIterator<Item = (&'a PortionId, usize)>) -> Digest {
     let listed: String = portions
-        .iter()
-        .map(|portion| format!("{} {}\n", portion.id, portion.part))
+        .into_iter()
+        .map(|(id, part)| format!("{id} {part}\n"))
         .collect();
     Digest(digest(&[listed.as_bytes()]))
 }
@@ -112,8 +198,18 @@ struct Done {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Event {
-    Extension(Extension),
+    /// Its portions follow, and then their seal, without which none of them counts.
+    Extension(Added),
+    Portion(Portion),
+    Seal(Digest),
     Done(Done),
+}
+impl Event {
+    fn write(&self, out: &mut Vec<u8>) -> Result<()> {
+        serde_json::to_writer(&mut *out, self)?;
+        out.push(b'\n');
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -123,8 +219,8 @@ pub(super) struct Record {
     pub(super) extensions: Vec<Extension>,
     pub(super) read: HashSet<PortionId>,
     done: Vec<Done>,
-    /// How much of the file is whole lines; a command that was stopped can leave more.
-    whole: u64,
+    /// The file as far as it is whole; a command that was stopped can leave more.
+    content: Vec<u8>,
 }
 
 impl Record {
@@ -135,19 +231,11 @@ impl Record {
             extensions: Vec::new(),
             read: HashSet::new(),
             done: Vec::new(),
-            whole: 0,
+            content: Vec::new(),
         }
     }
 
-    /// The record with every portion compared with its id.
     pub(super) fn load(path: &Path) -> Result<Self> {
-        let record = Self::load_to_read(path)?;
-        record.are_unchanged(record.portions())?;
-        Ok(record)
-    }
-
-    /// The record for a command that is about one portion, and compares that one alone.
-    pub(super) fn load_to_read(path: &Path) -> Result<Self> {
         let mut file = File::open(path).with_context(|| {
             format!(
                 "reading the record {}. Next: make it with `oneanonymizer review start`",
@@ -161,7 +249,7 @@ impl Record {
     fn read_from(path: &Path, file: &mut File) -> Result<Self> {
         let mut content = Vec::new();
         file.read_to_end(&mut content)?;
-        Self::parse(path, &content).with_context(|| {
+        Self::parse(path, content).with_context(|| {
             format!(
                 "{} is no review record this version reads. Next: restore it, or start a new one",
                 path.display()
@@ -169,68 +257,86 @@ impl Record {
         })
     }
 
-    fn parse(path: &Path, content: &[u8]) -> Result<Self> {
-        let whole = memchr::memrchr(b'\n', content).map_or(0, |last| last + 1);
-        let mut lines = content[..whole].split_inclusive(|b| *b == b'\n');
-        let division: Division = serde_json::from_slice(lines.next().context("it is empty")?)?;
+    fn parse(path: &Path, mut content: Vec<u8>) -> Result<Self> {
+        content.truncate(memchr::memrchr(b'\n', &content).map_or(0, |last| last + 1));
+        let mut at = memchr::memchr(b'\n', &content).context("it is empty")? + 1;
+        let division: Division = serde_json::from_slice(&content[..at])?;
         ensure!(
             division.schema_version == SCHEMA_VERSION,
             "its schema version is {}",
             division.schema_version
         );
-        let mut record = Self {
-            whole: whole as u64,
-            ..Self::new(path, division)
-        };
-        for line in lines {
-            match serde_json::from_slice(line)? {
-                Event::Extension(extension) => record.extend(extension)?,
-                Event::Done(done) => record.mark(done),
+        let mut record = Self::new(path, division);
+        // The start of an extension not yet sealed, its range and its portions.
+        let mut open: Option<(usize, Added, Vec<Listed>)> = None;
+        while let Some(length) = memchr::memchr(b'\n', &content[at..]) {
+            let line = at..at + length + 1;
+            at = line.end;
+            let text = &content[line.clone()];
+            if text.starts_with(Heading::LINE) {
+                let Heading {
+                    id,
+                    part,
+                    characters,
+                } = Heading::of(text)?;
+                ensure!(
+                    (1..=division.parts.get()).contains(&part),
+                    "it names a part it lacks"
+                );
+                let (.., portions) = open.as_mut().context("a portion of no range")?;
+                portions.push(Listed {
+                    id,
+                    part,
+                    characters,
+                    line,
+                });
+                continue;
+            }
+            match (serde_json::from_slice(text)?, open.take()) {
+                (Event::Extension(added), None) => open = Some((line.start, added, Vec::new())),
+                (Event::Seal(seal), Some((_, added, portions))) => {
+                    record.extensions.push(Extension {
+                        added,
+                        portions,
+                        seal,
+                    });
+                }
+                (Event::Done(done), None) => record.mark(done),
+                _ => bail!("its lines are out of order"),
             }
         }
-        let held: HashSet<_> = record.portions().map(|(_, portion)| &portion.id).collect();
+        if let Some((start, ..)) = open {
+            content.truncate(start);
+        }
+        let held: HashSet<_> = record.portions().map(|portion| &portion.id).collect();
         ensure!(
             record.read.iter().all(|portion| held.contains(portion)),
             "it marks a portion read that it lacks"
         );
+        record.content = content;
         Ok(record)
     }
 
-    fn extend(&mut self, extension: Extension) -> Result<()> {
-        let paths = self.paths().len() + extension.paths.len();
-        let numbered = extension.texts.iter().all(|text| match text {
-            Text::Message { .. } => true,
-            Text::Path { path, .. } | Text::File { path, .. } => (1..=paths).contains(path),
-        });
-        let placed = extension.portions.iter().all(|portion| {
-            (1..=self.division.parts.get()).contains(&portion.part)
-                && portion
-                    .pieces
-                    .iter()
-                    .all(|piece| piece.text < extension.texts.len())
-        });
-        ensure!(numbered && placed, "it names a path, text or part it lacks");
-        self.extensions.push(extension);
-        Ok(())
-    }
-
-    /// Refuses portions that hold other than what they were made with. An id is of every
-    /// object, line and byte its portion names.
-    pub(super) fn are_unchanged<'a>(
-        &self,
-        portions: impl IntoIterator<Item = (&'a Extension, &'a Portion)>,
-    ) -> Result<()> {
-        let paths = self.paths();
-        for (added, portion) in portions {
+    /// A portion, refused where it holds other than what it was made with.
+    pub(super) fn portion(&self, listed: &Listed, paths: &[Digest]) -> Result<Portion> {
+        let read = || {
+            let Event::Portion(portion) =
+                serde_json::from_slice(&self.content[listed.line.clone()])?
+            else {
+                bail!("it is no portion");
+            };
             let counts = (portion.words, portion.characters);
-            ensure!(
-                portion_id(&portion.pieces, counts, &added.texts, &paths)? == portion.id,
+            let id = portion_id(counts, &portion.texts, &portion.pieces, paths)?;
+            ensure!(id == listed.id, "its id is of something else");
+            Ok(portion)
+        };
+        read().with_context(|| {
+            format!(
                 "{} changed what portion {} holds. Next: restore it, or start a new one",
                 self.path.display(),
-                portion.id
-            );
-        }
-        Ok(())
+                listed.id
+            )
+        })
     }
 
     fn mark(&mut self, done: Done) {
@@ -242,18 +348,18 @@ impl Record {
     pub(super) fn paths(&self) -> Vec<Digest> {
         self.extensions
             .iter()
-            .flat_map(|added| added.paths.iter().copied())
+            .flat_map(|extension| extension.added.paths.iter().copied())
             .collect()
     }
 
-    pub(super) fn portions(&self) -> impl Iterator<Item = (&Extension, &Portion)> {
+    pub(super) fn portions(&self) -> impl Iterator<Item = &Listed> {
         self.extensions
             .iter()
-            .flat_map(|added| added.portions.iter().map(move |portion| (added, portion)))
+            .flat_map(|extension| &extension.portions)
     }
 
-    pub(super) fn is_read(&self, portion: &Portion) -> bool {
-        self.read.contains(&portion.id)
+    pub(super) fn is_read(&self, portion: &PortionId) -> bool {
+        self.read.contains(portion)
     }
 
     pub(super) fn has_part(&self, part: usize) -> Result<()> {
@@ -268,9 +374,10 @@ impl Record {
 
     /// Refuses a record that lacks a portion its division made.
     pub(super) fn is_whole(&self) -> Result<()> {
-        for added in &self.extensions {
+        for extension in &self.extensions {
+            let listed = extension.portions.iter();
             ensure!(
-                seal(&added.portions) == added.seal,
+                seal(listed.map(|portion| (&portion.id, portion.part))) == extension.seal,
                 "{} lacks a portion its division made, so it cannot say what a part holds. \
                  Next: restore it, or start a new record",
                 self.path.display()
@@ -286,13 +393,20 @@ impl Record {
             .collect()
     }
 
-    /// Stores `extension`, computed from this record as it was loaded.
-    pub(super) fn store(mut self, extension: Extension) -> Result<Self> {
-        if self.whole == 0 {
+    /// Stores what a `start` adds, computed from this record as it was loaded, and gives the
+    /// record that holds it.
+    pub(super) fn store(self, added: Added, portions: Vec<Portion>) -> Result<Self> {
+        let seal = seal(portions.iter().map(|portion| (&portion.id, portion.part)));
+        let mut lines = Vec::new();
+        Event::Extension(added).write(&mut lines)?;
+        for portion in portions {
+            Event::Portion(portion).write(&mut lines)?;
+        }
+        Event::Seal(seal).write(&mut lines)?;
+        let content = if self.content.is_empty() {
             let mut content = serde_json::to_vec(&self.division)?;
             content.push(b'\n');
-            serde_json::to_writer(&mut content, &Event::Extension(extension.clone()))?;
-            content.push(b'\n');
+            content.append(&mut lines);
             let directory = match self.path.parent() {
                 Some(parent) if !parent.as_os_str().is_empty() => parent,
                 _ => Path::new("."),
@@ -311,6 +425,7 @@ impl Record {
                     self.path.display()
                 )
             })?;
+            content
         } else {
             let (mut file, current) = Self::open_to_add(&self.path)?;
             ensure!(
@@ -318,12 +433,11 @@ impl Record {
                 "another `review start` changed {} meanwhile. Next: run the command again",
                 self.path.display()
             );
-            current.append(&mut file, &Event::Extension(extension.clone()))?;
+            current.append(&mut file, &lines)?;
             // Portions may have been marked read since this one was loaded.
-            self = current;
-        }
-        self.extend(extension)?;
-        Ok(self)
+            [current.content, lines].concat()
+        };
+        Self::parse(&self.path, content)
     }
 
     /// The record's file, locked until it is dropped, and what it holds under that lock.
@@ -345,10 +459,10 @@ impl Record {
         findings: Vec<ReviewFinding>,
     ) -> Result<()> {
         let (mut file, record) = Self::open_to_add(path)?;
-        let Some((added, found)) = record.portions().find(|(_, held)| held.id == *portion) else {
+        let Some(listed) = record.portions().find(|held| held.id == *portion) else {
             bail!("{} has no portion {portion}", path.display());
         };
-        record.are_unchanged([(added, found)])?;
+        let found = record.portion(listed, &record.paths())?;
         ensure!(
             words
                 .split_whitespace()
@@ -367,43 +481,43 @@ impl Record {
             .into_iter()
             .filter(|finding| !stored.contains(&finding))
             .collect();
-        if record.is_read(found) && findings.is_empty() {
+        if record.is_read(portion) && findings.is_empty() {
             return Ok(());
         }
-        record.append(
-            &mut file,
-            &Event::Done(Done {
-                portion: portion.clone(),
-                findings,
-            }),
-        )
+        let mut line = Vec::new();
+        Event::Done(Done {
+            portion: portion.clone(),
+            findings,
+        })
+        .write(&mut line)?;
+        record.append(&mut file, &line)
     }
 
-    fn append(&self, file: &mut File, event: &Event) -> Result<()> {
-        let mut line = serde_json::to_vec(event)?;
-        line.push(b'\n');
-        file.set_len(self.whole)?;
+    fn append(&self, file: &mut File, lines: &[u8]) -> Result<()> {
+        file.set_len(self.content.len() as u64)?;
         file.seek(SeekFrom::End(0))?;
-        file.write_all(&line)?;
+        file.write_all(lines)?;
         Ok(file.sync_data()?)
     }
 }
 
-/// The id of a portion with these pieces, and this many check words and characters.
-pub(super) fn portion_id(
-    pieces: &[Piece],
-    counts: (usize, usize),
-    texts: &[Text],
-    paths: &[Digest],
-) -> Result<PortionId> {
-    let mut named = serde_json::to_vec(&counts)?;
-    for piece in pieces {
-        let text = texts.get(piece.text).context("a piece without its text")?;
-        let path = match text {
-            Text::Message { .. } => None,
-            Text::Path { path, .. } | Text::File { path, .. } => paths.get(path - 1),
-        };
-        serde_json::to_writer(&mut named, &(text, path, &piece.span))?;
+/// A record with all its portions, for a command that is about every one.
+pub(super) struct Whole<'a> {
+    pub(super) record: &'a Record,
+    pub(super) paths: Vec<Digest>,
+    pub(super) portions: Vec<Portion>,
+}
+impl<'a> Whole<'a> {
+    pub(super) fn of(record: &'a Record) -> Result<Self> {
+        let paths = record.paths();
+        let portions = record
+            .portions()
+            .map(|listed| record.portion(listed, &paths))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            record,
+            paths,
+            portions,
+        })
     }
-    String::from(Digest(digest(&[&named])))[..16].parse()
 }

@@ -14,7 +14,7 @@ pub use git::Oid;
 use git::{Objects, Repository};
 use layout::{Draft, LEAST_PORTION, Packer, Passage, path_label, print_portion};
 use range::{Counted, Holdings, Place, Range, Visit, walk};
-use record::{Division, Extension, Piece, Portion, Record, Text, portion_id, seal};
+use record::{Added, Division, Piece, Portion, Record, Text, Whole};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -276,7 +276,8 @@ pub fn review_start(root: &Path, options: &ReviewStart) -> Result<ReviewStarted>
     let range = Range::read(&repository, base, head)?;
     let listed = started.elapsed();
     let mut objects = repository.objects()?;
-    let mut added = Adding::to(&record, &range);
+    let whole = Whole::of(&record)?;
+    let mut added = Adding::to(&whole.paths, &range);
     let mut not_text = BTreeMap::new();
     let limit = record.division.portion_size.characters();
     let parts = record.division.parts.get();
@@ -284,7 +285,7 @@ pub fn review_start(root: &Path, options: &ReviewStart) -> Result<ReviewStarted>
     walk(
         &range,
         &mut objects,
-        &[Holdings::of([&record], Counted::Held)],
+        &[Holdings::of([&whole], Counted::Held)],
         |visit| {
             let listed: Vec<usize> = visit
                 .listed
@@ -325,17 +326,17 @@ pub fn review_start(root: &Path, options: &ReviewStart) -> Result<ReviewStarted>
         };
         with_text(text, path, &mut objects, found)
     })?;
-    let extension = added.finish(divided)?;
+    let (added, portions) = added.finish(divided)?;
     let leveled = started.elapsed() - listed - read - compared;
     // A range already in the record adds nothing, unless a portion was lost from it.
     let known = record
         .extensions
         .iter()
-        .any(|held| (&held.base, &held.head) == (&range.base, &range.head));
-    let record = if known && extension.portions.is_empty() {
+        .any(|held| (&held.added.base, &held.added.head) == (&range.base, &range.head));
+    let record = if known && portions.is_empty() {
         record
     } else {
-        record.store(extension)?
+        record.store(added, portions)?
     };
     let mut summary = vec![
         ReviewPart {
@@ -345,10 +346,10 @@ pub fn review_start(root: &Path, options: &ReviewStart) -> Result<ReviewStarted>
         };
         parts
     ];
-    for (_, portion) in record.portions() {
+    for portion in record.portions() {
         let part = &mut summary[portion.part - 1];
         part.portions += 1;
-        part.unread += usize::from(!record.is_read(portion));
+        part.unread += usize::from(!record.is_read(&portion.id));
         part.tokens += portion.characters.div_ceil(PortionSize::CHARACTERS_A_TOKEN);
     }
     Ok(ReviewStarted {
@@ -418,13 +419,12 @@ struct Adding<'a> {
     texts: Vec<Text>,
 }
 impl<'a> Adding<'a> {
-    fn to(record: &Record, range: &'a Range) -> Self {
-        let paths = record.paths();
+    fn to(paths: &[record::Digest], range: &'a Range) -> Self {
         Self {
             range,
             first_new: paths.len(),
-            numbers: (1..).zip(&paths).map(|(n, path)| (*path, n)).collect(),
-            paths,
+            numbers: (1..).zip(paths).map(|(n, path)| (*path, n)).collect(),
+            paths: paths.to_vec(),
             places: (0..)
                 .zip(&range.paths)
                 .map(|(n, path)| (path.digest, n))
@@ -466,35 +466,36 @@ impl<'a> Adding<'a> {
         Some(&self.range.paths[*place].path)
     }
 
-    fn finish(self, divided: Vec<(usize, Draft)>) -> Result<Extension> {
+    fn finish(self, divided: Vec<(usize, Draft)>) -> Result<(Added, Vec<Portion>)> {
         let mut portions = Vec::with_capacity(divided.len());
         for (part, draft) in divided {
-            let pieces: Vec<Piece> = draft
-                .pieces
-                .into_iter()
-                .map(|(text, span)| Piece { text, span })
-                .collect();
-            portions.push(Portion {
-                id: portion_id(
-                    &pieces,
-                    (draft.words, draft.characters),
-                    &self.texts,
-                    &self.paths,
-                )?,
+            let mut texts = Vec::new();
+            let mut pieces = Vec::with_capacity(draft.pieces.len());
+            let mut last = None;
+            for (text, span) in draft.pieces {
+                if last.replace(text) != Some(text) {
+                    texts.push(self.texts[text].clone());
+                }
+                pieces.push(Piece {
+                    text: texts.len() - 1,
+                    span,
+                });
+            }
+            portions.push(Portion::new(
                 part,
-                characters: draft.characters,
-                words: draft.words,
+                draft.characters,
+                draft.words,
+                texts,
                 pieces,
-            });
+                &self.paths,
+            )?);
         }
-        Ok(Extension {
+        let added = Added {
             base: self.range.base.clone(),
             head: self.range.head.clone(),
             paths: self.paths[self.first_new..].to_vec(),
-            texts: self.texts,
-            seal: seal(&portions),
-            portions,
-        })
+        };
+        Ok((added, portions))
     }
 }
 
@@ -550,21 +551,22 @@ pub fn review_next(
     record: &Path,
     part: Option<NonZeroUsize>,
 ) -> Result<Option<String>> {
-    let record = Record::load_to_read(record)?;
+    let record = Record::load(record)?;
     if let Some(part) = part {
         record.has_part(part.get())?;
     }
-    let Some((added, portion)) = record.portions().find(|(_, portion)| {
-        part.is_none_or(|part| part.get() == portion.part) && !record.is_read(portion)
+    let Some(listed) = record.portions().find(|portion| {
+        part.is_none_or(|part| part.get() == portion.part) && !record.is_read(&portion.id)
     }) else {
         return Ok(None);
     };
-    record.are_unchanged([(added, portion)])?;
+    let paths = record.paths();
+    let portion = record.portion(listed, &paths)?;
     let repository = Repository::at(root);
     let mut commits: Vec<Oid> = portion
         .pieces
         .iter()
-        .filter_map(|piece| match &added.texts[piece.text] {
+        .filter_map(|piece| match &portion.texts[piece.text] {
             Text::Message { .. } => None,
             Text::Path { commit, .. } | Text::File { commit, .. } => Some(commit.clone()),
         })
@@ -576,11 +578,10 @@ pub fn review_next(
         .flatten()
         .map(|change| (record::Digest(text::digest(&[&change.path])), change.path))
         .collect();
-    let paths = record.paths();
     let mut objects = repository.objects()?;
     let mut printed = Vec::with_capacity(portion.pieces.len());
     for pieces in portion.pieces.chunk_by(|one, next| one.text == next.text) {
-        let text = &added.texts[pieces[0].text];
+        let text = &portion.texts[pieces[0].text];
         let path = match text {
             Text::Message { .. } => None,
             Text::Path { path, .. } | Text::File { path, .. } => names.get(&paths[path - 1]),
@@ -620,7 +621,7 @@ pub fn review_done(
 
 /// The findings of a record, in the order they were stored.
 pub fn review_findings(record: &Path) -> Result<Vec<ReviewFinding>> {
-    Ok(Record::load_to_read(record)?.findings())
+    Ok(Record::load(record)?.findings())
 }
 
 /// The ranges to check, without one that another holds whole.
@@ -633,7 +634,8 @@ fn ranges(
         return Ok(vec![resolve(repository, range)?]);
     }
     let mut kept: Vec<(Oid, Oid)> = Vec::new();
-    for added in records.iter().flat_map(|record| &record.extensions) {
+    let extensions = records.iter().flat_map(|record| &record.extensions);
+    for added in extensions.map(|extension| &extension.added) {
         let holds = |outer: &(Oid, Oid), inner: &(Oid, Oid)| {
             Ok::<_, anyhow::Error>(
                 outer.0 == inner.0
@@ -669,14 +671,15 @@ pub fn review_check(root: &Path, options: &ReviewCheck) -> Result<ReviewVerdict>
         .map(|path| Record::load(path))
         .collect::<Result<_>>()?;
     let first = records.first().context("a check needs a record")?;
+    let wholes = records.iter().map(Whole::of).collect::<Result<Vec<_>>>()?;
     let mut holdings = vec![
-        Holdings::of(&records, Counted::Read),
-        Holdings::of(&records, Counted::Held),
+        Holdings::of(&wholes, Counted::Read),
+        Holdings::of(&wholes, Counted::Held),
     ];
     if let Some(part) = options.part {
         first.has_part(part.get())?;
         first.is_whole()?;
-        holdings.push(Holdings::of([first], Counted::Part(part.get())));
+        holdings.push(Holdings::of(&wholes[..1], Counted::Part(part.get())));
     }
     let repository = Repository::at(root);
     let mut objects = repository.objects()?;
