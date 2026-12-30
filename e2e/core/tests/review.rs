@@ -3,7 +3,7 @@
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    io::Write,
+    io::{Read, Write},
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -1445,12 +1445,14 @@ fn processes_on_two_parts_of_one_record_lose_nothing() {
     );
     // While another process holds the record, one that adds to it waits its turn.
     let first = h.next("record", Some(1)).unwrap();
-    let held = std::fs::File::options()
-        .append(true)
+    let before = h.bytes("record");
+    // Windows locks only a file open to read or write, and then lets no other handle read it.
+    let mut held = std::fs::File::options()
+        .read(true)
+        .write(true)
         .open(h.root().join("record"))
         .unwrap();
     held.lock().unwrap();
-    let before = h.bytes("record");
     let mut waiting = h
         .command()
         .args(["done", "--record", "record", "--portion", &first.id])
@@ -1469,7 +1471,9 @@ fn processes_on_two_parts_of_one_record_lose_nothing() {
         assert!(waiting.try_wait().unwrap().is_none(), "it did not wait");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(h.bytes("record"), before);
+    let mut after = Vec::new();
+    held.read_to_end(&mut after).unwrap();
+    assert_eq!(after, before);
     drop(held);
     assert!(waiting.wait().unwrap().success());
 
