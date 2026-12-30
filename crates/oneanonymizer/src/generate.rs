@@ -7,6 +7,7 @@ use regex_syntax::hir::{
 use std::hash::{BuildHasher, Hasher};
 
 /// A generator seeded by the operating system, so no fake can be derived from its value.
+#[derive(Clone)]
 pub(crate) struct Rng(u64);
 impl Rng {
     pub(crate) fn new() -> Self {
@@ -36,19 +37,32 @@ impl Rng {
     pub(crate) fn pick<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
         items.get(self.below(items.len() as u128) as usize)
     }
-    /// One of `names`. A debug build draws the first of the comma-separated names in
-    /// `ONEANONYMIZER_TEST_DRAW` that is among them, so a test can force a collision; a release
-    /// build never reads it.
-    pub(crate) fn pick_name<'a>(&mut self, names: &[&'a str]) -> Option<&'a str> {
+    /// One of `names` that `accept` takes, tried in random order. A debug build tries the
+    /// comma-separated names in `ONEANONYMIZER_TEST_DRAW` that are among them first, so a test
+    /// can force a collision; a release build never reads it.
+    pub(crate) fn find_name<'a>(
+        &mut self,
+        names: &[&'a str],
+        mut accept: impl FnMut(&str) -> bool,
+    ) -> Option<&'a str> {
         #[cfg(debug_assertions)]
         if let Ok(forced) = std::env::var("ONEANONYMIZER_TEST_DRAW")
             && let Some(name) = forced
                 .split(',')
-                .find_map(|forced| names.iter().find(|name| **name == forced))
+                .filter_map(|forced| names.iter().find(|name| **name == forced))
+                .find(|name| accept(name))
         {
             return Some(name);
         }
-        self.pick(names).copied()
+        let mut untried = names.to_vec();
+        while !untried.is_empty() {
+            let at = self.below(untried.len() as u128) as usize;
+            let name = untried.swap_remove(at);
+            if accept(name) {
+                return Some(name);
+            }
+        }
+        None
     }
 }
 

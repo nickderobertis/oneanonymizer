@@ -43,3 +43,15 @@ oneanonymizer = { path = "crates/oneanonymizer", version = "0.5.0" }
 anyhow.workspace = true
 serde_json.workspace = true
 clap = { version = "4", features = ["derive"] }
+
+# Unoptimized, each test over a map of thousands of values takes minutes in these.
+[profile.dev.package.oneanonymizer]
+opt-level = 2
+[profile.dev.package.aho-corasick]
+opt-level = 3
+[profile.dev.package.memchr]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.regex-syntax]
+opt-level = 3

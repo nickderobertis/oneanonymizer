@@ -39,7 +39,12 @@ impl RealTexts {
     pub(crate) fn len(&self) -> usize {
         self.texts.len() + self.whole_words.len()
     }
+    /// Count `real` as known, unless it is an initial with its period: one that a map holds, as
+    /// earlier releases recorded for `Marla T.`, stands in every fake with that initial.
     pub(crate) fn insert(&mut self, real: &str, placement: Placement) {
+        if forms::is_abbreviation(real) {
+            return;
+        }
         let mut texts = vec![normalized(real)];
         texts.extend(forms::writings(real));
         if let Kind::Date(date) = forms::analyze(real).0 {

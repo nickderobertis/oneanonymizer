@@ -6,6 +6,7 @@ use crate::{
     forms::{self, DateStyle, Form, Identity, Kind, REMOVED, Timestamp},
     generate::{Generator, Rng},
     matching::normalized,
+    names::NamePart,
     real_texts::{FAKE_EMAIL_DOMAIN, RealTexts},
     spoken::{self, Said},
     structured::{self, Format},
@@ -190,58 +191,30 @@ impl ReplaceResult {
 /// Shown in place of a remaining finding's value when the same value was replaced elsewhere.
 const REDACTED: &str = "[replaced]";
 
-const FIRST_NAMES: [&str; 40] = [
-    "Avery", "Blair", "Calla", "Darcy", "Elian", "Faye", "Gideon", "Halle", "Ivo", "Juno", "Kai",
-    "Lorna", "Milo", "Nadia", "Orrin", "Pia", "Quinn", "Rhea", "Soren", "Tamsin", "Ulric", "Vera",
-    "Wren", "Xavi", "Yara", "Zane", "Bryn", "Cleo", "Dov", "Esme", "Finn", "Greta", "Hugo", "Isla",
-    "Jory", "Kira", "Lev", "Mira", "Noel", "Opal",
-];
-const LAST_NAMES: [&str; 40] = [
-    "Ashdown",
-    "Birchall",
-    "Calloway",
-    "Dunmore",
-    "Ellery",
-    "Fairbank",
-    "Glenholm",
-    "Hartwell",
-    "Ingram",
-    "Jessop",
-    "Kestrel",
-    "Larkspur",
-    "Merriweather",
-    "Northcott",
-    "Oakhurst",
-    "Pemberton",
-    "Quarrie",
-    "Redfern",
-    "Stanmore",
-    "Thistlewood",
-    "Upton",
-    "Vantreight",
-    "Westbrook",
-    "Yardley",
-    "Zephyrine",
-    "Ambridge",
-    "Bellamy",
-    "Cresswell",
-    "Delacourt",
-    "Everleigh",
-    "Fenwick",
-    "Gallant",
-    "Holloway",
-    "Ivesdale",
-    "Juniper",
-    "Kingsley",
-    "Lockridge",
-    "Marlowe",
-    "Netherby",
-    "Ormsby",
-];
 /// Area codes in service, so a fake reads as a real number while its `555-01xx` line is
 /// one the North American Numbering Plan reserves for fiction and never connects.
-const AREA_CODES: [&str; 12] = [
-    "202", "213", "305", "312", "404", "415", "503", "602", "617", "702", "808", "919",
+const AREA_CODES: [&str; 263] = [
+    "201", "202", "203", "205", "206", "207", "208", "209", "210", "212", "213", "214", "215",
+    "216", "217", "218", "219", "224", "225", "228", "229", "231", "234", "239", "240", "248",
+    "251", "252", "253", "254", "256", "260", "262", "267", "269", "270", "276", "281", "301",
+    "302", "303", "304", "305", "307", "308", "309", "310", "312", "313", "314", "315", "316",
+    "317", "318", "319", "320", "321", "323", "325", "330", "334", "336", "337", "339", "347",
+    "351", "352", "360", "361", "386", "401", "402", "404", "405", "406", "407", "408", "409",
+    "410", "412", "413", "414", "415", "417", "419", "423", "425", "432", "434", "435", "440",
+    "443", "469", "478", "479", "480", "484", "501", "502", "503", "504", "505", "507", "508",
+    "509", "510", "512", "513", "515", "516", "517", "518", "520", "530", "540", "541", "559",
+    "561", "562", "563", "570", "571", "573", "574", "580", "585", "586", "601", "602", "603",
+    "605", "606", "607", "608", "609", "610", "612", "614", "615", "616", "617", "618", "619",
+    "620", "623", "626", "630", "631", "636", "641", "646", "650", "651", "660", "661", "662",
+    "678", "682", "701", "702", "703", "704", "706", "707", "708", "712", "713", "714", "715",
+    "716", "717", "718", "719", "720", "724", "727", "731", "732", "734", "740", "754", "757",
+    "760", "763", "765", "770", "772", "773", "774", "775", "781", "785", "786", "801", "802",
+    "803", "804", "805", "806", "808", "810", "812", "813", "814", "815", "816", "817", "818",
+    "828", "830", "831", "832", "843", "845", "847", "850", "856", "857", "858", "859", "860",
+    "863", "864", "865", "870", "901", "903", "904", "906", "907", "908", "909", "910", "912",
+    "913", "914", "915", "916", "917", "918", "919", "920", "925", "928", "931", "936", "937",
+    "940", "941", "949", "951", "952", "954", "956", "970", "971", "972", "973", "978", "979",
+    "980", "985", "989",
 ];
 
 /// A file to replace in, with the characters this run may change.
@@ -446,13 +419,6 @@ fn read_documents(root: &Path, options: &ReplaceOptions) -> Result<Vec<Document>
     Ok(documents)
 }
 
-/// Which list a name word's fake is drawn from: a last word of several is a family name.
-#[derive(Debug, Clone, Copy)]
-enum NamePart {
-    Given,
-    Family,
-}
-
 /// What kind of fake a value gets, enough to draw it another one.
 #[derive(Clone, Copy)]
 enum FakeKind<'a> {
@@ -517,6 +483,13 @@ struct Book<'a> {
     /// value's earlier fake, and that value.
     sharing: BTreeMap<String, String>,
     whole_words: WholeWordValues,
+    /// Each way a multi-word name in the map may be written with initials, as [`abbreviated`]
+    /// gives it, and the names it may stand for.
+    people: BTreeMap<String, BTreeSet<String>>,
+    /// The names in the map that hold an initial, by [`abbreviated`].
+    initialled: BTreeMap<String, String>,
+    /// The fake of each two-word name with one word as its initial, and the name so written.
+    initialled_fakes: BTreeMap<String, String>,
     /// Values the ignore file exempts, which get no pair as a word of a name, or as an earlier
     /// fake, recorded beside another value.
     exempt: BTreeSet<Identity>,
@@ -546,6 +519,9 @@ impl<'a> Book<'a> {
             rejected: BTreeSet::new(),
             entries: ReplacementMap::new(),
             whole_words,
+            people: BTreeMap::new(),
+            initialled: BTreeMap::new(),
+            initialled_fakes: BTreeMap::new(),
             exempt: BTreeSet::new(),
             rng: Rng::new(),
         };
@@ -578,12 +554,16 @@ impl<'a> Book<'a> {
     /// no fake another value holds.
     fn free(&self, candidate: &str) -> bool {
         let key = normalized(candidate);
+        !self.fakes.contains_key(&key) && self.usable(candidate)
+    }
+    /// Whether `candidate` is [`free`](Self::free) but for another value that may hold it.
+    fn usable(&self, candidate: &str) -> bool {
+        let key = normalized(candidate);
         !key.is_empty()
+            && !self.rejected.contains(&key)
             && forms::identities(candidate)
                 .iter()
                 .all(|identity| !self.reals.contains(identity))
-            && !self.fakes.contains_key(&key)
-            && !self.rejected.contains(&key)
             && !self.holds_avoided(candidate)
     }
     fn holds_avoided(&self, candidate: &str) -> bool {
@@ -606,7 +586,29 @@ impl<'a> Book<'a> {
             .or_default()
             .insert(real.clone());
         *self.fakes.entry(normalized(&fake)).or_default() += 1;
+        self.index_initials(&real, &fake);
         self.entries.insert(real, fake);
+    }
+    /// Remember how `real`, if it is a name of several words, and `fake` are written with
+    /// initials. What a pair since dropped left behind is passed over where it is read.
+    fn index_initials(&mut self, real: &str, fake: &str) {
+        let words = own_words(real);
+        if words.len() < 2 {
+            return;
+        }
+        for written in written_with_initials(&words) {
+            self.people.entry(written).or_default().insert(real.into());
+        }
+        if words.iter().any(|word| forms::initial(word).is_some()) {
+            self.initialled.insert(abbreviated(&words, 0), real.into());
+        }
+        let fakes = own_words(fake);
+        if words.len() == 2 && fakes.len() == 2 {
+            for initials in [1, 2] {
+                self.initialled_fakes
+                    .insert(abbreviated(&fakes, initials), abbreviated(&words, initials));
+            }
+        }
     }
     /// Drop `real`'s pair from the map, its identities staying known as real.
     fn forget(&mut self, real: &str) {
@@ -631,17 +633,23 @@ impl<'a> Book<'a> {
         }
     }
 
-    /// A fake word for one name word, reused wherever the same word was seen before.
-    fn name_word(&mut self, word: &str, part: NamePart) -> Option<String> {
+    /// A fake word for one name word, reused wherever the same word was seen before, and one that
+    /// `fits` where one is free.
+    fn name_word(
+        &mut self,
+        word: &str,
+        part: NamePart,
+        fits: impl Fn(&Self, &str) -> bool,
+    ) -> Option<String> {
         if let Some((_, fake)) = self.lookup(word) {
             return Some(fake.clone());
         }
-        let list: &[&str] = match part {
-            NamePart::Given => &FIRST_NAMES,
-            NamePart::Family => &LAST_NAMES,
-        };
-        let free: Vec<&str> = list.iter().copied().filter(|n| self.free(n)).collect();
-        let fake = self.rng.pick_name(&free)?.to_owned();
+        let mut rng = self.rng.clone();
+        let fake = rng
+            .find_name(part.names(), |name| fits(self, name) && self.free(name))
+            .or_else(|| rng.find_name(part.names(), |name| self.free(name)));
+        self.rng = rng;
+        let fake = fake?.to_owned();
         if self.exempt.contains(&forms::primary_identity(word)) {
             return Some(fake);
         }
@@ -652,33 +660,133 @@ impl<'a> Book<'a> {
         self.record_drawn(word, fake.clone(), drawn);
         Some(fake)
     }
+    /// Whether `name` suits as the fake of `words[index]`: it starts with the initial an earlier
+    /// fake gave that word, as `B.` did `Tovey` in `Marla T.`, and the whole fake, with that
+    /// word as an initial, is neither a real value nor another name's so written.
+    fn fits_initials(&self, words: &[String], index: usize, name: &str) -> bool {
+        let first = name.chars().next();
+        let written = abbreviated(words, 1 << index);
+        if let Some(fake) = self
+            .initialled
+            .get(&written)
+            .and_then(|real| self.entries.get(real))
+        {
+            let given = own_words(fake);
+            return given.len() != words.len()
+                || given.get(index).and_then(|word| word.chars().next()) == first;
+        }
+        let [_, _] = words else {
+            return true;
+        };
+        let Some((_, other)) = self.lookup(&words[1 - index]) else {
+            return true;
+        };
+        let mut fakes = [name.to_owned(), name.to_owned()];
+        fakes[1 - index] = other.clone();
+        let fake = abbreviated(&fakes, 1 << index);
+        let mut shown = fakes;
+        shown[index] = first.into_iter().chain(['.']).collect();
+        !self.reals.contains(&Identity::Name(fake.clone()))
+            && !self
+                .reals
+                .contains(&Identity::Name(normalized(&shown.join(" "))))
+            && self
+                .initialled_fakes
+                .get(&fake)
+                .is_none_or(|real| *real == written)
+    }
+    /// The fake for `words`, a name with an initial, that the fake of the same person's fuller
+    /// name gives, or of the same name with or without its periods; `None` when the map knows
+    /// neither.
+    fn person_fake(&self, value: &str, words: &[String]) -> Option<Vec<String>> {
+        let written = abbreviated(words, 0);
+        let initials = |name: &&String| {
+            let words = own_words(name);
+            words.iter().filter(|w| forms::initial(w).is_some()).count()
+        };
+        let fuller = self.people.get(&written).and_then(|names| {
+            let held = names.iter().filter(|name| self.entries.contains_key(*name));
+            held.min_by_key(initials)
+        });
+        let same = || self.initialled.get(&written).filter(|name| *name != value);
+        let name = fuller.or_else(same)?;
+        let mut fake = own_words(self.entries.get(name)?);
+        if fake.len() != own_words(name).len() {
+            return None;
+        }
+        if fake.len() > words.len() {
+            fake = first_and_last(&fake);
+        }
+        let as_written = |(fake, word): (String, &String)| {
+            if forms::initial(word).is_none() {
+                return fake;
+            }
+            let period = word.ends_with('.').then_some('.');
+            fake.chars().next().into_iter().chain(period).collect()
+        };
+        (fake.len() == words.len()).then(|| fake.into_iter().zip(words).map(as_written).collect())
+    }
+    /// A fake for `words`, a name with an initial: the person's own where the map knows them,
+    /// else its whole words' fakes beside an initial that a name can have.
+    fn initialled_name(&mut self, value: &str, words: &[String]) -> Option<Vec<String>> {
+        if let Some(fake) = self.person_fake(value, words)
+            && self.usable(&fake.join(" "))
+        {
+            return Some(fake);
+        }
+        let mut fake = Vec::new();
+        for (index, word) in words.iter().enumerate() {
+            let part = part_of(index, words.len(), NamePart::Given);
+            fake.push(if forms::initial(word).is_some() {
+                word.clone()
+            } else {
+                self.name_word(word, part, |_, _| true)?
+            });
+        }
+        for _ in 0..256 {
+            for (index, word) in words.iter().enumerate() {
+                if forms::initial(word).is_some() {
+                    let part = part_of(index, words.len(), NamePart::Given);
+                    let letter = self.rng.pick(part.names())?.chars().next();
+                    let period = word.ends_with('.').then_some('.');
+                    fake[index] = letter.into_iter().chain(period).collect();
+                }
+            }
+            if self.free(&fake.join(" ")) {
+                return Some(fake);
+            }
+        }
+        None
+    }
     /// A fake for `value`, a lone word of it drawn from `lone`'s list.
     fn fake_name(&mut self, value: &str, lone: NamePart) -> Result<String, Reason> {
+        const NONE_FREE: Reason = Reason::NoFreeFake(RuleKind::Name);
         // A word spelled out gets a fake word, written: each occurrence spells it again.
         if let Some(word) = spelled_word(value) {
             return self
-                .name_word(&word, NamePart::Given)
-                .ok_or(Reason::NoFreeFake(RuleKind::Name));
+                .name_word(&word, NamePart::Given, |_, _| true)
+                .ok_or(NONE_FREE);
         }
         let (name, form) = words::found_name(value).ok_or(Reason::NotAName)?;
         let words = name.words();
         let titles = words.iter().take_while(|w| words::is_title(w)).count();
-        if titles == words.len() {
+        let own = &words[titles..];
+        if own.is_empty() {
             return Err(Reason::NotAName);
         }
         let mut fake = words[..titles].to_vec();
-        for (index, word) in words.iter().enumerate().skip(titles) {
-            let part = if words.len() == 1 {
-                lone
-            } else if index == words.len() - 1 {
-                NamePart::Family
-            } else {
-                NamePart::Given
-            };
-            fake.push(
-                self.name_word(word, part)
-                    .ok_or(Reason::NoFreeFake(RuleKind::Name))?,
-            );
+        if words.len() > 1 && own.iter().any(|word| forms::initial(word).is_some()) {
+            fake.extend(self.initialled_name(value, own).ok_or(NONE_FREE)?);
+        } else {
+            for (index, word) in own.iter().enumerate() {
+                let part = part_of(titles + index, words.len(), lone);
+                fake.push(
+                    self.name_word(word, part, |book, name| {
+                        own.len() < 2 || book.fits_initials(own, index, name)
+                    })
+                    .ok_or(NONE_FREE)?,
+                );
+            }
         }
         // The map holds the fake capitalized, so that every occurrence is written in its own
         // case, however the first one was.
@@ -809,29 +917,24 @@ impl<'a> Book<'a> {
         let (kind, form) = forms::analyze(value);
         let dotted = matches!(&kind, Kind::Email(address)
             if address.as_str().split('@').next().is_some_and(|local| local.contains('.')));
-        // Real names leave the pools first, so however many are real a draw finds the rest.
-        let unreal = |pool: &[&'static str]| -> Vec<&'static str> {
-            pool.iter()
-                .copied()
-                .filter(|n| !self.is_real(n) && !self.holds_avoided(n))
-                .collect()
-        };
-        let given = unreal(&FIRST_NAMES);
-        let family = unreal(&LAST_NAMES);
         for _ in 0..256 {
             // Said aloud, an address reads as an initial and a family name, which say well
             // whether spelled out or said as words.
-            let local = if form == Form::EmailSpoken {
-                let initial = self.rng.pick(&FIRST_NAMES).and_then(|n| n.chars().next());
-                let dot = if dotted { "." } else { "" };
-                self.rng
-                    .pick_name(&family)
-                    .map(|family| format!("{}{dot}{family}", initial.unwrap_or('a')))
-            } else {
-                self.rng
-                    .pick_name(&given)
-                    .map(|name| format!("{name}{}", self.rng.below(1000)))
+            let mut rng = self.rng.clone();
+            let mut unreal = |part: NamePart| {
+                rng.find_name(part.names(), |n| !self.is_real(n) && !self.holds_avoided(n))
             };
+            let local = if form == Form::EmailSpoken {
+                unreal(NamePart::Family).map(|family| {
+                    let given = rng.pick(NamePart::Given.names());
+                    let initial = given.and_then(|n| n.chars().next()).unwrap_or('a');
+                    let dot = if dotted { "." } else { "" };
+                    format!("{initial}{dot}{family}")
+                })
+            } else {
+                unreal(NamePart::Given).map(|name| format!("{name}{}", rng.below(1000)))
+            };
+            self.rng = rng;
             let Some(local) = local else {
                 break;
             };
@@ -856,7 +959,15 @@ impl<'a> Book<'a> {
     }
     /// A fake of `kind` for `value`, holding no real value the map knows where one can be drawn.
     fn fake(&mut self, value: &str, kind: FakeKind<'a>) -> Result<String, Reason> {
-        match self.draw(value, kind, Avoid::Held) {
+        let mut drawn = self.draw(value, kind, Avoid::Held);
+        // Dates said in the year 2000 are drawn after those of later years, which say one word
+        // more, and find the days near them taken.
+        if matches!((&drawn, kind), (Err(Reason::NoFreeFake(_)), FakeKind::Date))
+            && let Some((_, DateStyle::Spoken { .. })) = forms::parse_date(value)
+        {
+            drawn = self.draw(value, FakeKind::DistantDate, Avoid::Held);
+        }
+        match drawn {
             Err(Reason::NoFreeFake(_)) => self.draw(value, kind, Avoid::Equal),
             drawn => drawn,
         }
@@ -889,12 +1000,7 @@ impl<'a> Book<'a> {
                 if forms::parse_name(real).is_some()
                     || old.is_some_and(|old| forms::parse_name(old).is_some()) =>
             {
-                let family = old.is_some_and(|old| LAST_NAMES.contains(&old));
-                FakeKind::Name(if family {
-                    NamePart::Family
-                } else {
-                    NamePart::Given
-                })
+                FakeKind::Name(old.map_or(NamePart::Given, NamePart::of_fake))
             }
             Kind::Text => FakeKind::Characters,
         }
@@ -941,16 +1047,64 @@ impl<'a> Book<'a> {
         Err(Reason::NoFreeFake(RuleKind::Pattern))
     }
     /// `stale` pairs by the fake they share, one word before several: a full name is written
-    /// from its words' fakes, so those are drawn first.
+    /// from its words' fakes, so those are drawn first. A name with an initial, which may share
+    /// its fake with another person's, stands alone and comes after the names it may stand for.
     fn by_fake(stale: Vec<(String, String)>) -> Vec<(String, Vec<String>)> {
-        let mut groups: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+        let mut groups: BTreeMap<(String, Option<String>), (String, Vec<String>)> = BTreeMap::new();
         for (real, fake) in stale {
-            let group = groups.entry(normalized(&fake));
+            let alone = has_initial(&real).then(|| real.clone());
+            let group = groups.entry((normalized(&fake), alone));
             group.or_insert((fake, Vec::new())).1.push(real);
         }
-        let mut groups: Vec<_> = groups.into_values().collect();
-        groups.sort_by_key(|(fake, _)| fake.split_whitespace().count());
-        groups
+        let mut groups: Vec<_> = groups
+            .into_iter()
+            .map(|((_, alone), group)| (alone.is_some(), group))
+            .collect();
+        groups.sort_by_key(|(alone, (fake, _))| (*alone, fake.split_whitespace().count()));
+        groups.into_iter().map(|(_, group)| group).collect()
+    }
+    /// Give each name with an initial whose fake this run drew the one its person's fuller name
+    /// now gives it, where that can be used. Gives the real values whose fakes changed.
+    fn follow_people(&mut self) -> BTreeSet<String> {
+        let mut changed = BTreeSet::new();
+        let names: Vec<String> = self.initialled.values().cloned().collect();
+        for real in names {
+            if !self.drawn.contains_key(&real) {
+                continue;
+            }
+            let (Some(fake), Some((name, form))) =
+                (self.entries.get(&real), words::found_name(&real))
+            else {
+                continue;
+            };
+            let words = name.words();
+            let own = own_words(&real);
+            let Some(person) = self.person_fake(&real, &own) else {
+                continue;
+            };
+            let titles = &words[..words.len() - own.len()];
+            let next = [titles, &person].concat().join(" ");
+            let next = if words.iter().any(|w| w.starts_with(char::is_lowercase)) {
+                next
+            } else {
+                forms::render(&next, form, &real).unwrap_or(next)
+            };
+            if next == *fake || !self.usable(&next) || self.real_texts.holds(&next) {
+                continue;
+            }
+            let shared = self.sharing.iter().filter(|(_, held)| **held == real);
+            let shared: Vec<String> = shared.map(|(key, _)| key.clone()).collect();
+            if let Some(drawn) = self.drawn.remove(&real) {
+                self.record_drawn(&real, next.clone(), drawn);
+            }
+            for key in shared {
+                self.insert(key.clone(), next.clone());
+                self.sharing.insert(key.clone(), real.clone());
+                changed.insert(key);
+            }
+            changed.insert(real);
+        }
+        changed
     }
     /// Which of the values sharing a fake to draw another for: not one that is itself an
     /// earlier fake, whose words the map may hold as fakes still in use.
@@ -1013,19 +1167,35 @@ impl<'a> Book<'a> {
                 })
                 .map(|(real, fake)| (real.clone(), fake.clone()))
                 .collect();
+            // Costly with many values, so made once, for the first fake said aloud.
+            let mut known = None;
             for (old, reals) in Self::by_fake(stale) {
-                if !self.redraw_clean(&old, &reals)? {
+                if !self.redraw_clean(&old, &reals, &mut known)? {
                     unavoidable.insert(normalized(&old));
                 }
             }
         }
+        self.follow_people();
         Ok(())
     }
     /// Draw `reals`, which share the fake `old`, another that holds no real value, the map
-    /// staying as it was when none can be drawn. Gives whether one was.
-    fn redraw_clean(&mut self, old: &str, reals: &[String]) -> Result<bool> {
+    /// staying as it was when none can be drawn. Gives whether one was. `known` keeps what finds
+    /// the map's real values, once a fake said aloud needs it.
+    fn redraw_clean(
+        &mut self,
+        old: &str,
+        reals: &[String],
+        known: &mut Option<forms::Matchers>,
+    ) -> Result<bool> {
         let Some(original) = self.original(reals).cloned() else {
             return Ok(false);
+        };
+        let said = |drawn: &Drawn| !drawn.aloud.is_empty();
+        let said = self.drawn.get(&original).is_some_and(said);
+        let matchers = match known {
+            Some(matchers) => matchers,
+            None if said => known.insert(self.real_matchers(true)?),
+            None => &mut self.real_matchers(false)?,
         };
         let mut before = Vec::new();
         for real in reals {
@@ -1038,20 +1208,15 @@ impl<'a> Book<'a> {
             .and_then(|(_, drawn, _)| drawn.as_ref());
         let first = drawn.map_or_else(|| Self::kind_of(&original, Some(old)), |d| d.kind);
         let aloud = drawn.map_or_else(Vec::new, |d| d.aloud.clone());
-        let matchers = if aloud.is_empty() {
-            Vec::new()
-        } else {
-            self.real_matchers()?
-        };
         let mut kinds = vec![first];
         if matches!(first, FakeKind::Date) {
             kinds.push(FakeKind::DistantDate);
         }
         kinds.push(FakeKind::Characters);
         for kind in kinds {
-            if let Ok(fake) = draw_fake(&aloud, &matchers, || {
-                self.draw(&original, kind, Avoid::Held)
-            })? && !self.real_texts.holds(&fake)
+            if let Ok(fake) =
+                draw_fake(&aloud, matchers, || self.draw(&original, kind, Avoid::Held))?
+                && !self.real_texts.holds(&fake)
             {
                 self.record_drawn(&original, fake, Drawn { kind, aloud });
                 self.supersede(old, reals, &original, &BTreeSet::new());
@@ -1066,8 +1231,11 @@ impl<'a> Book<'a> {
         }
         Ok(false)
     }
-    fn real_matchers(&self) -> Result<Vec<forms::Matcher>> {
-        self.known().iter().map(KnownValue::matcher).collect()
+    /// What finds every real value of the map, or nothing where no fake is `said` aloud.
+    fn real_matchers(&self, said: bool) -> Result<forms::Matchers> {
+        let known = if said { self.known() } else { Vec::new() };
+        let matchers = known.iter().map(KnownValue::matcher);
+        forms::Matchers::new(matchers.collect::<Result<_>>()?)
     }
     /// Draw `real` another fake, never one rejected before, with every fake that shares a drawn
     /// word with it. Gives the real values redrawn: none when this run did not draw the fake or
@@ -1104,11 +1272,8 @@ impl<'a> Book<'a> {
             .collect();
         // A full name is written from its words' fakes, so those are drawn first.
         affected.sort_by_key(|held| held.split_whitespace().count());
-        let reals = if affected.iter().any(|k| !self.drawn[k].aloud.is_empty()) {
-            self.real_matchers()?
-        } else {
-            Vec::new()
-        };
+        let said = affected.iter().any(|k| !self.drawn[k].aloud.is_empty());
+        let reals = self.real_matchers(said)?;
         let mut before = Vec::new();
         for held in &affected {
             if let (Some(fake), Some(drawn)) =
@@ -1157,8 +1322,71 @@ impl<'a> Book<'a> {
                 affected.push(key);
             }
         }
+        affected.extend(self.follow_people());
         Ok(affected.into_iter().collect())
     }
+}
+
+/// Which list the word at `index` of a name of `count` words is drawn from, a lone one `lone`'s.
+fn part_of(index: usize, count: usize, lone: NamePart) -> NamePart {
+    match index + 1 {
+        _ if count == 1 => lone,
+        last if last == count => NamePart::Family,
+        _ => NamePart::Given,
+    }
+}
+/// The words of the name `value` after its titles, initials among them; none when it is no name.
+fn own_words(value: &str) -> Vec<String> {
+    words::found_name(value).map_or_else(Vec::new, |(name, _)| {
+        let words = name.words().iter();
+        words
+            .skip_while(|word| words::is_title(word))
+            .cloned()
+            .collect()
+    })
+}
+/// Whether `value` is a name of several words that writes one as an initial.
+fn has_initial(value: &str) -> bool {
+    let words = own_words(value);
+    words.len() > 1 && words.iter().any(|word| forms::initial(word).is_some())
+}
+fn first_and_last(words: &[String]) -> Vec<String> {
+    let ends = [words.first(), words.last()];
+    ends.into_iter().flatten().cloned().collect()
+}
+/// `words`, a name's, lowercase and without periods, those whose bit `initials` sets as their
+/// first letters: `Marla Tovey` is `marla t` with its second bit.
+fn abbreviated(words: &[String], initials: usize) -> String {
+    let word = |(index, word): (usize, &String)| {
+        let word = normalized(word.trim_end_matches('.'));
+        if initials & (1 << index) == 0 {
+            word
+        } else {
+            word.chars().take(1).collect()
+        }
+    };
+    let words: Vec<String> = words.iter().enumerate().map(word).collect();
+    words.join(" ")
+}
+/// Each way the name of `words` is [`abbreviated`] with more initials than it has, all of its
+/// words or the first and last alone.
+fn written_with_initials(words: &[String]) -> Vec<String> {
+    let mut written = Vec::new();
+    let mut add = |words: &[String]| {
+        for initials in 1..1 << words.len() {
+            let whole = |(index, word): (usize, &String)| {
+                initials & (1 << index) == 0 || forms::initial(word).is_none()
+            };
+            if words.iter().enumerate().all(whole) {
+                written.push(abbreviated(words, initials));
+            }
+        }
+    };
+    add(words);
+    if words.len() > 2 {
+        add(&first_and_last(words));
+    }
+    written
 }
 
 /// The word `value` spells out letter by letter, capitalized.
@@ -1171,18 +1399,16 @@ fn spelled_word(value: &str) -> Option<String> {
     Some(first.to_uppercase().chain(word).collect())
 }
 
-/// The words of the name `value` whose fakes make up its own.
+/// The words of the name `value` whose fakes make up its own; an initial has none.
 pub(crate) fn name_words(value: &str) -> Vec<String> {
     if let Some(word) = spelled_word(value) {
         return vec![word];
     }
-    words::found_name(value).map_or_else(Vec::new, |(name, _)| {
-        let words = name.words().iter();
-        words
-            .skip_while(|word| words::is_title(word))
-            .cloned()
-            .collect()
-    })
+    let mut words = own_words(value);
+    if words.len() > 1 {
+        words.retain(|word| forms::initial(word).is_none());
+    }
+    words
 }
 
 /// Whether `fake`, said aloud in `form`, reads as one value of kind `said`, or as none, so
@@ -1202,34 +1428,40 @@ fn record_known<'a>(
     for value in known {
         book.reals.extend(forms::identities(value.real().trim()));
     }
-    let folded: Vec<String> = documents.iter().map(|d| forms::fold(&d.text)).collect();
+    let sought: Vec<&KnownValue> = known
+        .iter()
+        .copied()
+        .filter(|value| book.lookup(value.real().trim()).is_none())
+        .collect();
+    let matchers = sought.iter().map(|value| value.matcher());
+    let matchers = forms::Matchers::new(matchers.collect::<Result<_>>()?)?;
+    let mut hits: Vec<Vec<(&Document, forms::Hit)>> = sought.iter().map(|_| Vec::new()).collect();
+    for document in documents {
+        for (value, hit) in matchers.hits(&forms::Searched::new(&document.text))? {
+            hits[value].push((document, hit));
+        }
+    }
     let mut found: Vec<(&str, Vec<Aloud>)> = Vec::new();
     let mut written_as: Vec<Detected> = Vec::new();
-    for value in known {
+    for (value, hits) in sought.iter().zip(hits) {
         let real = value.real().trim();
-        if book.lookup(real).is_some() {
-            continue;
-        }
-        let matcher = value.matcher()?;
         let mut written = false;
         let mut aloud = Vec::new();
-        for (document, folded) in documents.iter().zip(&folded) {
-            for hit in matcher.hits(&document.text, folded)? {
-                if !exemptions.is_empty() {
-                    let input = document.input(&document.text);
-                    let d = workflow::known_detected(&input, hit.start..hit.end, real)?;
-                    if exemptions.silence(&d)? {
-                        continue;
-                    }
-                    written_as.push(d);
+        for (document, hit) in hits {
+            if !exemptions.is_empty() {
+                let input = document.input(&document.text);
+                let d = workflow::known_detected(&input, hit.start..hit.end, real)?;
+                if exemptions.silence(&d)? {
+                    continue;
                 }
-                written = true;
-                if hit.form.spoken() {
-                    aloud.push(Aloud {
-                        original: &document.text[hit.start..hit.end],
-                        form: hit.form,
-                    });
-                }
+                written_as.push(d);
+            }
+            written = true;
+            if hit.form.spoken() {
+                aloud.push(Aloud {
+                    original: &document.text[hit.start..hit.end],
+                    form: hit.form,
+                });
             }
         }
         if written {
@@ -1249,6 +1481,7 @@ fn record_known<'a>(
             .map(KnownValue::matcher)
             .collect::<Result<Vec<_>>>()?
     };
+    let reals = forms::Matchers::new(reals)?;
     for (real, aloud) in found {
         // An earlier value's fake may have given this one its own, as a full name's words do.
         if book.lookup(real).is_some() {
@@ -1287,7 +1520,7 @@ struct Aloud<'a> {
 /// `aloud`.
 fn draw_fake<E>(
     aloud: &[Aloud],
-    reals: &[forms::Matcher],
+    reals: &forms::Matchers,
     mut draw: impl FnMut() -> Result<String, E>,
 ) -> Result<Result<String, E>> {
     let mut drawn = draw();
@@ -1302,16 +1535,13 @@ fn draw_fake<E>(
 
 /// Whether `fake`, said as any of `aloud` says its value, says a real value in part: 43585
 /// grouped as `four three five eighty-five` says the date `three five eighty`.
-fn says_real(fake: &str, aloud: &[Aloud], reals: &[forms::Matcher]) -> Result<bool> {
+fn says_real(fake: &str, aloud: &[Aloud], reals: &forms::Matchers) -> Result<bool> {
     for place in aloud {
         let Some(said) = forms::render(fake, place.form, place.original) else {
             continue;
         };
-        let folded = forms::fold(&said);
-        for real in reals {
-            if !real.hits(&said, &folded)?.is_empty() {
-                return Ok(true);
-            }
+        if !reals.hits(&forms::Searched::new(&said))?.is_empty() {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -1341,36 +1571,35 @@ pub(crate) fn narrowed(rules: &BTreeMap<Label, Rule>, mut d: Detected) -> Detect
 pub(crate) struct Fakes {
     /// Normalized: a fake is one wherever a step finds exactly it, even inside a word.
     whole: BTreeSet<String>,
-    matchers: Vec<forms::Matcher>,
+    matchers: forms::Matchers,
 }
-/// One input's characters, and each range of them a fake occupies, in any form.
+/// One input's characters, and whether a fake, in any form, holds each.
 struct FakeText {
     chars: Vec<char>,
-    covered: Vec<Range<usize>>,
+    covered: Vec<bool>,
 }
 impl Fakes {
     pub(crate) fn new<'a>(fakes: impl Iterator<Item = &'a String>) -> Result<Self> {
         let texts: BTreeSet<&String> = fakes.filter(|fake| fake.as_str() != REMOVED).collect();
         Ok(Self {
             whole: texts.iter().map(|fake| normalized(fake)).collect(),
-            matchers: texts
-                .into_iter()
-                .map(|fake| forms::Matcher::new(fake, None))
-                .collect::<Result<_>>()?,
+            matchers: forms::Matchers::new(
+                texts
+                    .into_iter()
+                    .map(|fake| forms::Matcher::new(fake, None))
+                    .collect::<Result<_>>()?,
+            )?,
         })
     }
     fn read(&self, text: &str) -> Result<FakeText> {
-        let folded = forms::fold(text);
-        let mut covered = Vec::new();
-        for matcher in &self.matchers {
-            for hit in matcher.hits(text, &folded)? {
-                covered.push(text[..hit.start].chars().count()..text[..hit.end].chars().count());
-            }
+        let chars: Vec<char> = text.chars().collect();
+        let mut covered = vec![false; chars.len()];
+        for (_, hit) in self.matchers.hits(&forms::Searched::new(text))? {
+            let start = text[..hit.start].chars().count();
+            let length = text[hit.start..hit.end].chars().count();
+            covered[start..start + length].fill(true);
         }
-        Ok(FakeText {
-            chars: text.chars().collect(),
-            covered,
-        })
+        Ok(FakeText { chars, covered })
     }
     /// `d` with its value read from the unmasked `text` and narrowed to its rule's `match`
     /// group, or nothing when it is a fake or made only of fakes, in a name beside titles and
@@ -1388,16 +1617,18 @@ impl Fakes {
         d = narrowed(&workflow.rules, d);
         let only_fakes = d.finding.value.chars().any(char::is_alphanumeric)
             && (whole_fake
-                || (d.finding.start..d.finding.end).all(|i| {
-                    !text.chars[i].is_alphanumeric() || text.covered.iter().any(|r| r.contains(&i))
-                })
+                || (d.finding.start..d.finding.end)
+                    .all(|i| !text.chars[i].is_alphanumeric() || text.covered[i])
                 || (d.is_name(&workflow.rules)
                     && words::only_fakes_and_fillers(
                         &text.chars,
                         d.finding.start..d.finding.end,
                         &text.covered,
                     )));
-        let real = d.origin == Origin::Declared || d.finding.plugin == workflow::KNOWN_VALUES;
+        // An initial the map holds, as earlier releases recorded for `Marla T.`, is none in a fake.
+        let initial = d.known.as_deref().is_some_and(forms::is_abbreviation);
+        let real = (d.origin == Origin::Declared || d.finding.plugin == workflow::KNOWN_VALUES)
+            && !initial;
         (real || !only_fakes).then_some(d)
     }
     /// The findings of a scan of `inputs` that these fakes do not account for, as found.
@@ -1650,7 +1881,9 @@ fn decide<'a>(
         ) && !matches!(forms::analyze(value).0, Kind::Spelled(_))
             && let Some((name, _)) = words::found_name(value)
         {
-            let words = name.words().iter().filter(|w| !words::is_title(w));
+            let words = name.words().iter().filter(|w| {
+                !words::is_title(w) && (name.words().len() == 1 || forms::initial(w).is_none())
+            });
             let words: Vec<Identity> = words.map(|w| Identity::text(w)).collect();
             book.reals.extend(words.iter().cloned());
             new_reals.extend(words);
@@ -1696,6 +1929,7 @@ fn decide<'a>(
     } else {
         Vec::new()
     };
+    let reals = forms::Matchers::new(reals)?;
     for d in &order {
         let identity = forms::primary_identity(&d.finding.value);
         if held.contains_key(&identity) || reasons.contains_key(&identity) {
@@ -1813,73 +2047,77 @@ fn rewrite(
             });
         }
     }
-    let folded: Vec<String> = documents.iter().map(|d| forms::fold(&d.text)).collect();
-    for (real, fake) in &book.entries {
-        let matcher =
-            forms::Matcher::new(real, Some(fake))?.placed(book.whole_words.placement(real));
-        let finder = finder_of(real);
-        for (number, document) in documents.iter().enumerate() {
-            for hit in matcher.hits(&document.text, &folded[number])? {
-                let original = &document.text[hit.start..hit.end];
-                if !exemptions.is_empty() {
-                    let input = document.input(&document.text);
-                    let d = workflow::known_detected(&input, hit.start..hit.end, real)?;
-                    if exemptions.silence(&d)? {
-                        continue;
-                    }
+    let chars: Vec<Vec<char>> = documents.iter().map(|d| d.text.chars().collect()).collect();
+    let entries: Vec<(&String, &String)> = book.entries.iter().collect();
+    let matchers = entries.iter().map(|(real, fake)| {
+        Ok(forms::Matcher::new(real, Some(fake))?.placed(book.whole_words.placement(real)))
+    });
+    let matchers = forms::Matchers::new(matchers.collect::<Result<_>>()?)?;
+    let fakes = if entries.iter().any(|(real, _)| forms::is_abbreviation(real)) {
+        Fakes::new(book.entries.values())?
+    } else {
+        Fakes::new(std::iter::empty())?
+    };
+    for (number, document) in documents.iter().enumerate() {
+        let held = fakes.read(&document.text)?;
+        for (entry, hit) in matchers.hits(&forms::Searched::new(&document.text))? {
+            let (real, fake) = entries[entry];
+            let original = &document.text[hit.start..hit.end];
+            if !exemptions.is_empty() {
+                let input = document.input(&document.text);
+                let d = workflow::known_detected(&input, hit.start..hit.end, real)?;
+                if exemptions.silence(&d)? {
+                    continue;
                 }
-                if let Some(text) = forms::render(fake, hit.form, original) {
-                    candidates.push(Edit {
-                        document: number,
-                        range: document.text[..hit.start].chars().count()
-                            ..document.text[..hit.end].chars().count(),
-                        text,
-                        real,
-                        finder,
-                    });
-                }
+            }
+            let start = document.text[..hit.start].chars().count();
+            // An initial inside a fake is the fake's own.
+            if forms::is_abbreviation(real) && held.covered[start] {
+                continue;
+            }
+            if let Some(text) = forms::render(fake, hit.form, original) {
+                candidates.push(Edit {
+                    document: number,
+                    range: start..start + original.chars().count(),
+                    text,
+                    real,
+                    finder: finder_of(real),
+                });
             }
         }
     }
     candidates.sort_by_key(|e| (std::cmp::Reverse(e.range.len()), e.document, e.range.start));
-    let mut chosen: Vec<Vec<Edit>> = documents.iter().map(|_| Vec::new()).collect();
+    // By document, each edit by where it starts.
+    let mut chosen: Vec<BTreeMap<usize, Edit>> =
+        documents.iter().map(|_| BTreeMap::new()).collect();
     for edit in candidates {
         let document = &documents[edit.document];
-        let original: String = document
-            .text
-            .chars()
-            .skip(edit.range.start)
-            .take(edit.range.len())
-            .collect();
         if !document.editable(&edit.range) {
+            let original: String = chars[edit.document][edit.range.clone()].iter().collect();
             reasons
                 .entry(forms::primary_identity(&original))
                 .or_insert(Reason::OutsideAddedLines);
             continue;
         }
         let taken = &mut chosen[edit.document];
-        if taken
-            .iter()
-            .any(|e| e.range.start < edit.range.end && edit.range.start < e.range.end)
-        {
-            continue;
+        let before = taken.range(..edit.range.end).next_back();
+        if before.is_none_or(|(_, taken)| taken.range.end <= edit.range.start) {
+            taken.insert(edit.range.start, edit);
         }
-        taken.push(edit);
     }
     let mut texts = Vec::new();
     let mut applied = Vec::new();
     let mut places = Vec::new();
-    for (document, mut chosen) in documents.iter().zip(chosen) {
-        chosen.sort_by_key(|e| e.range.start);
+    for ((document, chars), chosen) in documents.iter().zip(&chars).zip(chosen) {
+        let chosen: Vec<Edit> = chosen.into_values().collect();
         let mut edits: Vec<(Range<usize>, String)> = chosen
             .iter()
             .map(|e| (e.range.clone(), e.text.clone()))
             .collect();
-        let chars: Vec<char> = document.text.chars().collect();
         if let Some(format) = document.format
             && !edits.is_empty()
         {
-            edits = encoded(format, document, &chars, edits, &mut reasons)?;
+            edits = encoded(format, document, chars, edits, &mut reasons)?;
         }
         applied.push(
             edits
@@ -1896,7 +2134,7 @@ fn rewrite(
         }
         text.extend(&chars[last..]);
         texts.push(text);
-        places.push(placed(document, &chars, &chosen, &edits));
+        places.push(placed(document, chars, &chosen, &edits));
     }
     Ok(Rewrite {
         texts,
@@ -1939,11 +2177,11 @@ fn placed(
     let mut places = Vec::new();
     let mut last = 0;
     let mut length = 0;
+    let mut rest = chosen;
     for (range, text) in written {
         length += range.start - last;
-        let within = chosen
-            .iter()
-            .filter(|e| range.start <= e.range.start && e.range.end <= range.end);
+        rest = &rest[rest.partition_point(|e| e.range.start < range.start)..];
+        let within = rest.iter().take_while(|e| e.range.end <= range.end);
         // A scalar quoted whole holds its edits after its opening quote, escaped.
         let mut read = range.start;
         let mut at = length + 1;

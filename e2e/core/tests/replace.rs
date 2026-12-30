@@ -38,6 +38,10 @@ fn house_rule() -> String {
         .into_owned()
 }
 
+/// The names fakes are drawn from.
+const GIVEN_NAMES: &str = include_str!("../../../crates/oneanonymizer/names/given.txt");
+const FAMILY_NAMES: &str = include_str!("../../../crates/oneanonymizer/names/family.txt");
+
 /// A directory to replace in, with no user, project or host settings within reach.
 struct Repo {
     temp: TempDir,
@@ -2025,7 +2029,7 @@ fn a_rule_out_of_unused_fakes_reports_the_rest_and_keeps_those_it_made() {
             "replace": {"PATIENT": {"with": "name"}, "PHONE": {"with": "phone"}}
         }),
     );
-    // More one-word names than the given-name list holds.
+    // More one-word names than the given names left: the map has the others.
     let names: Vec<String> = (0..45)
         .map(|i| format!("Zq{}{}", (b'a' + i / 26) as char, (b'a' + i % 26) as char))
         .collect();
@@ -2035,6 +2039,8 @@ fn a_rule_out_of_unused_fakes_reports_the_rest_and_keeps_those_it_made() {
         .map(|i| (format!("R{i}"), format!("555-01{i:02}")))
         .collect();
     map.insert("Tobiah".into(), "[t]".into());
+    let held = GIVEN_NAMES.lines().skip(40).enumerate();
+    map.extend(held.map(|(index, fake)| (format!("held-{index}"), fake.to_owned())));
     repo.write("map.json", &serde_json::to_string(&map).unwrap());
     repo.write(
         "roster.md",
@@ -2912,18 +2918,13 @@ fn a_fake_email_drawn_before_its_name_was_found_real_is_drawn_again() {
 
 #[test]
 fn an_email_whose_every_fake_holds_a_real_value_is_reported_and_left() {
-    let families = "Ashdown Birchall Calloway Dunmore Ellery Fairbank Glenholm Hartwell Ingram \
-        Jessop Kestrel Larkspur Merriweather Northcott Oakhurst Pemberton Quarrie Redfern \
-        Stanmore Thistlewood Upton Vantreight Westbrook Yardley Zephyrine Ambridge Bellamy \
-        Cresswell Delacourt Everleigh Fenwick Gallant Holloway Ivesdale Juniper Kingsley \
-        Lockridge Marlowe Netherby Ormsby";
     let initials: Vec<String> = ('a'..='z').map(String::from).collect();
     let suffixes: Vec<String> = (0..1000).map(|n| n.to_string()).collect();
     let spoken = "rowan dot smithers at mailbox dot net";
     let written = "r.smithers@post.net";
     // Each part only one kind of fake has, so the other email is still replaced.
     for (reals, label, left, replaced) in [
-        (families.replace(' ', "\n"), "SPOKEN_EMAIL", spoken, written),
+        (FAMILY_NAMES.to_owned(), "SPOKEN_EMAIL", spoken, written),
         (initials.join("\n"), "SPOKEN_EMAIL", spoken, written),
         (suffixes.join("\n"), "EMAIL", written, spoken),
     ] {
@@ -3249,11 +3250,9 @@ fn a_fake_still_labelled_after_the_bounded_redraws_is_refused() {
 #[test]
 fn a_name_that_cannot_be_redrawn_whole_keeps_every_fake_it_had() {
     // The map holds every given name but `Avery`, so only the family name has another fake.
-    let given = "Blair Calla Darcy Elian Faye Gideon Halle Ivo Juno Kai Lorna Milo Nadia Orrin Pia \
-        Quinn Rhea Soren Tamsin Ulric Vera Wren Xavi Yara Zane Bryn Cleo Dov Esme Finn Greta Hugo \
-        Isla Jory Kira Lev Mira Noel Opal";
+    let given = GIVEN_NAMES.lines().filter(|name| *name != "Avery");
     let mut map: BTreeMap<String, String> = given
-        .split_whitespace()
+        .chain(["Wren"])
         .enumerate()
         .map(|(index, fake)| (format!("held-{index}"), fake.to_owned()))
         .collect();
@@ -3612,7 +3611,7 @@ fn a_value_a_step_finds_supersedes_fakes_in_the_same_run_and_again_in_a_later_on
 #[test]
 fn a_superseded_name_keeps_its_other_word_and_follows_a_redrawn_fake() {
     // The first name drawn for the family is the one the house rule labels.
-    let repo = labelling_repo("Fenwick,Gallant", "Fenwick left");
+    let repo = labelling_repo("Fenwick,Holloway", "Fenwick left");
     repo.write(
         "map.json",
         &json!({"Tamar Smithers": "Kai Everleigh", "Tamar": "Kai", "Smithers": "Everleigh"})
@@ -3640,15 +3639,15 @@ fn a_superseded_name_keeps_its_other_word_and_follows_a_redrawn_fake() {
         map_of(&[
             ("Eve", &map["Eve"]),
             ("Tamar", "Kai"),
-            ("Smithers", "Gallant"),
-            ("Everleigh", "Gallant"),
-            ("Tamar Smithers", "Kai Gallant"),
+            ("Smithers", "Holloway"),
+            ("Everleigh", "Holloway"),
+            ("Tamar Smithers", "Kai Holloway"),
         ])
     );
     assert_eq!(
         repo.read("note.md"),
         format!(
-            "{} met Kai Gallant. Gallant, Kai spells it k a i. Gallant left.\n",
+            "{} met Kai Holloway. Holloway, Kai spells it k a i. Holloway left.\n",
             map["Eve"]
         )
     );

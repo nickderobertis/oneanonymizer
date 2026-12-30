@@ -66,20 +66,23 @@ pub(crate) fn stands_alone(text: &str, range: &Range<usize>) -> bool {
     };
     !inside_word(range.start) && !inside_word(range.end)
 }
-/// Each match of `regex` that stands alone in `text`; one that does not hides no other that
-/// starts within it.
-pub(crate) fn standing_alone(regex: &Regex, text: &str) -> Vec<Range<usize>> {
+/// Each match that stands alone in `text`, `find` giving the first from a place on; one that
+/// does not hides no other that starts within it.
+pub(crate) fn standing_alone(
+    text: &str,
+    find: impl Fn(usize) -> Option<Range<usize>>,
+) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     let mut from = 0;
-    while let Some(hit) = regex.find_at(text, from) {
-        let Some(first) = hit.as_str().chars().next() else {
+    while let Some(hit) = find(from) {
+        let Some(first) = text[hit.clone()].chars().next() else {
             break;
         };
-        if stands_alone(text, &hit.range()) {
-            found.push(hit.range());
-            from = hit.end();
+        if stands_alone(text, &hit) {
+            from = hit.end;
+            found.push(hit);
         } else {
-            from = hit.start() + first.len_utf8();
+            from = hit.start + first.len_utf8();
         }
     }
     found
@@ -410,7 +413,9 @@ fn only_ordinary(text: &[char]) -> bool {
 pub(crate) fn found_name(value: &str) -> Option<(PersonName, Form)> {
     forms::parse_name_in_any_case(value).filter(|(name, _)| {
         !name.words().iter().any(|word| {
-            word.starts_with(char::is_lowercase) && only_ordinary(&word.chars().collect::<Vec<_>>())
+            word.starts_with(char::is_lowercase)
+                && !forms::is_abbreviation(word)
+                && only_ordinary(&word.chars().collect::<Vec<_>>())
         })
     })
 }
@@ -465,19 +470,14 @@ fn is_titled_surname(text: &[char], index: usize) -> bool {
         })
 }
 /// Whether `span` of `text`, a name, holds a fake and otherwise only titles, fillers, and an
-/// `and` between two fakes. `fakes` are the ranges of `text` that fakes occupy.
-pub(crate) fn only_fakes_and_fillers(
-    text: &[char],
-    span: Range<usize>,
-    fakes: &[Range<usize>],
-) -> bool {
-    let is_fake = |index: usize| fakes.iter().any(|fake| fake.contains(&index));
+/// `and` between two fakes. `fakes` tells of each character of `text` whether a fake holds it.
+pub(crate) fn only_fakes_and_fillers(text: &[char], span: Range<usize>, fakes: &[bool]) -> bool {
     let mut index = span.start;
     let mut fake_before = false;
     while index < span.end {
-        let fake = is_fake(index);
+        let fake = fakes[index];
         let end = (index..span.end)
-            .find(|i| is_fake(*i) != fake)
+            .find(|i| fakes[*i] != fake)
             .unwrap_or(span.end);
         if !fake {
             let surname = (index..end).any(|i| {
