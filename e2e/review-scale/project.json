@@ -1,0 +1,69 @@
+{
+  "name": "review-scale-e2e",
+  "tags": [
+    "domain:review-scale-e2e"
+  ],
+  "implicitDependencies": [
+    "cli"
+  ],
+  "targets": {
+    "e2e": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test"
+      ]
+    },
+    "format": {
+      "command": "cargo fmt -p oneanonymizer-review-scale-e2e --check"
+    },
+    "lint": {
+      "command": "cargo clippy -p oneanonymizer-review-scale-e2e --all-targets --locked -- -D warnings"
+    },
+    "typecheck": {
+      "command": "cargo check -p oneanonymizer-review-scale-e2e --all-targets --locked"
+    },
+    "build": {
+      "command": "cargo test -p oneanonymizer-review-scale-e2e --no-run --locked"
+    },
+    "test-compile": {
+      "command": "cargo test -p oneanonymizer-review-scale-e2e --no-run --locked"
+    },
+    "test": {
+      "$comment": "llmlint: ignore-block[coverage_combined_across_crates] This suite owns no product implementation; product coverage is the SDK, CLI and core union. It remains in the ordinary test gate.",
+      "command": "cargo test -p oneanonymizer-review-scale-e2e --locked",
+      "dependsOn": [
+        {
+          "projects": [
+            "cli"
+          ],
+          "target": "build"
+        }
+      ],
+      "cache": true,
+      "inputs": [
+        "default",
+        "{workspaceRoot}/crates/oneanonymizer/src/review.rs",
+        "{workspaceRoot}/crates/oneanonymizer/src/review/**/*",
+        "{workspaceRoot}/crates/oneanonymizer-cli/src/review.rs",
+        "{workspaceRoot}/rust-toolchain.toml",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "outputs": [
+        "{workspaceRoot}/dist/telemetry/review-scale.json"
+      ],
+      "$comment-end": "llmlint: ignore-end[coverage_combined_across_crates]",
+      "$comment-inputs": "Only what the figures are of, so no other change of the library pays for 300 MB of history. The platform is there because Linux alone records."
+    },
+    "budgets-host": {
+      "command": "node budgets/check-host.mjs",
+      "options": {
+        "cwd": "{projectRoot}"
+      },
+      "dependsOn": [
+        "test"
+      ]
+    }
+  }
+}

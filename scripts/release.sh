@@ -47,7 +47,7 @@ build-*:verify)
 	quiet uv pip install --python dist/smoke --reinstall --no-index --find-links dist/downloaded oneanonymizer-cli
 	;;
 publish:build)
-	quiet cargo package --workspace --exclude oneanonymizer-core-e2e --exclude oneanonymizer-tooling-e2e --exclude oneanonymizer-packaging-e2e --exclude oneanonymizer-presidio-e2e --exclude oneanonymizer-stanford-e2e --exclude oneanonymizer-workflows-e2e --exclude oneanonymizer-wheel-e2e --locked
+	quiet cargo package --workspace --exclude oneanonymizer-core-e2e --exclude oneanonymizer-tooling-e2e --exclude oneanonymizer-packaging-e2e --exclude oneanonymizer-presidio-e2e --exclude oneanonymizer-stanford-e2e --exclude oneanonymizer-workflows-e2e --exclude oneanonymizer-wheel-e2e --exclude oneanonymizer-review-scale-e2e --locked
 	exit 0
 	;;
 publish:verify) refuse 'crate verification belongs to release-plz; use publish build to verify packages' ;;

@@ -17,6 +17,7 @@ JSON pointer source. Diff inputs use the changed path and added line number.
 Text output reports path, line, column, label, plugin and quoted value, followed
 by a summary; JSON output is findings as JSON lines followed by a summary object.
 `--emit values` emits each distinct value once. Exits: 0 clean, 1 findings, 2 error.
+`review check` has [two more](#reviewing).
 
 Plugins use `oneanonymizer-plugin.toml`, with one uv environment per name and
 version under `<data dir>/plugins/<name>/<version>/`. They are discovered under
@@ -334,6 +335,92 @@ Stanmore, Blair called back on January 11th, 1984 to confirm; BLAIR STANMORE aga
 Running again on `visit.md` with `--format json` reuses the map and replaces nothing more.
 It prints the remaining finding as a JSON line with its `reason`, then
 `{"summary":{"findings":1,"sources":1,"replaced":0,"changed":[]}}`.
+
+## Reviewing
+
+`oneanonymizer review` gives a reader all the text of a git range in portions, and proves
+afterwards that none was left out. It reads the repository with Git, sends nothing anywhere,
+fetches nothing, and keeps its state in one record file.
+
+`review start --git-range <base>..<head> --record FILE [--parts N] [--portion-size TOKENS]
+[--timings]` lists the distinct text of the commits the range holds: the lines of each file
+version they add or change, each path the base does not have, and the commit messages. A
+version only a merge commit holds and the target of a symbolic link are listed like any other.
+
+- A line is read together with the line before and the line after it, because a value can run
+  over a line's end. It is listed once for a path and its two neighbors, and not at all where
+  the base holds it there between the same two. So a version that only moves or removes lines
+  lists the lines that now stand beside others.
+- It prints the number of portions, the unread ones and the estimated tokens of each part, and
+  how many files are not text. `--timings` adds what the time went to, on standard error.
+- A portion prints at most `--portion-size` tokens of four characters, 6,000 unless given and at
+  least 1,500. `--parts` divides the text into parts of about one size. The same range, parts
+  and portion size always give the same portions.
+- On a record that exists, it keeps what was read and adds portions for what is new. It refuses
+  another number of parts or another portion size.
+
+`review next --record FILE [--part K]` prints the next unread portion, and nothing when every
+one is read:
+
+```text
+portion 582641ad4e407996, part 2 of 2
+margins: "+" to read, "*" to read, a part of a line, " " context, "~" context, a part of a line
+
+[path 1] a.txt, commit 1a24c04a4c16, lines 19-21
+  line 18
++ line 19
++ line twenty
++ line 21
+  line 22
+[check word mepate]
+```
+
+- Each piece has a heading, up to three lines of context on either side, and a margin that says
+  what is to be read. Each path is a text of its own, `[path 3] the path itself`, and keeps its
+  number above every piece of its file. Above those, a path over 200 characters is shown by its
+  number and its first and last 80 characters.
+- After a cut, the next piece repeats at least the last 1,000 characters, so a value of up to
+  1,000 characters stands whole in one of the two. A line too long for one piece, of at most
+  8,000 characters, is split the same way, and so are a long path and a long commit message.
+- A byte that is not valid UTF-8, and a control character that could hide text on a terminal,
+  is shown as `\xNN`.
+- Check words stand through the portion, the last one at its end.
+
+`review done --record FILE --portion ID --words "..." [--findings FILE]` marks a portion read. It
+refuses, and stores nothing, unless the words are all of that portion's, in order. The findings
+are JSON objects, one a line, each with a `value`, a `label` and a `place`, all in the reader's own
+words; the schema is `review_finding`. `review findings --record FILE` prints them the same way.
+
+`review check --record FILE [--record FILE ...] [--part K] [--git-range <base>..<head>]` reads what
+the range holds, the one named or else the records' own, and compares that text with what the
+portions marked read held. It never takes a record's word for what the range is. A record of
+another range or another division counts for exactly the text it shares with this one, as long as
+the repository still has the versions it names. A split line counts where the parts read overlap
+by those 1,000 characters. With `--part K`, the first record decides what part K holds, and the
+others count for what they hold of it. Its output names paths, commits and line numbers, and no
+line of a file or a message. Exits:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | all of it is read |
+| 2 | an error |
+| 3 | some of it is in a portion not marked read: read on with `next` |
+| 4 | some of it is in no portion of the records: run `start` with this range |
+
+What is not read, and so not proven:
+
+- the content of a file that is not text, which has a NUL byte in its first 8,000 bytes as Git
+  decides it, and of a submodule. `start` counts them and `check` names each by its path, and
+  neither makes `check` fail. Their paths are read;
+- authors, committers, dates and signatures of commits, and the names of branches and tags;
+- text the base or the history before it already holds.
+
+A record holds Git object ids, digests, line numbers, and the findings with **their real
+values: keep it only where those values may be.** Two readers use two records, and no command
+shows one what is in the other's. Several processes may work on one record at once.
+
+The SDK does the same with `review_start`, `review_next`, `review_done`, `review_check` and
+`review_findings`.
 
 <!-- generated schemas -->
 ```json
@@ -1089,6 +1176,29 @@ It prints the remaining finding as a JSON line with its `reason`, then
       "fake",
       "label",
       "plugin"
+    ]
+  },
+  "review_finding": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "ReviewFinding",
+    "description": "What a reader found: a value, its label and its place, in the reader's own words.",
+    "type": "object",
+    "properties": {
+      "value": {
+        "type": "string"
+      },
+      "label": {
+        "type": "string"
+      },
+      "place": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "value",
+      "label",
+      "place"
     ]
   }
 }

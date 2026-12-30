@@ -866,6 +866,7 @@ dependencies = [
  "granit-parser 3.0.1",
  "ignore",
  "jiff",
+ "memchr",
  "privateterms",
  "regex",
  "regex-syntax",
@@ -874,6 +875,7 @@ dependencies = [
  "serde",
  "serde-saphyr 3.0.0",
  "serde_json",
+ "sha2",
  "tempfile",
  "toml",
  "unicode-normalization",
@@ -914,6 +916,15 @@ dependencies = [
 name = "oneanonymizer-presidio-e2e"
 version = "0.6.0"
 dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "oneanonymizer-review-scale-e2e"
+version = "0.6.0"
+dependencies = [
+ "libc",
  "serde_json",
  "tempfile",
 ]

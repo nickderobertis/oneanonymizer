@@ -20,6 +20,8 @@ granit-parser = "3"
 toml.workspace = true
 privateterms = "=0.2.0"
 ignore = "0.4"
+memchr = "2"
+sha2 = "0.11"
 globset = "0.4"
 semver = { version = "1", features = ["serde"] }
 unicode-normalization = "0.1"

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/oneanonymizer", "e2e/core", "e2e/packaging", "e2e/presidio", "e2e/stanford", "e2e/tooling", "e2e/wheel", "e2e/workflows"]
+members = ["crates/oneanonymizer", "e2e/core", "e2e/packaging", "e2e/presidio", "e2e/review-scale", "e2e/stanford", "e2e/tooling", "e2e/wheel", "e2e/workflows"]
 resolver = "2"
 
 [workspace.package]
@@ -54,4 +54,7 @@ opt-level = 3
 [profile.dev.package.regex-automata]
 opt-level = 3
 [profile.dev.package.regex-syntax]
+opt-level = 3
+# `review` hashes every line of a history.
+[profile.dev.package.sha2]
 opt-level = 3

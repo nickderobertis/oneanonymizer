@@ -1,0 +1,34 @@
+# Wall clocks come from this machine's run of the suite, so they warn rather than refuse.
+# Each command names the recording it reads: a job that has none then leaves the figure out.
+schema_version: 1
+budgets:
+  - id: review-start-time
+    measure: reported
+    command: [node, budgets/measure.mjs, start-time, ../../dist/telemetry/review-scale.json]
+    unit: seconds
+    direction: max
+    threshold: 120
+    labels: [host, host-variable]
+    description: >-
+      One `review start` over a large invented history, from process start to its summary.
+      It protects how long a reader waits before the first portion.
+  - id: review-peak-memory
+    measure: reported
+    command: [node, budgets/measure.mjs, peak-memory, ../../dist/telemetry/review-scale.json]
+    unit: megabytes
+    direction: max
+    threshold: 1024
+    labels: [host]
+    description: >-
+      The highest resident memory of any one `review` command over the large invented
+      history. It protects how many readers one machine serves at a time.
+  - id: review-next-time
+    measure: reported
+    command: [node, budgets/measure.mjs, next-time, ../../dist/telemetry/review-scale.json]
+    unit: seconds
+    direction: max
+    threshold: 5
+    labels: [host, host-variable]
+    description: >-
+      The slowest `review next` and the `review done` after it, over portions spread through
+      the large invented history. It protects the pace of a review of many portions.

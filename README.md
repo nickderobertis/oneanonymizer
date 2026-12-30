@@ -13,6 +13,7 @@ oneanonymizer replace --workflow workflow.yaml --replacement-map map.json notes/
 oneanonymizer replace --workflow workflow.yaml --replacement-map map.json --git-diff main --include-untracked
 oneanonymizer replace --workflow calls.yaml --known-values known.txt --replacement-map map.json calls/
 oneanonymizer fakes --replacement-map map.json
+oneanonymizer review start --git-range main..HEAD --record review.jsonl
 oneanonymizer plugins install presidio stanford
 oneanonymizer config show
 oneanonymizer schema
@@ -134,6 +135,28 @@ spelled out, and an address said aloud stays said aloud. A known value, through
 `--known-values` or the map, is also found in these spoken forms, and `replace
 --known-values` gives each one found a fake of its kind, recorded in the map.
 
+## Reading a whole history
+
+A scan finds what its rules and models know. For a history that must hold no real value,
+`review` lets people or agents read all the text of a git range in portions, stop and go on,
+and prove afterwards that nothing was left unread:
+
+```sh
+oneanonymizer review start --git-range main..HEAD --record review.jsonl --parts 4
+oneanonymizer review next --record review.jsonl --part 1
+oneanonymizer review done --record review.jsonl --portion 54975e513bb3911a \
+  --words "vogeso mepate" --findings found.jsonl
+oneanonymizer review check --record review.jsonl
+oneanonymizer review findings --record review.jsonl
+```
+
+`start` divides the text, `next` prints the next unread portion, and `done` marks it read,
+given every `[check word ...]` the portion shows, so that one cut off on its way to the reader
+is never counted. `check` compares what the range holds with what was read, and exits 0 only
+when that is all of it. **A record holds the real values of the findings given to `done`: keep
+it only where those values may be.** What a portion holds, what is not read, and the exit
+codes are in the [contract](docs/contract.md#reviewing).
+
 ## Detector plugins
 
 The wheel ships two plugins. `oneanonymizer plugins install presidio stanford` builds
@@ -172,7 +195,8 @@ codes in healthcare data (NPIs, NDC codes, EINs, service dates); review those in
 From a source build, point `plugins.paths` at this repository's `plugins/` directory.
 
 The [contract and annotated examples](docs/contract.md) describe workflow schema 1
-and plugin protocol 1. Exit 0 means clean, 1 findings, and 2 an error.
+and plugin protocol 1. Exit 0 means clean, 1 findings, and 2 an error;
+`review check` also has 3 for unread text and 4 for text a record lacks.
 
 ## Development
 
@@ -180,7 +204,8 @@ Develop with `just bootstrap`, `just check`, and `just test-e2e`. Nx separates t
 SDK, CLI and core fixture suite from each plugin's own suite (`e2e/presidio`,
 `e2e/stanford`), the combined workflow suite (`e2e/workflows`) and the wheel suite
 (`e2e/wheel`), so a change to one plugin installs and tests only that plugin and what
-combines it. `testdata/` generates every export they scan; all identifiers are synthetic.
+combines it. The large history that `review` is timed on is a suite of its own
+(`e2e/review-scale`), which runs only when the review commands change. `testdata/` generates every export they scan; all identifiers are synthetic.
 
 ## Releasing
 
