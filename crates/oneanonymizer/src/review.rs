@@ -566,7 +566,10 @@ pub fn review_next(
             Text::Path { path, .. } | Text::File { path, .. } => names.get(&paths[path - 1]),
         };
         with_text(text, path.map(Vec::as_slice), &mut objects, |passage| {
-            printed.extend(pieces.iter().map(|piece| passage.print(&piece.span)));
+            for piece in pieces {
+                piece.span.is_of(passage.lines)?;
+                printed.push(passage.print(&piece.span));
+            }
             Ok(())
         })?;
     }

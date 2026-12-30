@@ -52,6 +52,41 @@ pub(super) enum Span {
         end: usize,
     },
 }
+impl Span {
+    /// Refuses lines or bytes that are not of the text. The portion's id already shows a
+    /// changed record, so only one forged with an id to match gets this far; no test makes
+    /// one, which would take a second copy of how ids are drawn.
+    pub(super) fn is_of(&self, lines: &Lines) -> Result<()> {
+        let fits = match self {
+            Self::Lines { runs, .. } => {
+                let mut free = 0;
+                !runs.is_empty()
+                    && runs.iter().all(|(start, count)| {
+                        let first = std::mem::replace(&mut free, start.saturating_add(*count));
+                        *count > 0 && *start >= first && free <= lines.len()
+                    })
+            }
+            Self::Part {
+                line,
+                start,
+                fresh,
+                end,
+                ..
+            } => {
+                *line < lines.len()
+                    && start <= fresh
+                    && fresh < end
+                    && *end <= lines.get(*line).len()
+            }
+        };
+        ensure!(
+            fits,
+            "the record names lines its text lacks. Next: restore it, or start a new one"
+        );
+        Ok(())
+    }
+}
+
 /// Lines `line..`, the first of them from byte `from` on.
 struct Before {
     line: usize,

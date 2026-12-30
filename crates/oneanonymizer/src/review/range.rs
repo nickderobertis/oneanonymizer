@@ -84,7 +84,8 @@ pub(super) struct Cover {
     stretches: HashMap<Key, Vec<Stretch>, KeyHash>,
 }
 impl Cover {
-    fn add(&mut self, span: &Span, keys: &[Key]) {
+    fn add(&mut self, span: &Span, lines: &Lines, keys: &[Key]) -> Result<()> {
+        span.is_of(lines)?;
         match span {
             Span::Lines { runs, .. } => {
                 for (start, count) in runs {
@@ -103,6 +104,7 @@ impl Cover {
                 .or_default()
                 .push((*start, *fresh, *end)),
         }
+        Ok(())
     }
 
     /// Joins stretches that share the overlap a cut leaves, so that a value across the
@@ -199,7 +201,7 @@ impl<'a> Holdings<'a> {
                 let lines = Lines::of(&content);
                 let keys = neighbor_keys(&lines);
                 for span in spans {
-                    cover.add(span, &keys);
+                    cover.add(span, &lines, &keys)?;
                 }
             }
         }
@@ -212,12 +214,12 @@ fn places(lines: &Lines) -> Vec<Key> {
     (0..lines.len()).map(|line| line as Key).collect()
 }
 
-fn cover_plain(spans: Option<&Vec<&Span>>, lines: &Lines) -> Cover {
+fn cover_plain(spans: Option<&Vec<&Span>>, lines: &Lines) -> Result<Cover> {
     let mut cover = Cover::default();
     for span in spans.into_iter().flatten() {
-        cover.add(span, &places(lines));
+        cover.add(span, lines, &places(lines))?;
     }
-    cover
+    Ok(cover)
 }
 
 /// Where a text of the range stands.
@@ -260,14 +262,14 @@ pub(super) fn walk(
         let message = Digest(digest(&[&content]));
         if messages.insert(message) {
             let lines = Lines::of(&content);
-            let covers: Vec<_> = holdings
+            let covers: Result<Vec<_>> = holdings
                 .iter()
                 .map(|held| cover_plain(held.messages.get(&message), &lines))
                 .collect();
             visit_plain(
                 Place::Message { commit, message },
                 &lines,
-                &covers,
+                &covers?,
                 &mut visit,
             )?;
         }
@@ -275,11 +277,11 @@ pub(super) fn walk(
     for (number, path) in range.paths.iter().enumerate() {
         if path.base.is_none() {
             let lines = Lines::single(&path.path);
-            let covers: Vec<_> = holdings
+            let covers: Result<Vec<_>> = holdings
                 .iter()
                 .map(|held| cover_plain(held.paths.get(&path.digest), &lines))
                 .collect();
-            visit_plain(Place::Path(number), &lines, &covers, &mut visit)?;
+            visit_plain(Place::Path(number), &lines, &covers?, &mut visit)?;
         }
         let covers: Result<Vec<_>> = holdings
             .iter()
