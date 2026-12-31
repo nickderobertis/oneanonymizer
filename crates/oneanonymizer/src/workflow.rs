@@ -3,12 +3,13 @@ use crate::{
     Finding, Ignore, IgnoreFile, IgnoreMatcher, Input, LabelSpan, ReplaceRule, ReplacementMap,
     Settings, Source, Step, Workflow,
     contract::KnownValuesSettings,
+    detectors::{Detectors, Lifetime},
     domain::{DetectorReference, Label, RequestId, StepId},
     exemptions::Exemptions,
     forms::{self, Identity},
     generate::Generator,
     matching::{NormalizedText, Patterns, ValueMatcher, normalized},
-    plugins::{self, Session},
+    plugins::{self, Launch, Session},
     replace, spoken,
     structured::{self, FieldPath},
     words::{self, Placement},
@@ -272,6 +273,7 @@ enum Detector {
     },
 }
 struct GraphStep {
+    id: StepId,
     step: Step,
     detector: Detector,
     needs: Vec<StepId>,
@@ -507,8 +509,9 @@ fn validate(root: &Path, settings: &Settings, wire: &Workflow) -> Result<Validat
             }
         };
         steps.insert(
-            id,
+            id.clone(),
             GraphStep {
+                id,
                 step: step.clone(),
                 detector,
                 needs,
@@ -833,13 +836,14 @@ fn identifier_keys(input: &Input) -> HashSet<Range<usize>> {
 /// What `step` finds in `inputs`, the `originals` with its dependencies' findings masked.
 fn run_step(
     root: &Path,
-    settings: &Settings,
+    detectors: &Detectors,
     step: &GraphStep,
     originals: &[Input],
     inputs: &[Input],
     known: &[KnownValue],
     mode: Mode,
 ) -> Result<Vec<Detected>> {
+    let settings = detectors.settings;
     let mut findings: Vec<Detected> = Vec::new();
     let reported = |d: &Detected| {
         let f = &d.finding;
@@ -955,23 +959,20 @@ fn run_step(
             command,
             settings: with,
         } => {
-            let (mut session, labels) = Session::script(
-                root,
-                settings,
-                command.program.as_str(),
-                command.args.iter().map(ScriptArgument::as_str),
-            )?;
-            for (index, input) in inputs.iter().enumerate() {
-                for (finding, replacement) in
-                    session.detect(input, &RequestId::for_input(index), with, &labels)?
-                {
-                    findings.push(Detected {
-                        replacement,
-                        ..finding.into()
-                    });
-                }
+            let start = |launch: &Launch| {
+                let args = command.args.iter().map(ScriptArgument::as_str);
+                Session::script(root, launch, command.program.as_str(), args)
+            };
+            let read = |session: &mut Session, index: usize| {
+                session.detect(&inputs[index], &RequestId::for_input(index), with)
+            };
+            let answers = detectors.read(&step.id, inputs, start, read)?;
+            for (finding, replacement) in answers.into_iter().flatten() {
+                findings.push(Detected {
+                    replacement,
+                    ..finding.into()
+                });
             }
-            session.shutdown()?;
         }
         Detector::Plugin(reference) => {
             let available = plugins::discover(root, settings)?;
@@ -979,15 +980,13 @@ fn run_step(
                 .get(&reference.name)
                 .context("plugin disappeared after validation")?;
             let spans = &plugin.manifest.spans;
-            let mut session = Session::start(root, settings, plugin)?;
-            for (index, (input, original)) in inputs.iter().zip(originals).enumerate() {
-                let mut detected: Vec<Detected> = session
-                    .detect(
-                        input,
-                        &RequestId::for_input(index),
-                        &step.settings,
-                        &plugin.labels,
-                    )?
+            let start = |launch: &Launch| Session::start(root, launch, plugin);
+            let read = |session: &mut Session, index: usize| {
+                session.detect(&inputs[index], &RequestId::for_input(index), &step.settings)
+            };
+            let answers = detectors.read(&step.id, inputs, start, read)?;
+            for ((input, original), answer) in inputs.iter().zip(originals).zip(answers) {
+                let mut detected: Vec<Detected> = answer
                     .into_iter()
                     .map(|(finding, replacement)| Detected {
                         replacement,
@@ -1012,7 +1011,6 @@ fn run_step(
                 let aligned = words::align(&input.text, detected, spans);
                 findings.extend(aligned.into_iter().filter(kept));
             }
-            session.shutdown()?;
         }
     }
     findings.retain(reported);
@@ -1022,7 +1020,7 @@ fn run_step(
 /// Run ready steps concurrently, then find every known real value in the original inputs.
 pub(crate) fn execute(
     root: &Path,
-    settings: &Settings,
+    detectors: &Detectors,
     workflow: &ValidatedWorkflow,
     ignores: &IgnoreFile,
     inputs: &[Input],
@@ -1086,7 +1084,7 @@ pub(crate) fn execute(
                     .collect();
                 let sender = sender.clone();
                 scope.spawn(move || {
-                    let result = run_step(root, settings, step, inputs, &masked, known, mode)
+                    let result = run_step(root, detectors, step, inputs, &masked, known, mode)
                         .and_then(|found| {
                             StepFindings::sort(found, ignores, exemptions, &workflow.rules)
                         });
@@ -1181,7 +1179,7 @@ pub fn scan(
     );
     let detected = execute(
         root,
-        settings,
+        &Detectors::new(settings, Lifetime::Step),
         &workflow,
         &ignores,
         inputs,

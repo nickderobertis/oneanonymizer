@@ -1,0 +1,12 @@
+name = "reader"
+version = "1.0.0"
+protocols = [1]
+labels = ["PATIENT", "MEMBER", "PLACE"]
+# Aligned with the text each answer is for, so an answer given to another text shows.
+spans = { PATIENT = "name" }
+command = ["python", "adapter.py"]
+[install]
+python = "3.12"
+requirements = []
+index_urls = []
+post_install = []

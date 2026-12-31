@@ -23,7 +23,8 @@ Plugins use `oneanonymizer-plugin.toml`, with one uv environment per name and
 version under `<data dir>/plugins/<name>/<version>/`. They are discovered under
 `plugins.paths`, then under `share/oneanonymizer/plugins` of the installed prefix,
 where a configured plugin of the same name replaces a shipped one. Each workflow step starts
-one process, handshakes protocol 1, sends detect requests, then shuts down. When a plugin
+one process, or [as many as you allow](#speed-and-memory), handshakes protocol 1, sends detect
+requests, then shuts down; `replace` keeps its processes for the scans it repeats. When a plugin
 crashes, closes stdout or answers too late, the error ends with the last lines it wrote to
 stderr, at most 20 lines and 4096 bytes. The shipped `presidio` plugin also scans from an
 environment that is read-only.
@@ -80,6 +81,37 @@ out of any finding whose label has a `name` rule.
 See the annotated [workflow](workflow.yaml), [ignore file](.oneanonymizer-ignore.yaml),
 [replacement map](replacement-map.json), [plugin manifest](oneanonymizer-plugin.toml)
 and [layered settings](oneanonymizer.yaml). All examples use synthetic values.
+
+## Speed and memory
+
+`plugins.processes` (`--plugins-processes`, `ONEANONYMIZER_PLUGINS_PROCESSES`) is how many
+processes each detector, a plugin or a `script`, may run at once. It is 1 unless you set it,
+which starts one process a step. With more, each process reads one text at a time and none starts
+without a text to read, so texts are read side by side. The findings and their order, the
+replacements and the exit code do not depend on it. When one process fails, the others are ended and the
+command fails as it does with one: exit 2, the detector named, nothing written.
+
+`plugins.threads` (`--plugins-threads`, `ONEANONYMIZER_PLUGINS_THREADS`) is how many threads each
+of those processes computes on, or `auto`, the default, for the detector to choose. A detector
+reads both in its environment: `ONEANONYMIZER_DETECTOR_PROCESSES` is the number of processes it
+runs as, never more than there are texts, and `ONEANONYMIZER_DETECTOR_THREADS` is your number,
+absent for `auto`. A detector that ignores them still works.
+
+The shipped plugins use them so:
+
+| Plugin | Threads of each process | Memory of each process |
+| --- | --- | --- |
+| `stanford` | with `auto`, the processors it may run on divided by its processes, rounded down and at least one, and never more than `OMP_NUM_THREADS` where you set that | 0.8 to 1.1 GB |
+| `presidio` | one, whatever is set | about 120 MB |
+
+- The processors are those the process may run on, so fewer under `taskset`. A container's limit on
+  processor time is not seen: set `plugins.threads` there. Your own number is used as given,
+  even where all processes together then have more threads than there are processors.
+- One `stanford` process already uses every processor for a long text, whose parts it reads side
+  by side. More processes pay off with many short texts, and each takes about ten seconds of
+  processor time to load the model.
+- `replace` scans again after replacing. `stanford` remembers what it found in up to 4,096 parts of
+  512 tokens, about four million characters, and reads an unchanged part only once.
 
 ## Exempting a known value
 

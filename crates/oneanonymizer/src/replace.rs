@@ -1,6 +1,7 @@
 //! Replace what a workflow finds by its rules, then scan the rewritten text with it again.
 use crate::{
     DiffBase, Finding, Input, InputOptions, ReplacementMap, ReplacementRecord, Settings, Source,
+    detectors::{Detectors, Lifetime},
     domain::Label,
     exemptions::Exemptions,
     forms::{self, DateStyle, Form, Identity, Kind, REMOVED, Timestamp},
@@ -2352,9 +2353,11 @@ pub fn replace(
             map.display()
         );
     }
+    // One set of processes for every scan of this run: a model takes long to load.
+    let detectors = Detectors::new(settings, Lifetime::Run);
     let found = workflow::execute(
         root,
-        settings,
+        &detectors,
         &workflow,
         &ignores,
         &inputs,
@@ -2379,7 +2382,7 @@ pub fn replace(
     let scan = |inputs: &[Input], known: &[KnownValue]| {
         workflow::execute(
             root,
-            settings,
+            &detectors,
             &workflow,
             &ignores,
             inputs,
@@ -2423,6 +2426,8 @@ pub fn replace(
         inputs = read(&next.texts);
         rewritten = next;
     };
+    // Before anything is written: one that ends with an error fails the run.
+    detectors.shutdown()?;
     let Rewrite {
         texts,
         edits,

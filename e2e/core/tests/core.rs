@@ -881,6 +881,14 @@ fn every_setting_precedence_and_provenance() {
                             "env" => 33,
                             _ => 44,
                         })
+                    } else if key.ends_with(".processes") || key.ends_with(".threads") {
+                        // llmlint: ignore[binary_e2e_is_its_own_crate] This table holds one value for each public setting, checked through SDK and CLI alike by the core suite, which SDK changes select on purpose.
+                        json!(match layer {
+                            "user" => 2,
+                            "project" => 3,
+                            "env" => 4,
+                            _ => 5,
+                        })
                     } else {
                         json!(format!("/{layer}"))
                     },
@@ -1650,6 +1658,11 @@ fn manifests_and_config_reject_invalid_boundary_inputs_before_execution() {
         (
             "plugins: {timeout_secs: 1.5}\n",
             "must be a positive integer",
+        ),
+        ("plugins: {processes: 0}\n", "must be a positive integer"),
+        (
+            "plugins: {threads: some}\n",
+            "must be a positive integer or auto",
         ),
     ] {
         h.write("oneanonymizer.yaml", invalid);
