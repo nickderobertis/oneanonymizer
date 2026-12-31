@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{IsTerminal, Read},
+    num::NonZeroUsize,
     path::PathBuf,
 };
 
@@ -31,6 +32,12 @@ struct SettingFlags {
     plugins_timeout_secs: Option<u64>,
     #[arg(long, global = true)]
     plugins_data_dir: Option<PathBuf>,
+    /// How many processes a detector may run at once, each reading one text at a time [default: 1]
+    #[arg(long, global = true)]
+    plugins_processes: Option<NonZeroUsize>,
+    /// How many threads each of them computes on, or auto for the detector to choose [default: auto]
+    #[arg(long, global = true)]
+    plugins_threads: Option<sdk::DetectorThreads>,
     #[arg(long, global = true)]
     privateterms_fallback_dir: Option<PathBuf>,
     #[arg(long, global = true, value_delimiter = if cfg!(windows) { ';' } else { ':' })]
@@ -55,6 +62,14 @@ impl SettingFlags {
             (
                 sdk::SettingKey::PluginsData,
                 self.plugins_data_dir.as_ref().map(|v| json!(v)),
+            ),
+            (
+                sdk::SettingKey::PluginsProcesses,
+                self.plugins_processes.map(|v| json!(v)),
+            ),
+            (
+                sdk::SettingKey::PluginsThreads,
+                self.plugins_threads.map(|v| json!(v)),
             ),
             (
                 sdk::SettingKey::PrivateFallback,

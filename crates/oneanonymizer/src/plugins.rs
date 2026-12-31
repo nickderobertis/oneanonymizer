@@ -1,7 +1,7 @@
 //! Tool-specific manifests, isolated installs and the protocol v1 subprocess boundary.
 use crate::{
-    DetectResponse, Finding, HelloResponse, Input, PluginManifest, PluginName, PluginRequest,
-    Settings,
+    DetectResponse, DetectorThreads, Finding, HelloResponse, Input, PluginManifest, PluginName,
+    PluginRequest, Settings,
     domain::{Label, RequestId, VersionRange},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -10,10 +10,11 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         mpsc::{self, Receiver},
     },
     time::Duration,
@@ -296,7 +297,12 @@ pub fn plugins_check(root: &Path, settings: &Settings) -> Result<Vec<PluginStatu
         );
     }
     for plugin in discover(root, settings)?.values() {
-        Session::start(root, settings, plugin)?.shutdown()?;
+        let launch = Launch {
+            settings,
+            siblings: &Siblings::default(),
+            processes: NonZeroUsize::MIN,
+        };
+        Session::start(root, &launch, plugin)?.shutdown()?;
     }
     Ok(statuses)
 }
@@ -421,7 +427,7 @@ impl StderrTail {
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 };
-                let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut kept = locked(&kept);
                 kept.extend_from_slice(&chunk[..read]);
                 let excess = kept.len().saturating_sub(Self::MAX_BYTES);
                 kept.drain(..excess);
@@ -436,7 +442,7 @@ impl StderrTail {
     }
     /// `failure`, followed by the last lines the plugin has written to stderr, if any.
     fn explain(&self, failure: String) -> anyhow::Error {
-        let bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        let bytes = locked(&self.bytes);
         let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<_> = text.trim_end().lines().collect();
         if lines.is_empty() {
@@ -447,8 +453,71 @@ impl StderrTail {
     }
 }
 
+/// The running processes of one detector, which end together once one of them fails.
+#[derive(Default)]
+pub(crate) struct Siblings(Mutex<Members>);
+#[derive(Default)]
+struct Members {
+    children: Vec<Arc<Mutex<Child>>>,
+    life: Life,
+}
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Life {
+    #[default]
+    Running,
+    Ended,
+}
+impl Siblings {
+    /// Count `child` among them; one that joins after they ended ends at once.
+    fn join(&self, child: &Arc<Mutex<Child>>) {
+        let mut members = locked(&self.0);
+        if members.life == Life::Ended {
+            let _ = locked(child).kill();
+        }
+        members.children.push(Arc::clone(child));
+    }
+    /// Kill every one, so whoever waits for an answer of one stops waiting.
+    pub(crate) fn end(&self) {
+        let mut members = locked(&self.0);
+        members.life = Life::Ended;
+        for child in &members.children {
+            let _ = locked(child).kill();
+        }
+    }
+}
+/// What `mutex` guards; every holder leaves it whole, so a panic elsewhere spoils nothing.
+pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How a detector's process is started: beside which others, and as one of how many.
+pub(crate) struct Launch<'a> {
+    pub(crate) settings: &'a Settings,
+    pub(crate) siblings: &'a Siblings,
+    pub(crate) processes: NonZeroUsize,
+}
+impl Launch<'_> {
+    /// The number of processes of its detector that a process is one of.
+    const PROCESSES: &'static str = "ONEANONYMIZER_DETECTOR_PROCESSES";
+    /// The number of threads the caller set for each of them; absent when it set none.
+    const THREADS: &'static str = "ONEANONYMIZER_DETECTOR_THREADS";
+
+    fn describe(&self, cmd: &mut Command) {
+        cmd.env(Self::PROCESSES, self.processes.to_string());
+        match self.settings.threads() {
+            DetectorThreads::Auto => cmd.env_remove(Self::THREADS),
+            DetectorThreads::Fixed(threads) => cmd.env(Self::THREADS, threads.to_string()),
+        };
+    }
+}
+
+/// A finding, and the text its detector asks to be written in its place.
+type Reported = (Finding, Option<crate::workflow::Replacement>);
+
 pub(crate) struct Session {
-    child: Child,
+    child: Arc<Mutex<Child>>,
+    /// The labels its findings may carry.
+    labels: Vec<Label>,
     stdin: ChildStdin,
     lines: Receiver<std::io::Result<String>>,
     stderr: StderrTail,
@@ -457,17 +526,14 @@ pub(crate) struct Session {
 }
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut child = locked(&self.child);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 impl Session {
-    pub(crate) fn start(
-        root: &Path,
-        settings: &Settings,
-        plugin: &DiscoveredPlugin,
-    ) -> Result<Self> {
-        let env = environment(root, settings, &plugin.manifest);
+    pub(crate) fn start(root: &Path, launch: &Launch, plugin: &DiscoveredPlugin) -> Result<Self> {
+        let env = environment(root, launch.settings, &plugin.manifest);
         ensure!(
             env.join("installed.json").is_file(),
             "plugin {} environment missing; run oneanonymizer plugins install {}",
@@ -475,7 +541,7 @@ impl Session {
             plugin.manifest.name
         );
         let cmd = plugin_command(plugin, &env, &plugin.manifest.command)?;
-        let mut session = Self::spawn(cmd, settings, plugin.manifest.name.parse()?)?;
+        let mut session = Self::spawn(cmd, launch, plugin.manifest.name.parse()?)?;
         let value = session.hello()?;
         let offered = value.get("protocol").cloned().unwrap_or(Value::Null);
         ensure!(
@@ -485,13 +551,16 @@ impl Session {
             offered,
             plugin.manifest.protocols
         );
-        let hello: HelloResponse =
-            serde_json::from_value(value).context("malformed plugin handshake")?;
+        let hello: HelloResponse = serde_json::from_value(value)
+            .context("malformed plugin handshake")
+            .map_err(|error| session.misshapen(error))?;
+        session.labels.clone_from(&plugin.labels);
         ensure!(
             hello.name == plugin.manifest.name
                 && hello.version == plugin.manifest.version
                 && hello.labels == plugin.manifest.labels,
-            "plugin handshake does not match manifest"
+            "plugin handshake does not match manifest (from plugin {})",
+            session.name
         );
         Ok(session)
     }
@@ -501,10 +570,10 @@ impl Session {
     /// directory the command was run from; a bare name is found on `PATH`.
     pub(crate) fn script<'a>(
         root: &Path,
-        settings: &Settings,
+        launch: &Launch,
         program: &str,
         args: impl IntoIterator<Item = &'a str>,
-    ) -> Result<(Self, Vec<Label>)> {
+    ) -> Result<Self> {
         let path = Path::new(program);
         let mut cmd = if path.is_relative() && path.components().count() > 1 {
             Command::new(root.join(path))
@@ -512,7 +581,7 @@ impl Session {
             Command::new(program)
         };
         cmd.args(args).current_dir(root);
-        let mut session = Self::spawn(cmd, settings, "script".parse()?)
+        let mut session = Self::spawn(cmd, launch, "script".parse()?)
             .with_context(|| format!("starting script {program}"))?;
         let value = session.hello()?;
         ensure!(
@@ -521,14 +590,14 @@ impl Session {
         );
         let hello: HelloResponse =
             serde_json::from_value(value).context("malformed script handshake")?;
-        let labels = hello
+        session.labels = hello
             .labels
             .into_iter()
             .map(Label::try_from)
             .collect::<Result<Vec<_>>>()?;
-        Ok((session, labels))
+        Ok(session)
     }
-    fn spawn(mut cmd: Command, settings: &Settings, name: PluginName) -> Result<Self> {
+    fn spawn(mut cmd: Command, launch: &Launch, name: PluginName) -> Result<Self> {
         for key in [
             "HTTP_PROXY",
             "HTTPS_PROXY",
@@ -540,14 +609,18 @@ impl Session {
             cmd.env(key, "http://127.0.0.1:9");
         }
         cmd.env("NO_PROXY", "").env("no_proxy", "");
+        launch.describe(&mut cmd);
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let stdin = child.stdin.take().context("plugin stdin missing")?;
-        let stdout = child.stdout.take().context("plugin stdout missing")?;
-        let stderr = StderrTail::read(child.stderr.take().context("plugin stderr missing")?);
+        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let child = Arc::new(Mutex::new(child));
+        launch.siblings.join(&child);
+        let stdin = pipes.0.context("plugin stdin missing")?;
+        let stdout = pipes.1.context("plugin stdout missing")?;
+        let stderr = StderrTail::read(pipes.2.context("plugin stderr missing")?);
         let (tx, lines) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
@@ -558,10 +631,11 @@ impl Session {
         });
         Ok(Self {
             child,
+            labels: Vec::new(),
             stdin,
             lines,
             stderr,
-            timeout: Duration::from_secs(settings.timeout()),
+            timeout: Duration::from_secs(launch.settings.timeout()),
             name,
         })
     }
@@ -582,11 +656,17 @@ impl Session {
         self.stderr
             .explain_end(format!("plugin {} crashed or closed stdout", self.name))
     }
+    /// `error`, what is wrong with an answer, with the name of the plugin that gave it.
+    fn misshapen(&self, error: anyhow::Error) -> anyhow::Error {
+        anyhow::anyhow!("{error:#} (from plugin {})", self.name)
+    }
     fn receive(&self) -> Result<Value> {
         match self.lines.recv_timeout(self.timeout) {
-            Ok(line) => {
-                Ok(crate::strict_json::parse(&line?).context("malformed JSON plugin response")?)
-            }
+            Ok(line) => line
+                .map_err(anyhow::Error::from)
+                .and_then(|line| Ok(crate::strict_json::parse(&line)?))
+                .context("malformed JSON plugin response")
+                .map_err(|error| self.misshapen(error)),
             // On Windows a plugin that closes its stdout ends here: another handle on the pipe
             // outlives the closed one, so the pipe never reports its end.
             Err(mpsc::RecvTimeoutError::Timeout) => Err(self
@@ -600,16 +680,21 @@ impl Session {
         input: &Input,
         id: &RequestId,
         settings: &BTreeMap<String, Value>,
-        labels: &[Label],
-    ) -> Result<Vec<(Finding, Option<crate::workflow::Replacement>)>> {
+    ) -> Result<Vec<Reported>> {
         self.send(&PluginRequest::Detect {
             protocol: 1,
             id: id.as_str().into(),
             text: input.text.clone(),
             settings: settings.clone(),
         })?;
+        let answer = self.receive()?;
+        self.findings(input, id, answer)
+            .map_err(|error| self.misshapen(error))
+    }
+    /// What `answer` reports in `input`, once it has the shape and the spans protocol 1 asks for.
+    fn findings(&self, input: &Input, id: &RequestId, answer: Value) -> Result<Vec<Reported>> {
         let response: DetectResponse =
-            serde_json::from_value(self.receive()?).context("malformed detect response")?;
+            serde_json::from_value(answer).context("malformed detect response")?;
         ensure!(response.id == id.as_str(), "plugin response id mismatch");
         response
             .findings
@@ -621,7 +706,7 @@ impl Session {
                         && f.end <= input.text.chars().count()
                         && f.score.is_finite()
                         && (0.0..=1.0).contains(&f.score)
-                        && labels.contains(&label),
+                        && self.labels.contains(&label),
                     "invalid plugin finding span, label or score"
                 );
                 let replacement = f
@@ -635,11 +720,19 @@ impl Session {
             })
             .collect()
     }
-    pub(crate) fn shutdown(mut self) -> Result<()> {
-        self.send(&PluginRequest::Shutdown)?;
+    fn shutdown(mut self) -> Result<()> {
+        self.ask_to_end()?;
+        self.ended()
+    }
+    pub(crate) fn ask_to_end(&mut self) -> Result<()> {
+        self.send(&PluginRequest::Shutdown)
+    }
+    /// Wait until the plugin, asked to end, has ended without an error.
+    pub(crate) fn ended(self) -> Result<()> {
         let started = std::time::Instant::now();
         loop {
-            if let Some(status) = self.child.try_wait()? {
+            let ended = locked(&self.child).try_wait()?;
+            if let Some(status) = ended {
                 if status.success() {
                     return Ok(());
                 }

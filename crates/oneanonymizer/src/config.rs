@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
@@ -13,6 +14,51 @@ pub enum SettingValue {
     Path(PathBuf),
     Paths(Vec<PathBuf>),
     Seconds(std::num::NonZeroU64),
+    Processes(NonZeroUsize),
+    Threads(DetectorThreads),
+}
+
+/// How many threads each process of a detector computes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(try_from = "Value", into = "Value")]
+pub enum DetectorThreads {
+    /// The detector chooses, from the processors it may use and the number of its processes.
+    #[default]
+    Auto,
+    Fixed(NonZeroUsize),
+}
+impl DetectorThreads {
+    const AUTO: &str = "auto";
+}
+impl TryFrom<Value> for DetectorThreads {
+    type Error = anyhow::Error;
+    fn try_from(value: Value) -> Result<Self> {
+        if value == Self::AUTO {
+            return Ok(Self::Auto);
+        }
+        serde_json::from_value(value)
+            .map(Self::Fixed)
+            .map_err(|_| anyhow::anyhow!("threads must be a positive integer or auto"))
+    }
+}
+impl From<DetectorThreads> for Value {
+    fn from(threads: DetectorThreads) -> Self {
+        match threads {
+            DetectorThreads::Auto => json!(DetectorThreads::AUTO),
+            DetectorThreads::Fixed(count) => json!(count),
+        }
+    }
+}
+impl std::str::FromStr for DetectorThreads {
+    type Err = anyhow::Error;
+    fn from_str(text: &str) -> Result<Self> {
+        Self::try_from(number_or_text(text))
+    }
+}
+/// `raw`, an environment variable's or a flag's text, as a configuration file would hold it.
+fn number_or_text(raw: &str) -> Value {
+    raw.parse::<u64>()
+        .map_or_else(|_| json!(raw), |number| json!(number))
 }
 
 #[derive(Debug, Clone)]
@@ -57,6 +103,8 @@ setting_keys! {
     PluginsPaths => "plugins.paths",
     PluginsTimeout => "plugins.timeout_secs",
     PluginsData => "plugins.data_dir",
+    PluginsProcesses => "plugins.processes",
+    PluginsThreads => "plugins.threads",
     PrivateFallback => "privateterms.fallback_dir",
     PrivateLevels => "privateterms.levels",
 }
@@ -135,6 +183,8 @@ pub fn config_show(root: &Path, flags: &BTreeMap<String, Value>) -> Result<Setti
                 .unwrap_or_else(|| home().join(".local").join("share"))
                 .join("oneanonymizer")
         ),
+        json!(1),
+        json!(DetectorThreads::Auto),
         json!(user_dir.join("privateterms")),
         json!([]),
     ];
@@ -156,6 +206,8 @@ pub fn config_show(root: &Path, flags: &BTreeMap<String, Value>) -> Result<Setti
                 ))
             } else if key.ends_with("timeout_secs") {
                 Ok(json!(raw.parse::<u64>()?))
+            } else if key.ends_with(".processes") || key.ends_with(".threads") {
+                Ok(number_or_text(&raw))
             } else {
                 Ok(json!(raw))
             }
@@ -172,25 +224,45 @@ pub fn config_show(root: &Path, flags: &BTreeMap<String, Value>) -> Result<Setti
         } else {
             (default, SettingSource::Default)
         };
-        if key.ends_with(".paths") || key.ends_with(".levels") {
-            anyhow::ensure!(
-                value
-                    .as_array()
-                    .is_some_and(|a| a.iter().all(Value::is_string)),
-                "{key} must be a list of paths"
-            );
-        } else if key.ends_with("timeout_secs") {
-            anyhow::ensure!(
-                value.as_u64().is_some_and(|n| n > 0),
-                "{key} must be a positive integer"
-            );
-        } else {
-            anyhow::ensure!(value.is_string(), "{key} must be a path");
-        }
-        let value = serde_json::from_value(value)?;
-        values.insert(SettingKey::parse(key)?, ResolvedSetting { value, source });
+        let key = SettingKey::parse(key)?;
+        values.insert(
+            key,
+            ResolvedSetting {
+                value: key.read(value)?,
+                source,
+            },
+        );
     }
     Ok(Settings { values })
+}
+impl SettingKey {
+    /// `value`, from any layer, as this setting holds it.
+    fn read(self, value: Value) -> Result<SettingValue> {
+        let key = json!(self);
+        let key = key.as_str().unwrap_or_default();
+        Ok(match self {
+            Self::PluginsPaths | Self::PrivateLevels => SettingValue::Paths(
+                serde_json::from_value(value)
+                    .map_err(|_| anyhow::anyhow!("{key} must be a list of paths"))?,
+            ),
+            Self::PluginsTimeout => SettingValue::Seconds(
+                serde_json::from_value(value)
+                    .map_err(|_| anyhow::anyhow!("{key} must be a positive integer"))?,
+            ),
+            Self::PluginsProcesses => SettingValue::Processes(
+                serde_json::from_value(value)
+                    .map_err(|_| anyhow::anyhow!("{key} must be a positive integer"))?,
+            ),
+            Self::PluginsThreads => SettingValue::Threads(
+                DetectorThreads::try_from(value)
+                    .map_err(|_| anyhow::anyhow!("{key} must be a positive integer or auto"))?,
+            ),
+            Self::IgnoresPath | Self::PluginsData | Self::PrivateFallback => SettingValue::Path(
+                serde_json::from_value(value)
+                    .map_err(|_| anyhow::anyhow!("{key} must be a path"))?,
+            ),
+        })
+    }
 }
 
 impl Settings {
@@ -221,6 +293,19 @@ impl Settings {
         match self.values[&SettingKey::PluginsTimeout].value {
             SettingValue::Seconds(seconds) => seconds.get(),
             _ => unreachable!("timeout key resolves to positive seconds"),
+        }
+    }
+    /// How many processes of one detector may read texts at once.
+    pub(crate) fn processes(&self) -> NonZeroUsize {
+        match self.values[&SettingKey::PluginsProcesses].value {
+            SettingValue::Processes(processes) => processes,
+            _ => unreachable!("processes key resolves to a positive count"),
+        }
+    }
+    pub(crate) fn threads(&self) -> DetectorThreads {
+        match self.values[&SettingKey::PluginsThreads].value {
+            SettingValue::Threads(threads) => threads,
+            _ => unreachable!("threads key resolves to a number of threads"),
         }
     }
 }

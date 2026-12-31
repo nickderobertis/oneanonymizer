@@ -1,6 +1,7 @@
 //! Identifying-value detection with versioned, isolated workflow plugins.
 mod config;
 mod contract;
+mod detectors;
 mod domain;
 mod exemptions;
 mod forms;
@@ -19,7 +20,8 @@ mod words;
 mod workflow;
 
 pub use config::{
-    ResolvedSetting, SETTING_KEYS, SettingKey, SettingSource, SettingValue, Settings, config_show,
+    DetectorThreads, ResolvedSetting, SETTING_KEYS, SettingKey, SettingSource, SettingValue,
+    Settings, config_show,
 };
 pub use contract::*;
 pub use domain::{DiffBase, PluginName};

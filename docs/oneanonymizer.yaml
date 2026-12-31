@@ -5,6 +5,8 @@ plugins:
   paths: [/opt/oneanonymizer-plugins]   # extra directories holding oneanonymizer-plugin.toml
   timeout_secs: 120
   data_dir: ~/.local/share/oneanonymizer # environments under plugins/<name>/<version>/
+  processes: 1                          # processes a detector may run at once, each reading one text
+  threads: auto                         # threads in each of them; auto lets the detector choose
 privateterms:
   fallback_dir: ~/.config/privateterms
   levels: [/abs/domain/files/privateterms.yaml]  # extra declarations, e.g. a domain's shared list
