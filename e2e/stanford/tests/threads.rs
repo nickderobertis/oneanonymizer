@@ -1,0 +1,179 @@
+//! How the stanford plugin chooses its number of threads, driven through the built CLI and the
+//! plugin's own adapter, with stand-ins for torch, transformers and the clinical model.
+#[path = "../../../testdata/support.rs"]
+mod support;
+use serde_json::Value;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    process::Command,
+};
+use support::{Cli, assert_success};
+
+/// The adapter installed as the plugin is, but for what `stand_ins` replaces.
+fn installed(temp: &Path) -> Cli {
+    let plugins = support::plugin_directory(temp, &["stanford"]);
+    let stand_ins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/stand-ins");
+    for name in ["torch.py", "transformers"] {
+        copy(
+            &stand_ins.join(name),
+            &plugins.join("stanford").join("modules").join(name),
+        );
+    }
+    std::fs::copy(
+        stand_ins.join("place.py"),
+        plugins.join("stanford/place.py"),
+    )
+    .unwrap();
+    let manifest = plugins.join("stanford/oneanonymizer-plugin.toml");
+    let mut document: toml::Table =
+        toml::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+    let install = document["install"].as_table_mut().unwrap();
+    install.insert("requirements".into(), toml::Value::Array(vec![]));
+    install.insert(
+        "post_install".into(),
+        toml::Value::try_from([["python", "place.py"]]).unwrap(),
+    );
+    std::fs::write(&manifest, document.to_string()).unwrap();
+    let cli = Cli::new(support::built_cli(), &temp.join("data"), temp).with_plugins(&plugins);
+    assert_success(&cli.run(temp, &["plugins", "install", "stanford"]));
+    std::fs::write(
+        temp.join("workflow.yaml"),
+        "schema_version: 1\nsteps:\n  model:\n    uses: stanford@1\n",
+    )
+    .unwrap();
+    cli
+}
+fn copy(from: &Path, to: &Path) {
+    if from.is_dir() {
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            copy(&entry.path(), &to.join(entry.file_name()));
+        }
+    } else {
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(from, to).unwrap();
+    }
+}
+
+/// What the stand-in model saw as it read one window.
+struct Read {
+    pid: u64,
+    /// The number torch was set to, on the thread that read the window.
+    set: u64,
+    /// The windows of its process being read at that moment.
+    beside: u64,
+}
+/// Scan `files`, each of as many windows as its number, and return every read of the model.
+fn reads(
+    cli: &Cli,
+    temp: &Path,
+    files: &[usize],
+    flags: &[&str],
+    env: &[(&str, &str)],
+) -> Vec<Read> {
+    let texts = temp.join("texts");
+    let log = temp.join("reads");
+    let _ = std::fs::remove_dir_all(&texts);
+    let _ = std::fs::remove_dir_all(&log);
+    std::fs::create_dir_all(&texts).unwrap();
+    std::fs::create_dir_all(&log).unwrap();
+    for (index, windows) in files.iter().enumerate() {
+        // The stand-in reads each line as a window, no two of them alike.
+        let lines: String = (0..*windows)
+            .map(|n| format!("line {index} {n}\n"))
+            .collect();
+        std::fs::write(texts.join(format!("{index}.txt")), lines).unwrap();
+    }
+    let mut command = cli.command(temp);
+    command
+        .env_remove("OMP_NUM_THREADS")
+        .env("STAND_IN_READS", &log)
+        .envs(env.iter().copied())
+        .args(flags)
+        .args(["scan", "--workflow", "workflow.yaml", "texts"]);
+    let output = command.output().unwrap();
+    assert_success(&output);
+    let read: Vec<Read> = std::fs::read_dir(&log)
+        .unwrap()
+        .map(|entry| support::read_json(&entry.unwrap().path()))
+        .map(|read: Value| {
+            assert_eq!(read["wait_policy"], "PASSIVE");
+            let number = |key: &str| read[key].as_u64().unwrap();
+            Read {
+                pid: number("pid"),
+                set: number("set"),
+                beside: number("beside"),
+            }
+        })
+        .collect();
+    assert_eq!(read.len(), files.iter().sum::<usize>(), "each window once");
+    read
+}
+/// The processors a process started here may use, as the plugin's own Python counts them.
+fn processors() -> u64 {
+    let count = "import os; print(len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count())";
+    let output = Command::new(support::python()).args(["-c", count]).output();
+    let output = String::from_utf8(output.unwrap().stdout).unwrap();
+    output.trim().parse().unwrap()
+}
+
+#[test]
+fn the_model_runs_on_the_threads_the_plugin_chose_from_its_processors_and_processes() {
+    let temp = tempfile::tempdir().unwrap();
+    let temp = temp.path();
+    let cli = installed(temp);
+    let processors = processors();
+
+    // A lone window gets every thread: one process has every processor, and each of several
+    // its share, so all of them together have no more threads than there are processors.
+    for processes in [1, 2, 3, processors] {
+        let flag = processes.to_string();
+        let files = vec![1; processes as usize];
+        let read = reads(&cli, temp, &files, &["--plugins-processes", &flag], &[]);
+        let share = (processors / processes).max(1);
+        assert!(read.iter().all(|read| read.set == share), "{processes}");
+        let pids: BTreeSet<u64> = read.iter().map(|read| read.pid).collect();
+        assert!(processes > processors || pids.len() as u64 * share <= processors);
+    }
+    // More processes than texts never run, so they take no processor from the one that does.
+    let read = reads(&cli, temp, &[1], &["--plugins-processes", "64"], &[]);
+    assert_eq!(read[0].set, processors);
+
+    // The caller's own number holds, whatever the processors and the processes.
+    for processes in ["1", "2"] {
+        let flags = ["--plugins-threads", "6", "--plugins-processes", processes];
+        let read = reads(&cli, temp, &[1, 1], &flags, &[]);
+        assert!(read.iter().all(|read| read.set == 6));
+    }
+    // Many windows are read side by side on those threads, sharing them out.
+    for (windows, set, beside) in [(9, 1, 6), (3, 2, 3)] {
+        let read = reads(&cli, temp, &[windows], &["--plugins-threads", "6"], &[]);
+        assert!(read.iter().all(|read| read.set == set), "{windows} windows");
+        let most = read.iter().map(|read| read.beside).max().unwrap();
+        assert_eq!(most, beside, "{windows} windows");
+    }
+
+    // A caller that limits OpenMP is never given more, and its own number still wins.
+    let limit = [("OMP_NUM_THREADS", "1")];
+    assert_eq!(reads(&cli, temp, &[1], &[], &limit)[0].set, 1);
+    let read = reads(&cli, temp, &[1], &["--plugins-threads", "3"], &limit);
+    assert_eq!(read[0].set, 3);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_held_to_some_processors_counts_only_those() {
+    let temp = tempfile::tempdir().unwrap();
+    let temp = temp.path();
+    let mut cli = installed(temp);
+    let allowed = "import os; print(sorted(os.sched_getaffinity(0))[0])";
+    let output = Command::new("python3").args(["-c", allowed]).output();
+    let first = String::from_utf8(output.unwrap().stdout).unwrap();
+    // The same command line, started by `taskset` on one processor.
+    cli.settings.insert(0, cli.binary.to_str().unwrap().into());
+    cli.settings.insert(0, first.trim().into());
+    cli.settings.insert(0, "-c".into());
+    cli.binary = "taskset".into();
+    assert_eq!(reads(&cli, temp, &[1], &[], &[])[0].set, 1);
+}

@@ -194,6 +194,12 @@ that says `known: true` does, for a value that is test data. Both detectors flag
 codes in healthcare data (NPIs, NDC codes, EINs, service dates); review those into the ignore file, and let `ignores sync` write an anonymizer's fakes.
 From a source build, point `plugins.paths` at this repository's `plugins/` directory.
 
+Nearly all the time of a scan goes to the `stanford` model, which uses every processor it may run
+on. For many short texts, let each detector run several processes: `--plugins-processes 4`, or
+`plugins: {processes: 4}` in `oneanonymizer.yaml`. The output is the same. Each `stanford` process
+needs about 1.1 GB. `--plugins-threads` limits the threads of each process; what is chosen
+without it is in the [contract](docs/contract.md#speed-and-memory).
+
 The [contract and annotated examples](docs/contract.md) describe workflow schema 1
 and plugin protocol 1. Exit 0 means clean, 1 findings, and 2 an error;
 `review check` also has 3 for unread text and 4 for text a record lacks.
