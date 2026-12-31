@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.0](https://github.com/nickderobertis/oneanonymizer/compare/v0.7.0...v0.8.0) - 2026-12-31
+
+### Added
+
+- *(scan)* read several texts at once, and many small texts as cheaply as a few large ones ([#74](https://github.com/nickderobertis/oneanonymizer/pull/74))
+
 ## [0.7.0](https://github.com/nickderobertis/oneanonymizer/compare/v0.6.0...v0.7.0) - 2026-12-30
 
 ### Added
