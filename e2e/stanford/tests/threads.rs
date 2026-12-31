@@ -1,12 +1,14 @@
 //! How the stanford plugin chooses its number of threads, driven through the built CLI and the
-//! plugin's own adapter, with stand-ins for torch, transformers and the clinical model.
+//! plugin's own adapter, and what its adapter remembers, with stand-ins for torch,
+//! transformers and the clinical model.
+// llmlint: ignore-file[e2e_not_mocked] These tests start the plugin dozens of times, on every number of processes up to the processors, and the real torch and transformers take nine seconds of processor time to load each time; the choice under test is the adapter's own and runs for real here, and stanford.rs beside this file drives the same adapter with the real libraries and model.
 #[path = "../../../testdata/support.rs"]
 mod support;
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
 };
 use support::{Cli, assert_success};
 
@@ -58,32 +60,31 @@ fn copy(from: &Path, to: &Path) {
 
 /// What the stand-in model saw as it read one window.
 struct Read {
+    text: String,
     pid: u64,
     /// The number torch was set to, on the thread that read the window.
     set: u64,
     /// The windows of its process being read at that moment.
     beside: u64,
 }
-/// Scan `files`, each of as many windows as its number, and return every read of the model.
-fn reads(
+/// `texts` scanned with `flags` and `env`, and every read of the model.
+fn scan(
     cli: &Cli,
     temp: &Path,
-    files: &[usize],
+    texts: &[String],
     flags: &[&str],
     env: &[(&str, &str)],
-) -> Vec<Read> {
-    let texts = temp.join("texts");
+) -> (Output, Vec<Read>) {
+    let directory = temp.join("texts");
     let log = temp.join("reads");
-    let _ = std::fs::remove_dir_all(&texts);
+    let _ = std::fs::remove_dir_all(&directory);
     let _ = std::fs::remove_dir_all(&log);
-    std::fs::create_dir_all(&texts).unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
     std::fs::create_dir_all(&log).unwrap();
-    for (index, windows) in files.iter().enumerate() {
-        // The stand-in reads each line as a window, no two of them alike.
-        let lines: String = (0..*windows)
-            .map(|n| format!("line {index} {n}\n"))
-            .collect();
-        std::fs::write(texts.join(format!("{index}.txt")), lines).unwrap();
+    // Named one by one, since the files of a directory come in its own order.
+    let files: Vec<String> = (0..texts.len()).map(|n| format!("texts/{n}.txt")).collect();
+    for (file, text) in files.iter().zip(texts) {
+        std::fs::write(temp.join(file), text).unwrap();
     }
     let mut command = cli.command(temp);
     command
@@ -91,22 +92,42 @@ fn reads(
         .env("STAND_IN_READS", &log)
         .envs(env.iter().copied())
         .args(flags)
-        .args(["scan", "--workflow", "workflow.yaml", "texts"]);
+        .args(["scan", "--workflow", "workflow.yaml"])
+        .args(["--format", "json"])
+        .args(&files);
     let output = command.output().unwrap();
-    assert_success(&output);
-    let read: Vec<Read> = std::fs::read_dir(&log)
+    let read = std::fs::read_dir(&log)
         .unwrap()
         .map(|entry| support::read_json(&entry.unwrap().path()))
         .map(|read: Value| {
             assert_eq!(read["wait_policy"], "PASSIVE");
             let number = |key: &str| read[key].as_u64().unwrap();
             Read {
+                text: read["text"].as_str().unwrap().into(),
                 pid: number("pid"),
                 set: number("set"),
                 beside: number("beside"),
             }
         })
         .collect();
+    (output, read)
+}
+/// Every read of the model over files each of as many windows as its number, no two alike.
+fn reads(
+    cli: &Cli,
+    temp: &Path,
+    files: &[usize],
+    flags: &[&str],
+    env: &[(&str, &str)],
+) -> Vec<Read> {
+    let lines = |(file, windows): (usize, &usize)| -> String {
+        (0..*windows)
+            .map(|n| format!("line {file} {n}\n"))
+            .collect()
+    };
+    let texts: Vec<String> = files.iter().enumerate().map(lines).collect();
+    let (output, read) = scan(cli, temp, &texts, flags, env);
+    assert_success(&output);
     assert_eq!(read.len(), files.iter().sum::<usize>(), "each window once");
     read
 }
@@ -159,6 +180,48 @@ fn the_model_runs_on_the_threads_the_plugin_chose_from_its_processors_and_proces
     assert_eq!(reads(&cli, temp, &[1], &[], &limit)[0].set, 1);
     let read = reads(&cli, temp, &[1], &["--plugins-threads", "3"], &limit);
     assert_eq!(read[0].set, 3);
+}
+
+#[test]
+fn a_window_read_before_is_not_read_again_until_many_others_were() {
+    let temp = tempfile::tempdir().unwrap();
+    let temp = temp.path();
+    let cli = installed(temp);
+    let others = |count: usize| -> String { (0..count).map(|n| format!("other {n}\n")).collect() };
+    let times = |read: &[Read], text: &str| read.iter().filter(|read| read.text == text).count();
+    let places = |output: &Output| -> Vec<(String, usize)> {
+        let found = support::findings(&String::from_utf8_lossy(&output.stdout));
+        assert!(found.iter().all(|finding| finding.value == "Wren Halloway"));
+        let place = |finding: support::Finding| {
+            let (_, file) = finding.source.rsplit_once('/').unwrap();
+            (file.to_owned(), finding.start)
+        };
+        found.into_iter().map(place).collect()
+    };
+
+    // Twice in one text and again in the next, it is read once and found in all three places.
+    let texts = [
+        "Wren Halloway\nother 0\nWren Halloway\n".to_owned(),
+        "other 0\nWren Halloway\n".to_owned(),
+    ];
+    let (output, read) = scan(&cli, temp, &texts, &[], &[]);
+    let found = |file: &str, start: usize| (format!("{file}.txt"), start);
+    assert_eq!(
+        places(&output),
+        [found("0", 0), found("0", 22), found("1", 8)]
+    );
+    assert_eq!(read.len(), 2);
+
+    // The adapter remembers 4,096 windows: with one fewer in between it still knows the name,
+    // and with as many the name is the one forgotten.
+    for (between, expected) in [(4_095, 1), (4_096, 2)] {
+        let name = "Wren Halloway\n".to_owned();
+        let texts = [name.clone(), others(between), name];
+        let (output, read) = scan(&cli, temp, &texts, &[], &[]);
+        assert_eq!(places(&output), [found("0", 0), found("2", 0)], "{between}");
+        assert_eq!(times(&read, "Wren Halloway"), expected, "{between}");
+        assert_eq!(times(&read, "other 7"), 1);
+    }
 }
 
 #[cfg(target_os = "linux")]

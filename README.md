@@ -197,7 +197,7 @@ From a source build, point `plugins.paths` at this repository's `plugins/` direc
 Nearly all the time of a scan goes to the `stanford` model, which uses every processor it may run
 on. For many short texts, let each detector run several processes: `--plugins-processes 4`, or
 `plugins: {processes: 4}` in `oneanonymizer.yaml`. The output is the same. Each `stanford` process
-needs about 1.1 GB. `--plugins-threads` limits the threads of each process; what is chosen
+needs 0.8 to 1.1 GB. `--plugins-threads` limits the threads of each process; what is chosen
 without it is in the [contract](docs/contract.md#speed-and-memory).
 
 The [contract and annotated examples](docs/contract.md) describe workflow schema 1

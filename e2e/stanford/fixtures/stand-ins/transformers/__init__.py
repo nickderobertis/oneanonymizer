@@ -1,7 +1,8 @@
 """The part of transformers the stanford adapter calls, with a model that records its reads.
 
-Each line of a text is one window. The model finds nothing, and leaves one file for each window
-it reads under the directory `STAND_IN_READS` names.
+Each line of a text is one window, and one that starts with `Wren` is a patient's name. The
+model leaves one file for each window it reads under the directory `STAND_IN_READS` names, and
+takes long enough over one that starts with `line` for those beside it to begin.
 """
 import itertools
 import json
@@ -39,26 +40,33 @@ class Pipeline:
         self.lock, self.reading, self.count = threading.Lock(), 0, itertools.count()
 
     def preprocess(self, text, stride):
+        start = 0
         for line in text.splitlines():
             row = list(line.encode())
-            yield {"input_ids": Tensor(row + [0] * 8), "attention_mask": Tensor([1] * len(row) + [0] * 8), "sentence": None}
+            yield {"input_ids": Tensor(row + [0] * 8), "attention_mask": Tensor([1] * len(row) + [0] * 8), "start": start}
+            start += len(line) + 1
 
     def forward(self, window):
-        assert window["input_ids"].row[-1] != 0, "padding is never read"
+        text = window["input_ids"].tobytes().decode()
+        assert not text.endswith("\0"), "padding is never read"
+        slow = text.startswith("line")
         with self.lock:
             self.reading += 1
-        time.sleep(0.3)  # until every window read beside this one has begun
+        time.sleep(0.3 if slow else 0)
         with self.lock:
             beside, number = self.reading, next(self.count)
-        read = dict(pid=os.getpid(), set=torch.get_num_threads(), beside=beside, wait_policy=os.environ.get("OMP_WAIT_POLICY"))
+        read = dict(text=text, pid=os.getpid(), set=torch.get_num_threads(), beside=beside, wait_policy=os.environ.get("OMP_WAIT_POLICY"))
         (Path(os.environ["STAND_IN_READS"]) / f"{os.getpid()}-{number}.json").write_text(json.dumps(read))
-        time.sleep(0.1)
+        time.sleep(0.1 if slow else 0)
         with self.lock:
             self.reading -= 1
-        return {"logits": None}
+        return {"logits": text.startswith("Wren")}
 
     def postprocess(self, outputs, aggregation_strategy):
-        return []
+        return [
+            {"start": output["start"], "end": output["start"] + output["input_ids"].shape[1],
+             "entity_group": "PATIENT", "score": 0.9}
+            for output in outputs if output["logits"]]
 
 
 class _Pretrained:

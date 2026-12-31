@@ -101,8 +101,8 @@ The shipped plugins use them so:
 
 | Plugin | Threads of each process | Memory of each process |
 | --- | --- | --- |
-| `stanford` | with `auto`, the processors it may run on divided by its processes, rounded down and at least one, and never more than `OMP_NUM_THREADS` where you set that | about 1.1 GB |
-| `presidio` | one, whatever is set | about 200 MB |
+| `stanford` | with `auto`, the processors it may run on divided by its processes, rounded down and at least one, and never more than `OMP_NUM_THREADS` where you set that | 0.8 to 1.1 GB |
+| `presidio` | one, whatever is set | about 120 MB |
 
 - The processors are those the process may run on, so fewer under `taskset`. A container's limit on
   processor time is not seen: set `plugins.threads` there. Your own number is used as given,

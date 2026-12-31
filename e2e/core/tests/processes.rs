@@ -108,7 +108,14 @@ impl Repo {
         let mut args = vec!["--plugins-processes", &processes];
         args.extend(["--plugins-timeout-secs", &wait]);
         args.extend(verb.arguments());
-        args.extend(["--workflow", "workflow.yaml", "--format", "json", "texts"]);
+        args.extend(["--workflow", "workflow.yaml", "--format", "json"]);
+        // Named one by one, since the files of a directory come in its own order.
+        let files: Vec<String> = TEXTS
+            .iter()
+            .map(|(file, _)| format!("texts/{file}"))
+            .collect();
+        let exists = |file: &&String| self.root().join(file.as_str()).exists();
+        args.extend(files.iter().filter(exists).map(String::as_str));
         let output = self.cli(&args);
         Run {
             code: output.status.code(),
