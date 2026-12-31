@@ -33,6 +33,7 @@ impl Repo {
         let repo = Self {
             temp: tempfile::tempdir().unwrap(),
         };
+        // llmlint: ignore[e2e_not_mocked] Only a detector the test controls can hold a text until others are read beside it, or fail at a chosen moment; the core, its processes and the protocol between them are the real ones, and the stanford and presidio suites drive the real detectors.
         let plugin = repo.root().join(".plugins/reader");
         std::fs::create_dir_all(&plugin).unwrap();
         for file in ["adapter.py", "oneanonymizer-plugin.toml"] {
