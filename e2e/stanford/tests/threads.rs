@@ -183,6 +183,39 @@ fn the_model_runs_on_the_threads_the_plugin_chose_from_its_processors_and_proces
 }
 
 #[test]
+fn a_number_the_adapter_cannot_use_is_refused_by_its_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let temp = temp.path();
+    installed(temp);
+    let environment = support::environment(&temp.join("data"), "stanford");
+    let detect = r#"{"op": "detect", "protocol": 1, "id": "0", "text": "x", "settings": {}}"#;
+    std::fs::write(temp.join("request"), format!("{detect}\n")).unwrap();
+    for variable in [
+        "ONEANONYMIZER_DETECTOR_PROCESSES",
+        "ONEANONYMIZER_DETECTOR_THREADS",
+    ] {
+        for number in ["0", "-2", "many", ""] {
+            let python = if cfg!(windows) {
+                "Scripts/python.exe"
+            } else {
+                "bin/python"
+            };
+            let refused = Command::new(environment.join(python))
+                .arg("adapter.py")
+                .current_dir(environment.join("adapter"))
+                .env(variable, number)
+                .stdin(std::fs::File::open(temp.join("request")).unwrap())
+                .output()
+                .unwrap();
+            assert_eq!(refused.status.code(), Some(1), "{variable}={number}");
+            let error = String::from_utf8(refused.stderr).unwrap();
+            let expected = format!("stanford: {variable} must be a positive integer");
+            assert!(error.contains(&expected), "{error}");
+        }
+    }
+}
+
+#[test]
 fn a_window_read_before_is_not_read_again_until_many_others_were() {
     let temp = tempfile::tempdir().unwrap();
     let temp = temp.path();

@@ -400,6 +400,20 @@ fn a_detector_is_told_how_many_processes_it_has_and_the_threads_the_caller_sets(
             assert_eq!(read["threads"].as_str(), threads, "{flags:?}");
         }
     }
+    // With no text to read, one process still starts, so a broken detector is always reported.
+    std::fs::create_dir(repo.root().join("empty")).unwrap();
+    let empty = ["scan", "--workflow", "workflow.yaml", "empty"];
+    exits(&repo.cli(&empty), 0);
+    let adapter = repo
+        .root()
+        .join(".data/plugins/reader/1.0.0/adapter/adapter.py");
+    let working = std::fs::read_to_string(&adapter).unwrap();
+    std::fs::write(&adapter, "raise SystemExit('reader: broken')\n").unwrap();
+    let broken = repo.cli(&empty);
+    exits(&broken, 2);
+    assert!(String::from_utf8_lossy(&broken.stderr).contains("plugin reader crashed"));
+    std::fs::write(&adapter, working).unwrap();
+
     for flag in ["--plugins-processes", "--plugins-threads"] {
         for number in ["0", "-1", "many"] {
             let refused = repo.cli(&[flag, number, "config", "show"]);
