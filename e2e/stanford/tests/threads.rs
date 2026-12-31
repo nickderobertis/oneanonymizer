@@ -1,7 +1,7 @@
 //! How the stanford plugin chooses its number of threads, driven through the built CLI and the
 //! plugin's own adapter, and what its adapter remembers, with stand-ins for torch,
 //! transformers and the clinical model.
-// llmlint: ignore-file[e2e_not_mocked] These tests start the plugin dozens of times, on every number of processes up to the processors, and the real torch and transformers take nine seconds of processor time to load each time; the choice under test is the adapter's own and runs for real here, and stanford.rs beside this file drives the same adapter with the real libraries and model.
+// llmlint: ignore-file[e2e_not_mocked,tests_mirror_real_usage] These tests start the plugin dozens of times, on every number of processes up to the processors, and the real torch and transformers take nine seconds of processor time to load each time; the choice under test is the adapter's own and runs for real here, and stanford.rs beside this file drives the same adapter with the real libraries and model.
 #[path = "../../../testdata/support.rs"]
 mod support;
 use serde_json::Value;
@@ -176,8 +176,18 @@ fn the_model_runs_on_the_threads_the_plugin_chose_from_its_processors_and_proces
     }
 
     // A caller that limits OpenMP is never given more, and its own number still wins.
+    // OpenMP takes a list of numbers too, whose first is the one that counts here.
+    for (limit, set) in [
+        ("1", 1),
+        (" 1 ", 1),
+        ("1,4", 1),
+        ("0", processors),
+        ("many", processors),
+    ] {
+        let read = reads(&cli, temp, &[1], &[], &[("OMP_NUM_THREADS", limit)]);
+        assert_eq!(read[0].set, set, "OMP_NUM_THREADS={limit}");
+    }
     let limit = [("OMP_NUM_THREADS", "1")];
-    assert_eq!(reads(&cli, temp, &[1], &[], &limit)[0].set, 1);
     let read = reads(&cli, temp, &[1], &["--plugins-threads", "3"], &limit);
     assert_eq!(read[0].set, 3);
 }
@@ -255,6 +265,12 @@ fn a_window_read_before_is_not_read_again_until_many_others_were() {
         assert_eq!(times(&read, "Wren Halloway"), expected, "{between}");
         assert_eq!(times(&read, "other 7"), 1);
     }
+    // One found again counts as new, so the next window to forget is another.
+    let name = "Wren Halloway\n".to_owned();
+    let another = "one more\n".to_owned();
+    let texts = [name.clone(), others(4_095), name.clone(), another, name];
+    let (_, read) = scan(&cli, temp, &texts, &[], &[]);
+    assert_eq!(times(&read, "Wren Halloway"), 1);
 }
 
 #[cfg(target_os = "linux")]

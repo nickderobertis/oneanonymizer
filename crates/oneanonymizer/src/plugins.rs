@@ -471,6 +471,7 @@ impl Siblings {
     /// Count `child` among them; one that joins after they ended ends at once.
     fn join(&self, child: &Arc<Mutex<Child>>) {
         let mut members = locked(&self.0);
+        // llmlint: ignore[changed_behavior_has_e2e] Reached only when another process fails in the instant between this one's spawn and this line, a race no command can arrange; the tests end one that joined just before, still in its handshake.
         if members.life == Life::Ended {
             let _ = locked(child).kill();
         }

@@ -45,6 +45,9 @@ impl Repo {
         self.temp.path()
     }
     fn cli(&self, args: &[&str]) -> Output {
+        self.cli_with(args, &[])
+    }
+    fn cli_with(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let executable = std::env::current_exe().unwrap();
         let built = executable.parent().unwrap().parent().unwrap();
         let flag = |name: &str| self.root().join(name).to_str().unwrap().to_owned();
@@ -66,6 +69,7 @@ impl Repo {
                 "ONEANONYMIZER_TEST_DRAW",
                 "Blair,Stanmore,Elian,Fairbank,Zane,Asterborne",
             )
+            .envs(env.iter().copied())
             .args(["--plugins-paths", &flag(".plugins")])
             .args(["--plugins-data-dir", &flag(".data")])
             .args(["--privateterms-fallback-dir", &flag(".fallback")])
@@ -351,6 +355,56 @@ fn a_process_that_fails_as_the_pass_ends_leaves_every_file_and_no_process_behind
 }
 
 #[test]
+fn a_process_that_starts_beside_a_reading_one_fails_or_ends_with_it() {
+    let repo = Repo::new();
+    let met = repo.root().join("met");
+    // One that cannot start ends the one that holds its text; one that hangs as it starts is
+    // ended when the one that reads fails.
+    for (starts, fail, says) in [
+        (
+            "later-broken",
+            json!({"text": "never", "how": "crash", "beside": "\n"}),
+            "reader: a later one is broken",
+        ),
+        (
+            "later-hung",
+            json!({"text": "\n", "how": "malformed", "late": true}),
+            "malformed JSON plugin response",
+        ),
+    ] {
+        let mut settings = repo.settings(1);
+        settings["fail"] = fail;
+        repo.prepare(&TEXTS[..2], Uses::Plugin, &settings, &rules());
+        let output = repo.cli_with(
+            &[
+                "--plugins-processes",
+                "2",
+                "--plugins-timeout-secs",
+                &WAIT_SECS.to_string(),
+                "scan",
+                "--workflow",
+                "workflow.yaml",
+                "texts",
+            ],
+            &[
+                ("READER_STARTS", starts),
+                ("READER_DIRECTORY", met.to_str().unwrap()),
+            ],
+        );
+        exits(&output, 2);
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(says), "{starts}: {error}");
+        assert!(!met.join("held-to-the-end").exists(), "{starts}");
+        let late = std::fs::read_dir(&met).unwrap().find_map(|entry| {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            name.strip_prefix("late-")?.parse().ok()
+        });
+        assert!(!alive(late.unwrap()), "{starts}");
+        assert!(!repo.pids().into_iter().any(alive), "{starts}");
+    }
+}
+
+#[test]
 fn an_anonymizing_pass_keeps_its_processes_and_gives_each_the_texts_it_read() {
     let repo = Repo::new();
     let mut settings = repo.settings(3);
@@ -404,15 +458,9 @@ fn a_detector_is_told_how_many_processes_it_has_and_the_threads_the_caller_sets(
     std::fs::create_dir(repo.root().join("empty")).unwrap();
     let empty = ["scan", "--workflow", "workflow.yaml", "empty"];
     exits(&repo.cli(&empty), 0);
-    let adapter = repo
-        .root()
-        .join(".data/plugins/reader/1.0.0/adapter/adapter.py");
-    let working = std::fs::read_to_string(&adapter).unwrap();
-    std::fs::write(&adapter, "raise SystemExit('reader: broken')\n").unwrap();
-    let broken = repo.cli(&empty);
+    let broken = repo.cli_with(&empty, &[("READER_STARTS", "broken")]);
     exits(&broken, 2);
-    assert!(String::from_utf8_lossy(&broken.stderr).contains("plugin reader crashed"));
-    std::fs::write(&adapter, working).unwrap();
+    assert!(String::from_utf8_lossy(&broken.stderr).contains("reader: broken"));
 
     for flag in ["--plugins-processes", "--plugins-threads"] {
         for number in ["0", "-1", "many"] {
