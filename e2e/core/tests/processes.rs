@@ -325,6 +325,32 @@ fn a_process_that_fails_after_replacing_leaves_every_file_and_no_process_behind(
 }
 
 #[test]
+fn a_process_that_fails_as_the_pass_ends_leaves_every_file_and_no_process_behind() {
+    let repo = Repo::new();
+    for (how, wait, says) in [
+        ("crash", WAIT_SECS, "plugin reader crashed on shutdown"),
+        (
+            "timeout",
+            HUNG_WAIT_SECS,
+            "plugin reader timed out during shutdown",
+        ),
+    ] {
+        for processes in [1, 3] {
+            let mut settings = repo.settings(processes);
+            settings["end"] = json!(how);
+            repo.prepare(&TEXTS[..3], Uses::Plugin, &settings, &rules());
+            let before = repo.files();
+            let run = repo.read(Verb::Replace, processes, wait);
+            assert_eq!(run.code, Some(2), "{how}: {}", run.stderr);
+            assert!(run.stderr.contains(says), "{how}: {}", run.stderr);
+            assert!(run.stdout.is_empty(), "{how}");
+            assert_eq!(run.files, before, "{how}");
+            assert!(!repo.pids().into_iter().any(alive), "{how}");
+        }
+    }
+}
+
+#[test]
 fn an_anonymizing_pass_keeps_its_processes_and_gives_each_the_texts_it_read() {
     let repo = Repo::new();
     let mut settings = repo.settings(3);

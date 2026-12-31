@@ -882,6 +882,7 @@ fn every_setting_precedence_and_provenance() {
                             _ => 44,
                         })
                     } else if key.ends_with(".processes") || key.ends_with(".threads") {
+                        // llmlint: ignore[binary_e2e_is_its_own_crate] This table holds one value for each public setting, checked through SDK and CLI alike by the core suite, which SDK changes select on purpose.
                         json!(match layer {
                             "user" => 2,
                             "project" => 3,

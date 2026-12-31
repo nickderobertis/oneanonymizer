@@ -264,12 +264,17 @@ pub fn plugin_directory(parent: &Path, names: &[&str]) -> PathBuf {
     directory
 }
 
-pub fn plugin_version(plugin: &str) -> &'static str {
-    match plugin {
-        "presidio" => "1.0.3",
-        "stanford" => "1.1.0",
-        _ => "1.0.0",
-    }
+/// The version the plugin's own manifest declares.
+pub fn plugin_version(plugin: &str) -> String {
+    let manifest = checkout()
+        .join("plugins")
+        .join(plugin)
+        .join("oneanonymizer-plugin.toml");
+    let text = std::fs::read_to_string(manifest).unwrap();
+    let version = text
+        .lines()
+        .find_map(|line| line.strip_prefix("version = "));
+    version.unwrap().trim_matches('"').to_owned()
 }
 
 pub fn environment(data: &Path, plugin: &str) -> PathBuf {

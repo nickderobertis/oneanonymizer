@@ -5,7 +5,7 @@ texts it finds, each with its label. In its first `rounds` reads, a process answ
 `together` processes have come to the same read. A text that holds `slow` is answered late.
 `fail` names a `text` and `how` the process that reads it goes wrong. Where it names a text
 `beside` it, that happens while another process reads that one, which it holds for longer than
-the command should take to end it.
+the command should take to end it. `end` is how the process goes wrong when it is told to end.
 """
 import json
 import os
@@ -75,13 +75,16 @@ def answer(request, read):
     return json.dumps(dict(id=request["id"], findings=findings))
 
 
-reads = 0
+reads, end = 0, None
 for line in sys.stdin:
     request = json.loads(line)
     if request["op"] == "hello":
         print(json.dumps(dict(protocol=1, name="reader", version="1.0.0", labels=LABELS)), flush=True)
     elif request["op"] == "shutdown":
+        if end:
+            fail(end)
         break
     else:
+        end = request["settings"].get("end")
         print(answer(request, reads), flush=True)
         reads += 1
