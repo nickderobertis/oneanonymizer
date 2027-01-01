@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.2](https://github.com/nickderobertis/oneanonymizer/compare/v0.8.1...v0.8.2) - 2027-01-01
+
+### Fixed
+
+- pass over an entry of a scanned directory that is no regular file ([#78](https://github.com/nickderobertis/oneanonymizer/pull/78))
+
 ## [0.8.1](https://github.com/nickderobertis/oneanonymizer/compare/v0.8.0...v0.8.1) - 2027-01-01
 
 ### Fixed
