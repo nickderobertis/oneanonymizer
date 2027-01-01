@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.1](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.8.0...oneanonymizer-v0.8.1) - 2027-01-01
+
+### Fixed
+
+- *(replace)* pass over an untracked path that is no regular file ([#76](https://github.com/nickderobertis/oneanonymizer/pull/76))
+
 ## [0.8.0](https://github.com/nickderobertis/oneanonymizer/compare/oneanonymizer-v0.7.0...oneanonymizer-v0.8.0) - 2026-12-31
 
 ### Added
