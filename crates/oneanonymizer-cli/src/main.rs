@@ -171,6 +171,9 @@ impl std::str::FromStr for JsonInput {
 
 #[derive(Args)]
 struct Scan {
+    /// Files and directories to scan. In a directory, what Git or an `.ignore` file ignores,
+    /// `.git`, and what is no regular file are passed over: a link, or a device, even one mounted
+    /// over a file
     paths: Vec<PathBuf>,
     #[arg(long)]
     workflow: Option<PathBuf>,
@@ -190,6 +193,9 @@ struct Scan {
 #[derive(Args)]
 #[command(group(clap::ArgGroup::new("input").required(true).args(["paths", "json", "git_diff"])))]
 struct Replace {
+    /// Files and directories to replace in. In a directory, what Git or an `.ignore` file ignores,
+    /// `.git`, and what is no regular file are passed over: a link, or a device, even one mounted
+    /// over a file
     paths: Vec<PathBuf>,
     #[arg(long, required = true)]
     workflow: PathBuf,

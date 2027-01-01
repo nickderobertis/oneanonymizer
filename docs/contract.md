@@ -267,6 +267,13 @@ that change are scanned again, up to eight times. The map then holds only the ne
 finding still there after that, one elsewhere, and one at a fake the map already held or a
 workflow or step named are reported.
 
+A directory given to `scan` or `replace` covers the regular files in it and in the folders below
+it, hidden ones included. Passed over, without a finding, are what Git or an `.ignore`
+file ignores, `.git`, symbolic links, and every other entry that is no regular file when opened,
+such as a device a sandbox mounted over a file. A regular file there that cannot be read ends
+the run with an error that names it, and nothing is written. A path given by itself is never
+passed over.
+
 `--git-diff BASE` rewrites only lines added since `BASE`, and untracked files only with
 `--include-untracked`. That flag passes over, without a finding, an untracked path that is no
 regular file when opened, such as a device a sandbox mounted over a file or another repository's

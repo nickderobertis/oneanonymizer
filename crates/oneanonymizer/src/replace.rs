@@ -41,7 +41,7 @@ pub struct ReplaceOptions {
 /// What `replace` rewrites.
 #[derive(Debug, Clone)]
 pub enum ReplaceInput {
-    /// Files, and every file under directories.
+    /// Files, and the files under directories that [`InputOptions::paths`] reads.
     Paths(Vec<PathBuf>),
     /// One JSON document, replaced in place.
     Json(PathBuf),
