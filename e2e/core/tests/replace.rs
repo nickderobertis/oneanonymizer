@@ -2676,6 +2676,119 @@ fn an_untracked_path_that_is_a_device_when_opened_is_passed_over() {
     assert_eq!(stdout(&beside), stdout(&without));
 }
 
+/// A tree whose `notes` directory holds a file with a member number, which is replaced, and a
+/// code no rule covers, which stays a finding.
+#[cfg(unix)]
+fn notes_tree() -> Repo {
+    let repo = Repo::new();
+    repo.workflow(
+        "workflow.yaml",
+        json!({
+            "schema_version": 1,
+            "steps": {"ids": {"uses": "patterns", "with": {"regexes": [
+                {"regex": r"member\s+(?<value>\d{9})", "label": "MEMBER_ID"},
+                {"regex": "Q-[0-9]", "label": "UNRULED"}
+            ]}}},
+            "replace": {"MEMBER_ID": {"with": "token", "token": "[id]"}}
+        }),
+    );
+    repo.write("notes/new.txt", "member 662910458\nQ-7\n");
+    repo
+}
+
+/// Runs `command` on the `notes` directory of a [`notes_tree`] without a device, then on one where
+/// a device is mounted over `stand_in`, and gives that second tree once both runs agree.
+#[cfg(target_os = "linux")]
+#[track_caller]
+fn same_beside_device(command: &str, stand_in: &str) -> (Repo, Output) {
+    let args = [
+        command,
+        "--workflow",
+        "workflow.yaml",
+        "--format",
+        "json",
+        "notes",
+    ];
+    let without = notes_tree().cli(&args);
+
+    let repo = notes_tree();
+    repo.write(stand_in, "");
+    let device = repo.root().join(stand_in);
+    let kinds = beside_device(&device, python())
+        .arg("-c")
+        .arg(
+            "import os, stat, sys
+directory, name = os.path.split(sys.argv[1])
+entry = next(e for e in os.scandir(directory) if e.name == name)
+print(entry.is_file(follow_symlinks=False), stat.S_ISCHR(os.stat(entry.path).st_mode))",
+        )
+        .arg(&device)
+        .output()
+        .expect("this test needs `unshare` to make a user namespace");
+    assert!(
+        kinds.status.success(),
+        "this test needs a user namespace it can mount in, and this machine gives none: {}",
+        String::from_utf8_lossy(&kinds.stderr)
+    );
+    assert_eq!(
+        stdout(&kinds),
+        "True True\n",
+        "the directory must list {stand_in} as a regular file, and it must be a device"
+    );
+
+    let beside = repo.run_through(beside_device(&device, binary()), ".", &args, None);
+    assert_exit(&without, 1);
+    assert_exit(&beside, 1);
+    assert!(!stdout(&beside).contains("stand-in"));
+    assert_eq!(stdout(&beside), stdout(&without));
+    (repo, beside)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn scan_of_a_directory_passes_over_a_device_it_lists_as_a_file() {
+    for stand_in in ["notes/stand-in", "notes/below/stand-in"] {
+        let (_, out) = same_beside_device("scan", stand_in);
+        assert!(stdout(&out).contains("MEMBER_ID"), "{}", stdout(&out));
+        assert!(stdout(&out).contains("notes/new.txt"), "{}", stdout(&out));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn replace_of_a_directory_passes_over_a_device_it_lists_as_a_file() {
+    for stand_in in ["notes/stand-in", "notes/below/stand-in"] {
+        let (repo, out) = same_beside_device("replace", stand_in);
+        assert!(stdout(&out).contains("notes/new.txt"), "{}", stdout(&out));
+        assert_eq!(repo.read("notes/new.txt"), "member [id]\nQ-7\n");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_of_a_directory_that_cannot_be_read_ends_the_run_with_nothing_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = notes_tree();
+    repo.write("notes/below/shut.txt", "member 310774829\n");
+    let shut = repo.root().join("notes/below/shut.txt");
+    std::fs::set_permissions(&shut, PermissionsExt::from_mode(0o000)).unwrap();
+    for command in [
+        &["scan"][..],
+        &["replace", "--replacement-map", "map.json"][..],
+    ] {
+        let out = repo.cli(&[command, &["--workflow", "workflow.yaml", "notes"]].concat());
+        assert_exit(&out, 2);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains("reading ") && error.contains("shut.txt"),
+            "{error}"
+        );
+        assert_eq!(stdout(&out), "");
+    }
+    assert_eq!(repo.read("notes/new.txt"), "member 662910458\nQ-7\n");
+    assert!(!repo.root().join("map.json").exists());
+}
+
 /// Git lists a repository inside the work tree as one directory, and adds none of its text.
 #[cfg(unix)]
 #[test]

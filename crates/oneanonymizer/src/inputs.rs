@@ -70,6 +70,8 @@ impl Serialize for Source {
 
 #[derive(Debug, Default, Clone)]
 pub struct InputOptions {
+    /// Files, and directories whose regular files are read: links, devices and whatever else is
+    /// no regular file are passed over in them, as are ignored files and `.git`.
     pub paths: Vec<PathBuf>,
     pub git_diff: Option<crate::DiffBase>,
     // llmlint: ignore[invalid_states_unrepresentable] The fixed public SDK InputOptions signature represents JSON stdin with the documented dash path; the boundary validates supplied stdin before reading (c52).
@@ -217,11 +219,18 @@ pub fn read_inputs(root: &Path, options: &InputOptions) -> Result<Vec<Input>> {
                 if entry.file_type().is_some_and(|t| t.is_file())
                     && !entry.path().components().any(|c| c.as_os_str() == ".git")
                 {
+                    // The directory can list a regular file where a device is mounted over it. One
+                    // that cannot be asked what it is may hold text, so it is read and that error
+                    // ends the run.
+                    if std::fs::metadata(entry.path()).is_ok_and(|m| !m.is_file()) {
+                        continue;
+                    }
                     inputs.push(Input {
                         source: Source::Path(
                             reported.join(entry.path().strip_prefix(&full).unwrap_or(entry.path())),
                         ),
-                        text: std::fs::read_to_string(entry.path())?,
+                        text: std::fs::read_to_string(entry.path())
+                            .with_context(|| format!("reading {}", entry.path().display()))?,
                         line: None,
                     });
                 }
