@@ -360,7 +360,14 @@ fn read_documents(root: &Path, options: &ReplaceOptions) -> Result<Vec<Document>
             for path in untracked.split('\0').filter(|p| !p.is_empty()) {
                 let file = root.join(path);
                 let link = file.is_symlink();
-                if link && !file.is_file() {
+                // Git lists by the directory entry, which can name a regular file where a device is
+                // mounted over it. One that cannot be asked what it is may hold text, so it is read
+                // and that error ends the run.
+                let passed_over = match std::fs::metadata(&file) {
+                    Ok(metadata) => !metadata.is_file(),
+                    Err(_) => link,
+                };
+                if passed_over {
                     continue;
                 }
                 let text = std::fs::read_to_string(&file)

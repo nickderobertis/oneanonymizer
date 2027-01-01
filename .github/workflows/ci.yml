@@ -225,6 +225,14 @@ jobs:
             ~/.cache/uv
             ~/.cache/huggingface
           key: plugin-environments-${{ runner.os }}-${{ hashFiles('plugins/*/oneanonymizer-plugin.toml', 'plugins/*/fetch_model.py') }}
+      # A core-e2e test mounts a device as a sandbox does; Ubuntu's AppArmor refuses that by default.
+      - name: Allow unprivileged user namespaces
+        shell: bash
+        run: |
+          restriction=kernel.apparmor_restrict_unprivileged_userns
+          if sysctl "$restriction" 2>/dev/null; then
+            sudo sysctl -w "$restriction=0"
+          fi
       - name: Test the affected projects
         shell: bash
         run: just ci-test
