@@ -199,6 +199,8 @@ struct Replace {
     json: Option<PathBuf>,
     #[arg(long)]
     git_diff: Option<sdk::DiffBase>,
+    /// Also replace in files Git does not track, passing over what is no regular file: a device,
+    /// a directory, or a link to a directory or to nothing
     // llmlint: ignore[invalid_states_unrepresentable] A clap switch is a bool by nature; run_replace turns it into sdk::Untracked at this boundary.
     #[arg(long, requires = "git_diff")]
     include_untracked: bool,

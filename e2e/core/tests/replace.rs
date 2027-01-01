@@ -98,8 +98,17 @@ impl Repo {
         self.run(".", args, Some(text))
     }
     fn run(&self, directory: &str, args: &[&str], stdin: Option<&str>) -> Output {
+        self.run_through(Command::new(binary()), directory, args, stdin)
+    }
+    /// `command` starts the CLI, whose arguments are still to be given.
+    fn run_through(
+        &self,
+        mut command: Command,
+        directory: &str,
+        args: &[&str],
+        stdin: Option<&str>,
+    ) -> Output {
         std::fs::create_dir_all(self.root().join(".plugins")).unwrap();
-        let mut command = Command::new(binary());
         command
             .current_dir(self.root().join(directory))
             .args(self.flags())
@@ -2579,6 +2588,12 @@ fn member_tree() -> Repo {
 
 #[cfg(unix)]
 fn replace_since_head(repo: &Repo, flags: &[&str]) -> Output {
+    replace_since_head_through(Command::new(binary()), repo, flags)
+}
+
+/// `command` starts the CLI, whose arguments are still to be given.
+#[cfg(unix)]
+fn replace_since_head_through(command: Command, repo: &Repo, flags: &[&str]) -> Output {
     let mut args = vec![
         "replace",
         "--workflow",
@@ -2589,7 +2604,113 @@ fn replace_since_head(repo: &Repo, flags: &[&str]) -> Output {
         "HEAD",
     ];
     args.extend(flags);
-    repo.cli(&args)
+    repo.run_through(command, ".", &args, None)
+}
+
+/// A command that runs `program` where the null device is mounted over `path`, as a sandbox
+/// does it: in a user namespace, and `nodev`, so that opening the device is refused.
+#[cfg(target_os = "linux")]
+fn beside_device(path: &Path, program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new("unshare");
+    command
+        .args(["--user", "--map-root-user", "--mount", "sh", "-c"])
+        .arg(
+            r#"mount --bind /dev/null "$0" &&
+            mount -o remount,bind,ro,nosuid,nodev,noexec "$0" && exec "$@""#,
+        )
+        .arg(path)
+        .arg(program);
+    command
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_untracked_path_that_is_a_device_when_opened_is_passed_over() {
+    let trees = [member_tree(), member_tree()];
+    for repo in &trees {
+        repo.workflow(
+            "workflow.yaml",
+            json!({
+                "schema_version": 1,
+                "steps": {"ids": {"uses": "patterns", "with": {"regexes": [
+                    {"regex": r"member\s+(?<value>\d{9})", "label": "MEMBER_ID"},
+                    {"regex": "Q-[0-9]", "label": "UNRULED"}
+                ]}}},
+                "replace": {"MEMBER_ID": {"with": "token", "token": "[id]"}}
+            }),
+        );
+        repo.git(&["commit", "--quiet", "--all", "-m", "workflow"]);
+        repo.write("new.txt", "member 662910458\nQ-7\n");
+    }
+    let [plain, sandboxed] = &trees;
+    sandboxed.write("stand-in", "");
+    let device = sandboxed.root().join("stand-in");
+
+    let kind = beside_device(&device, "stat")
+        .args(["--format", "%F"])
+        .arg(&device)
+        .output()
+        .expect("this test needs `unshare` to make a user namespace");
+    assert!(
+        kind.status.success(),
+        "this test needs a user namespace it can mount in, and this machine gives none: {}",
+        String::from_utf8_lossy(&kind.stderr)
+    );
+    assert_eq!(stdout(&kind), "character special file\n");
+    let listed = beside_device(&device, "git")
+        .args(["ls-files", "--others", "--exclude-standard"])
+        .current_dir(sandboxed.root())
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&listed), "new.txt\nstand-in\n");
+
+    let flags = ["--include-untracked", "--format", "json"];
+    let without = replace_since_head(plain, &flags);
+    let beside = replace_since_head_through(beside_device(&device, binary()), sandboxed, &flags);
+    // The code no rule covers is left, so there is a finding the device could stand beside.
+    assert_exit(&without, 1);
+    assert_exit(&beside, 1);
+    assert_eq!(sandboxed.read("new.txt"), "member [id]\nQ-7\n");
+    assert!(stdout(&beside).contains("new.txt"));
+    assert!(!stdout(&beside).contains("stand-in"));
+    assert_eq!(stdout(&beside), stdout(&without));
+}
+
+/// Git lists a repository inside the work tree as one directory, and adds none of its text.
+#[cfg(unix)]
+#[test]
+fn an_untracked_repository_inside_the_tree_is_passed_over() {
+    let repo = member_tree();
+    let inner = member_tree();
+    std::fs::rename(inner.root(), repo.root().join("inner")).unwrap();
+    repo.write("new.txt", "member 662910458\n");
+    let out = replace_since_head(&repo, &["--include-untracked"]);
+    assert_exit(&out, 0);
+    assert_eq!(repo.read("new.txt"), "member [id]\n");
+    assert_eq!(
+        repo.read("inner/records/real.md"),
+        "member 804512337\nmember 557201946\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_untracked_file_that_cannot_be_read_ends_the_run_with_nothing_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = member_tree();
+    repo.write("new.txt", "member 662910458\n");
+    repo.write("shut.txt", "member 310774829\n");
+    let shut = repo.root().join("shut.txt");
+    std::fs::set_permissions(&shut, PermissionsExt::from_mode(0o000)).unwrap();
+    let out = replace_since_head(&repo, &["--include-untracked"]);
+    assert_exit(&out, 2);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains("reading ") && error.contains("shut.txt"),
+        "{error}"
+    );
+    assert_eq!(repo.read("new.txt"), "member 662910458\n");
+    assert!(!repo.root().join("map.json").exists());
 }
 
 #[cfg(unix)]
